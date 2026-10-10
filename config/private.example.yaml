@@ -1,0 +1,10 @@
+# Copiar fuera del paquete/Git y seleccionar con WEB_TEMPLATE_PRIVATE_CONFIG.
+# MongoDB URI y clientSecret pertenecen al sobre cifrado, no a este YAML.
+app:
+  publicUrl: https://web-template-project.example.com/demo
+  basePath: /demo
+services:
+  auth:
+    provider: google
+    clientId: CLIENT_ID_GOOGLE
+    clientSecret: google.clientSecret

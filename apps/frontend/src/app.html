@@ -1,0 +1,45 @@
+<main>
+  <header>
+    <p class="eyebrow">Plantilla Node · Hello world</p>
+    <h1>{{project}}</h1>
+    <p>Un punto de partida para conectar interfaz, identidad y recursos.</p>
+    <p class="badge">{{status}}</p>
+  </header>
+  <section>
+    <h2>Frontend ↔ backend</h2>
+    <p>{{hello}}</p>
+    <p class="muted">{{deployment}}</p>
+    <a href="{{docs}}">Swagger · documentación de la API</a>
+    <a href="{{schema}}">Contrato OpenAPI JSON</a>
+  </section>
+  <section>
+    <h2>Identidad</h2>
+    <p>{{identity}}</p>
+    <a class="button" href="{{login}}" ?hidden="{{authenticated}}">Iniciar sesión</a
+    ><button @click="{{logout}}" ?hidden="{{anonymous}}" ?disabled="{{busy}}">Cerrar sesión</button>
+  </section>
+  <div ?hidden="{{anonymous}}">
+    <section>
+      <h2>NoSQL · dato privado</h2>
+      <label for="note">Texto guardado para tu usuario</label
+      ><textarea id="note" .value="{{note}}" @input="{{noteInput}}"></textarea
+      ><button @click="{{saveNote}}" ?disabled="{{busy}}">Guardar dato</button>
+    </section>
+    <section>
+      <h2>Ficheros · texto privado</h2>
+      <label for="file">Contenido de demo.txt</label
+      ><textarea id="file" .value="{{file}}" @input="{{fileInput}}"></textarea
+      ><button @click="{{saveFile}}" ?disabled="{{busy}}">Guardar fichero</button
+      ><button class="secondary" @click="{{deleteFile}}" ?disabled="{{busy}}">
+        Eliminar fichero
+      </button>
+    </section>
+    <section>
+      <h2>Secretos</h2>
+      <p>El backend calcula una prueba HMAC sin devolver la clave.</p>
+      <button @click="{{proveSecret}}" ?disabled="{{busy}}">Probar secreto</button>
+      <p class="proof">{{proof}}</p>
+    </section>
+  </div>
+  <p class="notice" role="status" aria-live="polite">{{notice}}</p>
+</main>

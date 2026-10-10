@@ -1,0 +1,87 @@
+import {
+  Stack,
+  RemovalPolicy,
+  CfnOutput,
+  Tags,
+  aws_s3 as s3,
+  aws_dynamodb as dynamodb,
+  aws_secretsmanager as sm,
+  aws_cognito as cognito,
+  type StackProps,
+} from 'aws-cdk-lib';
+import type { Construct } from 'constructs';
+import type { InfraConfig } from './config.js';
+export class FoundationStack extends Stack {
+  constructor(scope: Construct, id: string, c: InfraConfig, props: StackProps) {
+    super(scope, id, props);
+    Tags.of(this).add('Project', c.project.name);
+    Tags.of(this).add('Environment', c.environment);
+    const files = new s3.Bucket(this, 'Files', {
+      bucketName: c.names.files,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      versioned: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    const table = new dynamodb.Table(this, 'Records', {
+      tableName: c.names.table,
+      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: 'expiresAt',
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    const secrets = new sm.Secret(this, 'Secrets', {
+      secretName: c.names.secret,
+      generateSecretString: {
+        secretStringTemplate: '{}',
+        generateStringKey: 'demo.signingKey',
+        passwordLength: 48,
+        excludePunctuation: true,
+      },
+    });
+    secrets.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    const pool = new cognito.UserPool(this, 'Identity', {
+      userPoolName: `${c.names.stem}-identity`,
+      selfSignUpEnabled: true,
+      signInAliases: { email: true },
+      autoVerify: { email: true },
+      standardAttributes: { email: { required: true, mutable: true } },
+      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    pool.addDomain('LoginDomain', {
+      cognitoDomain: { domainPrefix: `${c.names.stem}-${c.aws.accountId}` },
+    });
+    const callbacks = [
+      `https://${c.names.hostname}/api/auth/callback`,
+      ...c.aws.cognitoCallbacks,
+      ...(c.environment === 'dev' ? ['http://localhost:3000/api/auth/callback'] : []),
+    ];
+    const client = pool.addClient('Web', {
+      userPoolClientName: `${c.names.stem}-web`,
+      generateSecret: false,
+      preventUserExistenceErrors: true,
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
+        callbackUrls: [...new Set(callbacks)],
+        logoutUrls: [`https://${c.names.hostname}/`],
+      },
+    });
+    new CfnOutput(this, 'ResourceCatalog', {
+      value: this.toJsonString({
+        project: c.project.name,
+        environment: c.environment,
+        destination: 'aws',
+        resources: {
+          files: { bucket: files.bucketName },
+          database: { table: table.tableName },
+          secrets: { application: secrets.secretName },
+          auth: { issuer: pool.userPoolProviderUrl, clientId: client.userPoolClientId },
+        },
+      }),
+    });
+  }
+}

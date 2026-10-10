@@ -1,0 +1,220 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { loadConfig } from '../packages/config/dist/index.js';
+import { createApp } from '../apps/backend/dist/app.js';
+import { doubles } from './helpers.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { createServices } from '../apps/backend/dist/runtime.js';
+import { resolve } from 'node:path';
+const config = loadConfig({ rootDir: resolve(import.meta.dirname, '..'), env: {} });
+function setup(services = doubles()) {
+  const provider = {
+    async authorization(t, redirect) {
+      return `https://provider.example/authorize?state=${t.state}&redirect_uri=${encodeURIComponent(redirect)}`;
+    },
+    async callback(url) {
+      if (url.searchParams.get('code') === 'invalid') throw new Error();
+      return {
+        issuer: 'https://provider.example',
+        subject: url.searchParams.get('code') ?? 'alice',
+        email: 'same@example.com',
+      };
+    },
+  };
+  return {
+    ...createApp(config, { services, identityProvider: provider, serveFrontend: false }),
+    services,
+  };
+}
+function cookie(response) {
+  return response.headers
+    .getSetCookie()
+    .map((c) => c.split(';')[0])
+    .join('; ');
+}
+async function login(app, user = 'alice') {
+  const start = await app.request('/api/auth/login');
+  assert.equal(start.status, 302);
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const cb = await app.request(`/api/auth/callback?state=${state}&code=${user}`, {
+    headers: { cookie: cookie(start) },
+  });
+  assert.equal(cb.status, 302);
+  const sessionCookie = cookie(cb);
+  const result = await (
+    await app.request('/api/auth/session', { headers: { cookie: sessionCookie } })
+  ).json();
+  return { cookie: sessionCookie, csrf: result.csrfToken };
+}
+function headers(s) {
+  return {
+    cookie: s.cookie,
+    Origin: config.origin,
+    'X-CSRF-Token': s.csrf,
+    'Content-Type': 'application/json',
+  };
+}
+test('público, API 404 JSON y recursos protegidos', async () => {
+  const { app } = setup();
+  assert.equal((await app.request('/api/hello')).status, 200);
+  assert.equal((await app.request('/api/demo/note')).status, 401);
+  const r = await app.request('/api/no-such-route');
+  assert.equal(r.status, 404);
+  assert.ok(r.headers.get('content-type').includes('application/json'));
+});
+test('cookie HttpOnly host-only; CSRF; aislamiento de dato, fichero y logout', async () => {
+  const { app } = setup(),
+    a = await login(app, 'alice'),
+    b = await login(app, 'bob');
+  const start = await app.request('/api/auth/login');
+  assert.match(start.headers.get('set-cookie'), /HttpOnly/);
+  assert.match(start.headers.get('set-cookie'), /SameSite=Lax/);
+  assert.doesNotMatch(start.headers.get('set-cookie'), /Domain=/i);
+  const body = JSON.stringify({ text: 'alice private', expectedRevision: 0 });
+  assert.equal(
+    (
+      await app.request('/api/demo/note', {
+        method: 'PUT',
+        headers: { cookie: a.cookie, 'Content-Type': 'application/json' },
+        body,
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await app.request('/api/demo/note', { method: 'PUT', headers: headers(a), body })).status,
+    200,
+  );
+  assert.equal(
+    (await app.request('/api/demo/note', { method: 'PUT', headers: headers(a), body })).status,
+    409,
+  );
+  assert.equal(
+    (await (await app.request('/api/demo/note', { headers: { cookie: b.cookie } })).json()).text,
+    '',
+  );
+  assert.equal(
+    (
+      await app.request('/api/demo/file', {
+        method: 'PUT',
+        headers: headers(a),
+        body: JSON.stringify({ text: 'secret file' }),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await (await app.request('/api/demo/file', { headers: { cookie: b.cookie } })).json()).text,
+    '',
+  );
+  const proof = await app.request('/api/demo/secret', { method: 'POST', headers: headers(a) });
+  assert.equal(proof.status, 200);
+  assert.ok(!(await proof.text()).includes('test-secret-never-exposed'));
+  assert.equal(
+    (await app.request('/api/auth/logout', { method: 'POST', headers: headers(a) })).status,
+    200,
+  );
+  assert.equal(
+    (await app.request('/api/demo/note', { headers: { cookie: a.cookie } })).status,
+    401,
+  );
+});
+test('state ligado a cookie, consumo único, caducidad y callback inválido', async () => {
+  const { app, services } = setup();
+  const start = await app.request('/api/auth/login'),
+    state = new URL(start.headers.get('location')).searchParams.get('state'),
+    url = `/api/auth/callback?state=${state}&code=alice`;
+  assert.equal((await app.request(url)).status, 400);
+  assert.equal((await app.request(url, { headers: { cookie: cookie(start) } })).status, 302);
+  assert.equal((await app.request(url, { headers: { cookie: cookie(start) } })).status, 400);
+  const next = await app.request('/api/auth/login'),
+    s = new URL(next.headers.get('location')).searchParams.get('state');
+  services.repository.records.get(
+    'oauth:' + createHash('sha256').update(s).digest('hex'),
+  ).expiresAt = 1;
+  assert.equal(
+    (
+      await app.request(`/api/auth/callback?state=${s}&code=alice`, {
+        headers: { cookie: cookie(next) },
+      })
+    ).status,
+    400,
+  );
+  const invalid = await app.request('/api/auth/login'),
+    s2 = new URL(invalid.headers.get('location')).searchParams.get('state');
+  assert.equal(
+    (
+      await app.request(`/api/auth/callback?state=${s2}&code=invalid`, {
+        headers: { cookie: cookie(invalid) },
+      })
+    ).status,
+    400,
+  );
+});
+test('caducidad de sesión se valida aun sin borrado TTL', async () => {
+  const { app, services } = setup(),
+    session = await login(app);
+  for (const [key, r] of services.repository.records)
+    if (key.startsWith('session:')) r.expiresAt = 1;
+  const result = await (
+    await app.request('/api/auth/session', { headers: { cookie: session.cookie } })
+  ).json();
+  assert.equal(result.authenticated, false);
+});
+
+test('NeDB real: login de uso único, nota y sesión persisten tras reiniciar, logout invalida', async (t) => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'template-login-nedb-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const local = loadConfig({ rootDir: config.rootDir, privateDir: directory, env: {} });
+  let instance = setup(createServices(local));
+  try {
+    const start = await instance.app.request('/api/auth/login');
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const url = `/api/auth/callback?state=${state}&code=alice`;
+    const results = await Promise.all(
+      [1, 2].map(() => instance.app.request(url, { headers: { cookie: cookie(start) } })),
+    );
+    assert.deepEqual(results.map((r) => r.status).sort(), [302, 400]);
+    const sessionCookie = cookie(results.find((r) => r.status === 302));
+    const current = await (
+      await instance.app.request('/api/auth/session', { headers: { cookie: sessionCookie } })
+    ).json();
+    const session = { cookie: sessionCookie, csrf: current.csrfToken };
+    assert.equal(
+      (
+        await instance.app.request('/api/demo/note', {
+          method: 'PUT',
+          headers: headers(session),
+          body: JSON.stringify({ text: 'persistent local note', expectedRevision: 0 }),
+        })
+      ).status,
+      200,
+    );
+    await instance.close();
+    instance = setup(createServices(local));
+    const saved = await (
+      await instance.app.request('/api/demo/note', { headers: { cookie: sessionCookie } })
+    ).json();
+    assert.equal(saved.text, 'persistent local note');
+    assert.equal(saved.revision, 1);
+    assert.equal(
+      (
+        await instance.app.request('/api/auth/logout', {
+          method: 'POST',
+          headers: headers(session),
+        })
+      ).status,
+      200,
+    );
+    await instance.close();
+    instance = setup(createServices(local));
+    assert.equal(
+      (await instance.app.request('/api/demo/note', { headers: { cookie: sessionCookie } })).status,
+      401,
+    );
+  } finally {
+    await instance.close();
+  }
+});

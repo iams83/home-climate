@@ -1,0 +1,23 @@
+import type { Config } from '@web-template-project/config';
+import { AwsSecrets, FileSecrets } from './secrets.js';
+import { DiskFiles, S3Files } from './files.js';
+import { MongoRepository, DynamoRepository } from './repository.js';
+import { NedbRepository } from './nedb-repository.js';
+import type { Repository, FileStore, SecretStore } from './ports.js';
+export type Services = { repository: Repository; files: FileStore; secrets: SecretStore };
+export function createServices(c: Config): Services {
+  const s = c.services;
+  const secrets =
+    s.secrets.provider === 'file'
+      ? new FileSecrets(s.secrets.file, s.secrets.keyEnv)
+      : new AwsSecrets(s.secrets.secretId);
+  const repository =
+    s.database.provider === 'nedb'
+      ? new NedbRepository(s.database.file)
+      : s.database.provider === 'mongodb'
+        ? new MongoRepository(secrets, s.database.connectionSecret, s.database.database)
+        : new DynamoRepository(s.database.table);
+  const files =
+    s.files.provider === 'local' ? new DiskFiles(s.files.directory) : new S3Files(s.files.bucket);
+  return { repository, files, secrets };
+}

@@ -1,0 +1,6 @@
+runtime:
+  mode: node
+services:
+  database:
+    provider: nedb
+    file: '${paths.privateDir}/${project.name}-${environment}.db'

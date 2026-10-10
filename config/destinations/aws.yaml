@@ -1,0 +1,28 @@
+runtime:
+  mode: lambda
+services:
+  secrets:
+    provider: aws-secrets-manager
+    secretId: '${resources.secrets.application}'
+  files:
+    provider: s3
+    bucket: '${resources.files.bucket}'
+  database:
+    provider: dynamodb
+    table: '${resources.database.table}'
+  auth:
+    provider: cognito
+    issuer: '${resources.auth.issuer}'
+    clientId: '${resources.auth.clientId}'
+infrastructure:
+  aws:
+    accountId: '000000000000'
+    region: eu-west-1
+    dns:
+      zoneName: lavandadev.net
+      hostedZoneId: REPLACE_HOSTED_ZONE_ID
+    repository:
+      owner: REPLACE_GITHUB_OWNER
+      name: web-template-project
+    toolsVersion: v1
+    cognitoCallbacks: []

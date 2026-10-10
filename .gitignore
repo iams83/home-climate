@@ -1,0 +1,12 @@
+node_modules/
+**/dist/
+release/
+.local/
+.generated/
+cdk.out/
+infra/cdk.out/
+.env
+.env.*
+*.log
+coverage/
+*.tsbuildinfo

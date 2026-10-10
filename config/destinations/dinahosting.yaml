@@ -1,0 +1,4 @@
+runtime:
+  mode: passenger
+app:
+  publicUrl: https://web-template-project.example.com

@@ -1,0 +1,55 @@
+# Guía para agentes
+
+Trabaja en este repositorio. El objetivo es una plantilla reutilizable que termine en un hello world funcional: identidad, comunicación frontend/backend, NoSQL, fichero y secreto. El producto no incorpora negocio de audio. Las decisiones ya aceptadas están en [arquitectura](docs/arquitectura.md).
+
+## Ubicación rápida
+
+1. Lee [README](README.md) y [estado](docs/estado.md) para saber cómo arrancar y qué falta verificar.
+2. Consulta [arquitectura](docs/arquitectura.md) antes de cambiar contratos o añadir alcance.
+3. Lee [configuración](docs/configuracion.md) y la guía del destino afectado: [local](docs/desarrollo-local.md), [Dinahosting](docs/dinahosting.md) o [AWS](docs/aws.md).
+4. Ve al código indicado abajo. Los manifiestos, el esquema y las pruebas son la fuente de verdad ejecutable; contrasta la documentación con ellos.
+
+## Invariantes del proyecto
+
+- Node/TypeScript en backend y herramientas frontend; Hono/Zod/OpenAPI y Lit/Vite. CDK TypeScript para infraestructura.
+- Entornos `dev` y `main`, con ramas homónimas para AWS. Producción se llama `main`. No hay flujo de PR/previews.
+- El marcador del fork es `web-template-project`. Recursos, bases, pipelines y ECR propios por proyecto/entorno; cuenta/región AWS compartidas entre dev/main. Zona DNS y toolkit CDK son dependencias compartidas.
+- Local y Dinahosting deben poder funcionar sin cuenta AWS: Google directo, disco, secretos cifrados y NeDB local/MongoDB en Dinahosting.
+- Servicios seleccionables por YAML, sin fallback silencioso. Cambiar `provider` reemplaza su bloque completo.
+- Identidad por `issuer + sub`; sesión en NoSQL. Preserva caducidad, consumo atómico de estado OAuth, revisión condicional y comprobación de Origin/CSRF en escrituras.
+- UI y API comparten origen. API en `/api` o `<basePath>/api`; errores API JSON y sin caché en CloudFront. Swagger y sus assets son la excepción HTML/estática explícita dentro de la API.
+- Configuración versionada sin valores secretos; catálogo sin secretos y ligado a proyecto/entorno/destino. El frontend solo recibe la proyección pública.
+- No añadas credenciales de prueba ni login ficticio a la aplicación. Las simulaciones pertenecen a las pruebas.
+
+## Mapa de código
+
+| Cambio                             | Punto de entrada                                                                                                                                                                             |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rutas, middleware, cookies y demo  | [apps/backend/src/app.ts](apps/backend/src/app.ts)                                                                                                                                           |
+| OIDC y sesión con Google/Cognito   | [oidc.ts](apps/backend/src/oidc.ts), [tests/auth.test.mjs](tests/auth.test.mjs), [tests/oidc.test.mjs](tests/oidc.test.mjs)                                                                  |
+| Puertos y selección de proveedores | [ports.ts](apps/backend/src/ports.ts), [runtime.ts](apps/backend/src/runtime.ts)                                                                                                             |
+| NoSQL, disco/S3 y secretos         | [repository.ts](apps/backend/src/repository.ts), [nedb-repository.ts](apps/backend/src/nedb-repository.ts), [files.ts](apps/backend/src/files.ts), [secrets.ts](apps/backend/src/secrets.ts) |
+| UI y contratos compartidos         | [apps/frontend/src/app.ts](apps/frontend/src/app.ts), [packages/contracts/src/index.ts](packages/contracts/src/index.ts)                                                                     |
+| Capas YAML y validación            | [packages/config/src/index.ts](packages/config/src/index.ts), [config/base.yaml](config/base.yaml)                                                                                           |
+| Node/Passenger y Lambda            | [server.ts](apps/backend/src/server.ts), [lambda.ts](apps/backend/src/lambda.ts), [start.cjs](start.cjs)                                                                                     |
+| Swagger y empaquetado              | [swagger.ts](apps/backend/src/swagger.ts), [scripts/swagger-assets.mjs](scripts/swagger-assets.mjs), [scripts/release.mjs](scripts/release.mjs)                                              |
+| Stacks, nombres e IAM              | [infra/src/entry.ts](infra/src/entry.ts), [config.ts](infra/src/config.ts), [permissions.ts](infra/src/permissions.ts)                                                                       |
+| Pipeline y publicación AWS         | [infra/src/platform.ts](infra/src/platform.ts), [scripts/pipeline-build.mjs](scripts/pipeline-build.mjs), [scripts/aws.mjs](scripts/aws.mjs)                                                 |
+
+## Trabajo y verificación
+
+Ejecuta desde la raíz del repositorio, con Node compatible y `npm ci`. Usa `npm run build` antes de `npm start`, `config:check` o la CLI de secretos. `npm run dev` no recompila TypeScript en cada cambio.
+
+Elige las comprobaciones según el cambio:
+
+- Aplicación/configuración/adaptadores: `npm test`.
+- CDK/IAM/pipeline: `npm run test:infra` y `npm run aws:synth` para el entorno afectado.
+- Entradas, dependencias, Swagger o empaquetado: `npm run test:release`.
+- Cambio transversal: `npm run check`.
+- Documentación: enlaces, ejemplos y comandos contrastados con el código; no hace falta ejecutar suites completas si no cambia comportamiento.
+
+La integración MongoDB es optativa y usa una base real de prueba; sigue [desarrollo local](docs/desarrollo-local.md). No presentes síntesis, mocks OIDC/AWS o Passenger simulado como despliegues verificados.
+
+`.local/`, `.generated/`, `release/`, `node_modules/` y `**/dist/` son salidas privadas/generadas: cambia las fuentes, no esos artefactos. No incluyas datos o secretos en bundles. Las carpetas de referencia `audiogap` y `aws-template`, si están disponibles, sirven para consulta; este proyecto debe entenderse y funcionar sin ellas.
+
+Actualiza la guía afectada cuando cambies un contrato y [estado](docs/estado.md) cuando obtengas evidencia nueva o resuelvas un pendiente. Mantén un único estado vigente; no vuelvas a crear documentos de propuesta o prompts de arranque que dupliquen decisiones implementadas.

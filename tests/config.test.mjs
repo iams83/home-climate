@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadConfig, mergeLayers, publicConfig } from '../packages/config/dist/index.js';
+import { mkdtemp, cp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+const root = resolve(import.meta.dirname, '..');
+test('perfil local no necesita identificadores ni SDK AWS', () => {
+  const c = loadConfig({ rootDir: root, env: {} });
+  assert.equal(c.services.database.provider, 'nedb');
+  assert.equal(
+    resolve(c.services.database.file),
+    resolve(root, '.local/dev/local/web-template-project-dev.db'),
+  );
+  const main = loadConfig({ rootDir: root, environment: 'main', env: {} });
+  assert.notEqual(c.services.database.file, main.services.database.file);
+  assert.ok(main.services.database.file.endsWith('/web-template-project-main.db'));
+  const dina = loadConfig({ rootDir: root, destination: 'dinahosting', env: {} });
+  assert.equal(dina.services.database.provider, 'mongodb');
+  assert.equal(c.apiBase, '/api');
+  const p = JSON.stringify(publicConfig(c));
+  assert.ok(!p.includes('connectionSecret'));
+  assert.ok(!p.includes('privateDir'));
+  assert.ok(!p.includes('keyEnv'));
+});
+test('cambio de proveedor reemplaza parámetros; listas se reemplazan', () => {
+  assert.deepEqual(
+    mergeLayers(
+      { x: { provider: 'mongodb', database: 'db', secret: 's' }, items: [1, 2] },
+      { x: { provider: 'dynamodb', table: 't' }, items: [3] },
+    ),
+    { x: { provider: 'dynamodb', table: 't' }, items: [3] },
+  );
+  assert.throws(() => mergeLayers({}, JSON.parse('{"__proto__":{"polluted":true}}')));
+  assert.equal({}.polluted, undefined);
+});
+test('catálogo ligado al proyecto; referencias AWS y bloques limpios', () => {
+  const catalog = {
+    project: 'web-template-project',
+    environment: 'dev',
+    destination: 'aws',
+    resources: {
+      database: { table: 'demo-table' },
+      files: { bucket: 'demo-bucket' },
+      secrets: { application: 'demo-secret' },
+      auth: { issuer: 'https://cognito-idp.eu-west-1.amazonaws.com/pool', clientId: 'client' },
+    },
+  };
+  const c = loadConfig({ rootDir: root, destination: 'aws', env: {}, catalog });
+  assert.equal(c.services.database.table, 'demo-table');
+  assert.equal('connectionSecret' in c.services.database, false);
+  assert.throws(
+    () =>
+      loadConfig({
+        rootDir: root,
+        destination: 'aws',
+        env: {},
+        catalog: { ...catalog, environment: 'main' },
+      }),
+    /otro proyecto/,
+  );
+  assert.throws(() => loadConfig({ rootDir: root, destination: 'aws', env: {} }), /sin resolver/);
+});
+test('subcarpeta, capas privadas explícitas y errores sin revelar valores', async () => {
+  const dir = await mkdtemp(resolve(tmpdir(), 'template-config-'));
+  await cp(resolve(root, 'config'), resolve(dir, 'config'), { recursive: true });
+  const privateFile = resolve(dir, 'private.yaml');
+  await writeFile(
+    privateFile,
+    'app:\n  publicUrl: http://localhost:3000/demo\n  basePath: /demo/\n',
+  );
+  const c = loadConfig({ rootDir: dir, privateFile, env: {} });
+  assert.equal(c.apiBase, '/demo/api');
+  await writeFile(privateFile, 'project:\n  name: another-project\n');
+  const another = loadConfig({ rootDir: dir, privateFile, env: {} });
+  assert.ok(another.services.database.file.endsWith('/another-project-dev.db'));
+  assert.notEqual(another.services.database.file, c.services.database.file);
+  await writeFile(
+    privateFile,
+    'services:\n  database:\n    provider: mongodb\n    connectionSecret: mongodb.connection\n    database: local-test\n',
+  );
+  const mongo = loadConfig({ rootDir: dir, privateFile, env: {} });
+  assert.equal(mongo.services.database.provider, 'mongodb');
+  assert.equal('file' in mongo.services.database, false);
+  await writeFile(privateFile, 'runtime:\n  mode: lambda\n');
+  assert.throws(() => loadConfig({ rootDir: dir, privateFile, env: {} }), /NeDB.*Lambda/);
+  await writeFile(
+    privateFile,
+    'services:\n  auth:\n    clientSecret: top-secret\n    unknown: top-secret\n',
+  );
+  assert.throws(
+    () => loadConfig({ rootDir: dir, privateFile, env: {} }),
+    (e) => !e.message.includes('top-secret'),
+  );
+});

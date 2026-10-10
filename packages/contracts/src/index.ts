@@ -1,0 +1,24 @@
+import { z } from 'zod';
+export const helloSchema = z.object({
+  message: z.string(),
+  project: z.string(),
+  environment: z.enum(['dev', 'main']),
+  destination: z.enum(['local', 'dinahosting', 'aws']),
+  revision: z.string(),
+});
+export const noteSchema = z.object({ text: z.string().max(2000) }).strict();
+export const fileSchema = z.object({ text: z.string().max(16384) }).strict();
+export const identitySchema = z.object({
+  issuer: z.string(),
+  subject: z.string(),
+  name: z.string().optional(),
+  email: z.string().optional(),
+});
+export const sessionSchema = z.object({
+  authenticated: z.boolean(),
+  identity: identitySchema.optional(),
+  csrfToken: z.string().optional(),
+});
+export type Hello = z.infer<typeof helloSchema>;
+export type Identity = z.infer<typeof identitySchema>;
+export type SessionInfo = z.infer<typeof sessionSchema>;

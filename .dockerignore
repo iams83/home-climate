@@ -1,0 +1,10 @@
+node_modules
+.git
+.local
+.generated
+.env*
+docs
+tests
+infra/cdk.out
+release
+**/dist

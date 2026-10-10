@@ -1,0 +1,296 @@
+import { aws_iam as iam } from 'aws-cdk-lib';
+import type { InfraConfig } from './config.js';
+const statement = (
+  actions: string[],
+  resources: string[],
+  conditions?: Record<string, Record<string, unknown>>,
+) => new iam.PolicyStatement({ actions, resources, conditions });
+export function runtimePermissions(c: InfraConfig) {
+  const regional = `:${c.aws.region}:${c.aws.accountId}:`;
+  return [
+    statement(
+      ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
+      [`arn:aws:s3:::${c.names.files}/*`],
+    ),
+    statement(
+      ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:DeleteItem'],
+      [`arn:aws:dynamodb${regional}table/${c.names.table}`],
+    ),
+    statement(
+      ['secretsmanager:GetSecretValue'],
+      [`arn:aws:secretsmanager${regional}secret:${c.names.secret}-*`],
+    ),
+    statement(
+      ['logs:CreateLogStream', 'logs:PutLogEvents'],
+      [`arn:aws:logs${regional}log-group:/aws/lambda/${c.names.stem}-api:*`],
+    ),
+  ];
+}
+export function executionPermissions(
+  c: InfraConfig,
+  layer: 'foundation' | 'certificate' | 'application',
+) {
+  const regional = `:${c.aws.region}:${c.aws.accountId}:`;
+  const bootstrapRead = statement(
+    ['ssm:GetParameter', 'ssm:GetParameters'],
+    [
+      `arn:aws:ssm:${layer === 'certificate' ? 'us-east-1' : c.aws.region}:${c.aws.accountId}:parameter/cdk-bootstrap/hnb659fds/version`,
+    ],
+  );
+  if (layer === 'foundation')
+    return [
+      bootstrapRead,
+      statement(
+        [
+          's3:CreateBucket',
+          's3:Get*',
+          's3:List*',
+          's3:PutBucket*',
+          's3:PutEncryptionConfiguration',
+          's3:PutLifecycleConfiguration',
+          's3:PutBucketPublicAccessBlock',
+        ],
+        [`arn:aws:s3:::${c.names.files}`],
+      ),
+      statement(
+        [
+          'dynamodb:CreateTable',
+          'dynamodb:Describe*',
+          'dynamodb:UpdateTable',
+          'dynamodb:UpdateContinuousBackups',
+          'dynamodb:UpdateTimeToLive',
+          'dynamodb:TagResource',
+          'dynamodb:UntagResource',
+          'dynamodb:ListTagsOfResource',
+        ],
+        [`arn:aws:dynamodb${regional}table/${c.names.table}`],
+      ),
+      statement(
+        [
+          'secretsmanager:CreateSecret',
+          'secretsmanager:DescribeSecret',
+          'secretsmanager:GetSecretValue',
+          'secretsmanager:PutSecretValue',
+          'secretsmanager:UpdateSecret',
+          'secretsmanager:TagResource',
+          'secretsmanager:UntagResource',
+        ],
+        [`arn:aws:secretsmanager${regional}secret:${c.names.secret}-*`],
+      ),
+      statement(['secretsmanager:GetRandomPassword'], ['*']),
+      statement(['cognito-idp:CreateUserPool'], ['*'], {
+        StringEquals: {
+          'aws:RequestTag/Project': c.project.name,
+          'aws:RequestTag/Environment': c.environment,
+        },
+      }),
+      statement(
+        [
+          'cognito-idp:DescribeUserPool',
+          'cognito-idp:UpdateUserPool',
+          'cognito-idp:TagResource',
+          'cognito-idp:UntagResource',
+          'cognito-idp:ListTagsForResource',
+        ],
+        [`arn:aws:cognito-idp${regional}userpool/*`],
+        {
+          StringEquals: {
+            'aws:ResourceTag/Project': c.project.name,
+            'aws:ResourceTag/Environment': c.environment,
+          },
+        },
+      ),
+      // Clientes y dominios heredan la pertenencia del pool. El servicio asigna el ID.
+      statement(
+        [
+          'cognito-idp:CreateUserPoolClient',
+          'cognito-idp:DescribeUserPoolClient',
+          'cognito-idp:UpdateUserPoolClient',
+          'cognito-idp:DeleteUserPoolClient',
+          'cognito-idp:CreateUserPoolDomain',
+          'cognito-idp:DescribeUserPoolDomain',
+          'cognito-idp:UpdateUserPoolDomain',
+          'cognito-idp:DeleteUserPoolDomain',
+        ],
+        [`arn:aws:cognito-idp${regional}userpool/*`],
+        {
+          StringEqualsIfExists: {
+            'aws:ResourceTag/Project': c.project.name,
+            'aws:ResourceTag/Environment': c.environment,
+          },
+        },
+      ),
+    ];
+  const dns = statement(
+    ['route53:ChangeResourceRecordSets'],
+    [`arn:aws:route53:::hostedzone/${c.aws.dns.hostedZoneId}`],
+    {
+      'ForAllValues:StringLike': {
+        'route53:ChangeResourceRecordSetsNormalizedRecordNames': [
+          c.names.hostname,
+          `_*.${c.names.hostname}`,
+        ],
+      },
+    },
+  );
+  if (layer === 'certificate')
+    return [
+      bootstrapRead,
+      statement(
+        [
+          'acm:RequestCertificate',
+          'acm:DescribeCertificate',
+          'acm:DeleteCertificate',
+          'acm:AddTagsToCertificate',
+          'acm:RemoveTagsFromCertificate',
+          'acm:ListTagsForCertificate',
+        ],
+        [`arn:aws:acm:us-east-1:${c.aws.accountId}:certificate/*`],
+      ),
+      statement(
+        ['route53:GetHostedZone', 'route53:ListResourceRecordSets'],
+        [`arn:aws:route53:::hostedzone/${c.aws.dns.hostedZoneId}`],
+      ),
+      dns,
+      statement(['route53:GetChange'], ['arn:aws:route53:::change/*']),
+    ];
+  const appRoles = `arn:aws:iam::${c.aws.accountId}:role/${c.project.name}/${c.environment}/runtime/${c.names.stem}-*`;
+  const boundary = `arn:aws:iam::${c.aws.accountId}:policy/${c.project.name}/${c.environment}/${c.names.stem}-runtime-boundary`;
+  return [
+    bootstrapRead,
+    statement(
+      [
+        'lambda:CreateFunction',
+        'lambda:GetFunction',
+        'lambda:GetFunctionConfiguration',
+        'lambda:UpdateFunctionCode',
+        'lambda:UpdateFunctionConfiguration',
+        'lambda:DeleteFunction',
+        'lambda:TagResource',
+        'lambda:UntagResource',
+        'lambda:ListTags',
+        'lambda:AddPermission',
+        'lambda:RemovePermission',
+        'lambda:GetPolicy',
+      ],
+      [`arn:aws:lambda${regional}function:${c.names.stem}-*`],
+    ),
+    statement(['iam:CreateRole', 'iam:PutRolePermissionsBoundary'], [appRoles], {
+      StringEquals: { 'iam:PermissionsBoundary': boundary },
+    }),
+    statement(
+      [
+        'iam:GetRole',
+        'iam:UpdateAssumeRolePolicy',
+        'iam:UpdateRole',
+        'iam:DeleteRole',
+        'iam:PutRolePolicy',
+        'iam:GetRolePolicy',
+        'iam:DeleteRolePolicy',
+        'iam:TagRole',
+        'iam:UntagRole',
+        'iam:ListRolePolicies',
+        'iam:ListAttachedRolePolicies',
+        'iam:AttachRolePolicy',
+        'iam:DetachRolePolicy',
+      ],
+      [appRoles],
+    ),
+    statement(['iam:PassRole'], [appRoles], {
+      StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' },
+    }),
+    statement(['iam:GetPolicy', 'iam:GetPolicyVersion'], [boundary]),
+    statement(
+      [
+        's3:CreateBucket',
+        's3:Get*',
+        's3:List*',
+        's3:PutBucket*',
+        's3:PutEncryptionConfiguration',
+        's3:PutLifecycleConfiguration',
+        's3:PutBucketPublicAccessBlock',
+        's3:DeleteBucketPolicy',
+      ],
+      [`arn:aws:s3:::${c.names.web}`],
+    ),
+    statement(
+      [
+        'logs:CreateLogGroup',
+        'logs:DescribeLogGroups',
+        'logs:PutRetentionPolicy',
+        'logs:DeleteRetentionPolicy',
+        'logs:DeleteLogGroup',
+        'logs:TagResource',
+        'logs:UntagResource',
+        'logs:ListTagsForResource',
+      ],
+      [
+        `arn:aws:logs${regional}log-group:/aws/lambda/${c.names.stem}-api`,
+        `arn:aws:logs${regional}log-group:/aws/lambda/${c.names.stem}-api:*`,
+      ],
+    ),
+    statement(['logs:DescribeLogGroups'], ['*']),
+    statement(
+      [
+        'apigateway:GET',
+        'apigateway:POST',
+        'apigateway:PUT',
+        'apigateway:PATCH',
+        'apigateway:DELETE',
+      ],
+      [
+        `arn:aws:apigateway:${c.aws.region}::/apis`,
+        `arn:aws:apigateway:${c.aws.region}::/apis/*`,
+        `arn:aws:apigateway:${c.aws.region}::/tags/*`,
+      ],
+    ),
+    statement(
+      [
+        'cloudfront:CreateDistribution',
+        'cloudfront:CreateDistributionWithTags',
+        'cloudfront:GetDistribution',
+        'cloudfront:GetDistributionConfig',
+        'cloudfront:UpdateDistribution',
+        'cloudfront:DeleteDistribution',
+        'cloudfront:CreateFunction',
+        'cloudfront:UpdateFunction',
+        'cloudfront:PublishFunction',
+        'cloudfront:DescribeFunction',
+        'cloudfront:GetFunction',
+        'cloudfront:DeleteFunction',
+        'cloudfront:CreateOriginAccessControl',
+        'cloudfront:GetOriginAccessControl',
+        'cloudfront:UpdateOriginAccessControl',
+        'cloudfront:DeleteOriginAccessControl',
+        'cloudfront:TagResource',
+        'cloudfront:UntagResource',
+        'cloudfront:ListTagsForResource',
+      ],
+      [
+        `arn:aws:cloudfront::${c.aws.accountId}:distribution/*`,
+        `arn:aws:cloudfront::${c.aws.accountId}:function/${c.names.stem}-*`,
+        `arn:aws:cloudfront::${c.aws.accountId}:origin-access-control/*`,
+      ],
+    ),
+    statement(
+      ['acm:DescribeCertificate'],
+      [`arn:aws:acm:us-east-1:${c.aws.accountId}:certificate/*`],
+    ),
+    statement(
+      ['route53:GetHostedZone', 'route53:ListResourceRecordSets'],
+      [`arn:aws:route53:::hostedzone/${c.aws.dns.hostedZoneId}`],
+    ),
+    dns,
+    statement(['route53:GetChange'], ['arn:aws:route53:::change/*']),
+    statement(['ecr:GetAuthorizationToken'], ['*']),
+    statement(
+      [
+        'ecr:BatchGetImage',
+        'ecr:GetDownloadUrlForLayer',
+        'ecr:GetRepositoryPolicy',
+        'ecr:SetRepositoryPolicy',
+      ],
+      [`arn:aws:ecr${regional}repository/${c.names.backend}`],
+    ),
+  ];
+}

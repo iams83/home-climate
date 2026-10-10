@@ -1,0 +1,44 @@
+{
+  "name": "web-template-project",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @web-template-project/contracts && npm run build -w @web-template-project/config && npm run build -w @web-template-project/backend && npm run build -w @web-template-project/frontend",
+    "start": "node start.cjs",
+    "dev": "npm run build && node --watch start.cjs",
+    "dev:frontend": "npm run dev -w @web-template-project/frontend",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "secrets": "node scripts/secrets.mjs",
+    "release": "npm run build && node scripts/release.mjs",
+    "build:infra": "npm run build -w @web-template-project/config && tsc -p infra/tsconfig.json",
+    "aws:synth": "npm run build:infra && node scripts/aws.mjs synth",
+    "aws:platform": "npm run build:infra && node scripts/aws.mjs platform",
+    "aws:deploy": "npm run build:infra && node scripts/aws.mjs deploy",
+    "test:infra": "npm run build:infra && node --test tests/infra/*.test.mjs",
+    "test:release": "npm run release && node --test tests/release/*.test.mjs",
+    "check": "npm test && npm run test:infra && npm run test:release",
+    "smoke": "node scripts/smoke.mjs",
+    "fork:name": "node scripts/fork-name.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "config:check": "node scripts/config-check.mjs"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-cloudformation": "3.1149.0",
+    "@types/node": "22.20.5",
+    "aws-cdk": "2.1145.0",
+    "aws-cdk-lib": "2.273.0",
+    "constructs": "10.8.1",
+    "esbuild": "0.28.2",
+    "prettier": "3.9.10",
+    "typescript": "5.9.3"
+  }
+}

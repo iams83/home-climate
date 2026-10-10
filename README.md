@@ -1,0 +1,54 @@
+# web-template-project
+
+Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, NoSQL y secretos. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
+
+El hello world y los paquetes están implementados y probados localmente. La validación de los servicios y despliegues reales sigue pendiente: consulta [estado y próximos pasos](docs/estado.md).
+
+## Inicio local
+
+Requiere Node **22.16 o superior**. Las versiones concretas de dependencias están en los manifiestos y `package-lock.json`.
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/docs) o [el contrato OpenAPI](http://localhost:3000/api/openapi.json). El saludo y la documentación funcionan sin credenciales. Local utiliza NeDB embebida y disco; para login y operaciones privadas configura Google o Cognito y el sobre de secretos siguiendo [desarrollo local](docs/desarrollo-local.md).
+
+`npm run dev` compila una vez y observa el servidor; después de editar TypeScript del backend hay que recompilar. `npm run dev:frontend` inicia Vite con HMR en el puerto 5173 y proxy a la API. Completa OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`.
+
+## Documentación
+
+| Documento                                    | Cuándo leerlo                                                               |
+| -------------------------------------------- | --------------------------------------------------------------------------- |
+| [AGENTS.md](AGENTS.md)                       | Entrada rápida para un agente: invariantes, mapa de código y verificaciones |
+| [Arquitectura](docs/arquitectura.md)         | Objetivo, decisiones aceptadas, contratos y alcance del hello world         |
+| [Configuración](docs/configuracion.md)       | YAML, variables de entorno, proveedores y catálogo de recursos              |
+| [Desarrollo local](docs/desarrollo-local.md) | Login, secretos cifrados, NeDB y pruebas MongoDB                            |
+| [Dinahosting](docs/dinahosting.md)           | Bundle Node/Passenger, configuración y comprobación del hosting             |
+| [AWS](docs/aws.md)                           | CDK, ECR, pipelines, requisitos de cuenta y recuperación                    |
+| [Estado](docs/estado.md)                     | Evidencia disponible, límites y trabajo pendiente                           |
+
+## Crear un proyecto desde un fork
+
+1. Elige un nombre Unix; usa **hasta 27 caracteres** si vas a desplegar en AWS. Antes de instalar o desplegar, ejecuta `node scripts/fork-name.mjs mi-proyecto`. Sustituye el marcador `web-template-project` en los archivos de texto del repositorio, incluido el lockfile. Revisa el resultado.
+2. Ejecuta `npm install` y `npm run check`.
+3. Configura los destinos necesarios. Los únicos entornos son `dev` y `main`; producción siempre se llama `main`. Un proceso local selecciona `dev/local` por defecto, independientemente de la rama Git.
+4. Guarda configuración privada, secretos y datos fuera de Git y del paquete publicado. Cada proyecto y entorno debe utilizar su propia base de datos.
+5. Si usas AWS, completa los datos de cuenta, zona y repositorio y sigue [la preparación de las plataformas](docs/aws.md). Cada rama tiene recursos, pipeline e imágenes propios.
+
+## Comandos habituales
+
+| Comando                | Resultado                                                       |
+| ---------------------- | --------------------------------------------------------------- |
+| `npm run config:check` | Valida el perfil seleccionado; requiere paquetes compilados     |
+| `npm test`             | Compila y prueba aplicación, proveedores y protocolos           |
+| `npm run test:infra`   | Comprueba las plantillas CDK sintetizadas                       |
+| `npm run test:release` | Construye y prueba los paquetes Node y Lambda                   |
+| `npm run check`        | Ejecuta las tres suites anteriores                              |
+| `npm run release`      | Genera `release/node/` y `release/aws/`                         |
+| `npm run aws:synth`    | Sintetiza cuatro stacks del entorno seleccionado; no despliega  |
+| `npm run smoke -- URL` | Comprueba web y rutas públicas básicas de un servidor arrancado |
+
+`npm test` omite MongoDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).

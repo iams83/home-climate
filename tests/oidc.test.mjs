@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign, randomBytes } from 'node:crypto';
+import { OidcProvider } from '../apps/backend/dist/oidc.js';
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 }),
+  jwk = { ...publicKey.export({ format: 'jwk' }), use: 'sig', alg: 'RS256', kid: 'test-key' };
+const encoded = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+function jwt(payload, corrupt = false) {
+  const input = encoded({ alg: 'RS256', kid: 'test-key' }) + '.' + encoded(payload);
+  return (
+    input +
+    '.' +
+    (corrupt ? randomBytes(256) : sign('RSA-SHA256', Buffer.from(input), privateKey)).toString(
+      'base64url',
+    )
+  );
+}
+for (const kind of ['google', 'cognito'])
+  test(`${kind}: intercambio code, PKCE, firma, issuer, aud, nonce y expiración (transporte simulado)`, async () => {
+    const issuer =
+        kind === 'google'
+          ? 'https://accounts.google.com'
+          : 'https://cognito-idp.eu-west-1.amazonaws.com/test-pool',
+      clientId = 'test-client';
+    const auth =
+      kind === 'google'
+        ? { provider: 'google', clientId, clientSecret: 'google.clientSecret' }
+        : { provider: 'cognito', issuer, clientId };
+    let alteration = {},
+      corrupt = false,
+      tokenCalls = 0;
+    const transaction = {
+      state: randomBytes(32).toString('base64url'),
+      nonce: randomBytes(32).toString('base64url'),
+      verifier: randomBytes(32).toString('base64url'),
+    };
+    const fetch = async (url, options) => {
+      const target = new URL(url);
+      if (target.pathname.includes('.well-known'))
+        return Response.json({
+          issuer,
+          authorization_endpoint: 'https://provider.example/authorize',
+          token_endpoint: 'https://provider.example/token',
+          jwks_uri: 'https://provider.example/jwks',
+          response_types_supported: ['code'],
+          id_token_signing_alg_values_supported: ['RS256'],
+          token_endpoint_auth_methods_supported: ['client_secret_post', 'none'],
+        });
+      if (target.pathname === '/jwks') return Response.json({ keys: [jwk] });
+      assert.equal(target.pathname, '/token');
+      tokenCalls++;
+      const body = new URLSearchParams(options.body);
+      assert.equal(body.get('code_verifier'), transaction.verifier);
+      assert.equal(body.get('redirect_uri'), 'http://localhost:3000/api/auth/callback');
+      assert.equal(body.get('client_id'), clientId);
+      if (kind === 'google') assert.equal(body.get('client_secret'), 'client-private-secret');
+      else assert.equal(body.has('client_secret'), false);
+      const now = Math.floor(Date.now() / 1000);
+      return Response.json({
+        access_token: 'access-token',
+        token_type: 'Bearer',
+        expires_in: 300,
+        id_token: jwt(
+          {
+            iss: issuer,
+            sub: 'subject',
+            aud: clientId,
+            iat: now,
+            exp: now + 300,
+            nonce: transaction.nonce,
+            ...alteration,
+          },
+          corrupt,
+        ),
+      });
+    };
+    const provider = new OidcProvider(
+      auth,
+      {
+        async get() {
+          return 'client-private-secret';
+        },
+      },
+      fetch,
+    );
+    const authorization = new URL(
+      await provider.authorization(transaction, 'http://localhost:3000/api/auth/callback'),
+    );
+    assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(authorization.searchParams.get('state'), transaction.state);
+    assert.equal(authorization.searchParams.get('nonce'), transaction.nonce);
+    const callback = new URL(
+      `http://localhost:3000/api/auth/callback?code=valid&state=${transaction.state}`,
+    );
+    assert.deepEqual(await provider.callback(callback, transaction, ''), {
+      issuer,
+      subject: 'subject',
+    });
+    for (const invalid of [
+      { iss: 'https://other.example' },
+      { aud: 'other-client' },
+      { nonce: 'wrong' },
+      { exp: 1 },
+    ]) {
+      alteration = invalid;
+      await assert.rejects(provider.callback(callback, transaction, ''));
+    }
+    alteration = {};
+    corrupt = true;
+    await assert.rejects(provider.callback(callback, transaction, ''));
+    const before = tokenCalls;
+    await assert.rejects(
+      provider.callback(
+        new URL('http://localhost:3000/api/auth/callback?code=valid&state=wrong'),
+        transaction,
+        '',
+      ),
+    );
+    assert.equal(tokenCalls, before);
+  });
