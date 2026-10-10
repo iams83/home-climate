@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+test('bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)', async () => {
+  const root = resolve(import.meta.dirname, '../..');
+  process.env.WEB_TEMPLATE_ROOT = resolve(root, 'release/aws');
+  process.env.WEB_TEMPLATE_ENVIRONMENT = 'dev';
+  process.env.WEB_TEMPLATE_DESTINATION = 'aws';
+  process.env.AWS_REGION = 'eu-west-1';
+  process.env.APP_REVISION = 'test-revision';
+  process.env.WEB_TEMPLATE_RESOURCES = JSON.stringify({
+    project: 'web-template-project',
+    environment: 'dev',
+    destination: 'aws',
+    resources: {
+      database: { table: 'own-table' },
+      files: { bucket: 'own-bucket' },
+      secrets: { application: 'own-secret' },
+      auth: { issuer: 'https://cognito-idp.eu-west-1.amazonaws.com/test-pool', clientId: 'client' },
+    },
+  });
+  const { handler } = await import(pathToFileURL(resolve(root, 'release/aws/index.mjs')).href);
+  const event = (path) => ({
+    version: '2.0',
+    routeKey: '$default',
+    rawPath: path,
+    rawQueryString: '',
+    headers: { host: 'api.example' },
+    requestContext: {
+      accountId: '000000000000',
+      apiId: 'test-api',
+      domainName: 'api.example',
+      domainPrefix: 'api',
+      http: { method: 'GET', path, protocol: 'HTTP/1.1', sourceIp: '127.0.0.1', userAgent: 'test' },
+      requestId: 'test-request',
+      routeKey: '$default',
+      stage: '$default',
+      time: 'test',
+      timeEpoch: 0,
+    },
+    isBase64Encoded: false,
+  });
+  const response = await handler(event('/api/hello'), {});
+  assert.equal(response.statusCode, 200);
+  assert.equal(JSON.parse(response.body).destination, 'aws');
+  assert.equal(JSON.parse(response.body).revision, 'test-revision');
+  const missing = await handler(event('/api/missing'), {});
+  assert.equal(missing.statusCode, 404);
+  assert.ok(missing.headers['content-type'].includes('application/json'));
+  const ui = await handler(event('/'), {});
+  assert.equal(ui.statusCode, 404);
+  const docs = await handler(event('/api/docs'), {});
+  assert.equal(docs.statusCode, 200);
+  assert.match(docs.headers['content-type'], /text\/html/);
+  assert.ok(docs.body.includes('/api/docs/swagger-ui-bundle.js'));
+  for (const file of ['swagger-ui-bundle.js', 'swagger-ui.css', 'swagger-initializer.js']) {
+    const asset = await handler(event('/api/docs/' + file), {});
+    assert.equal(asset.statusCode, 200);
+    assert.ok(asset.body.length > 100);
+  }
+});

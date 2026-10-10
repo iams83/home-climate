@@ -15,6 +15,8 @@ function props(which: string): StackProps {
         ? new DefaultStackSynthesizer()
         : new DefaultStackSynthesizer({
             deployRoleArn: roleArn(c, which, 'deploy'),
+            fileAssetPublishingRoleArn: roleArn(c, which, 'deploy'),
+            bucketPrefix: `${c.names.stem}/${which}/`,
             cloudFormationExecutionRole: roleArn(c, which, 'execution'),
           }),
   };

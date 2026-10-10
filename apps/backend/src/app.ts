@@ -1,6 +1,7 @@
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
+import { HTTPException } from 'hono/http-exception';
 import { createHash, randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, sep, extname } from 'node:path';
@@ -91,8 +92,11 @@ export function createApp(
   );
   app.use(`${api}/*`, async (c, next) => {
     c.header('Cache-Control', 'no-store');
+    const usesSession =
+      [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
+      c.req.path.startsWith(`${api}/demo/`);
     const id = getCookie(c, cookieName);
-    if (id && /^[a-zA-Z0-9_-]{43}$/.test(id)) {
+    if (usesSession && id && /^[a-zA-Z0-9_-]{43}$/.test(id)) {
       const key = `session:${hash(id)}`;
       const found = await services.repository.get<Session>(key);
       if (found && found.expiresAt && found.expiresAt > Date.now() / 1000) {
@@ -398,7 +402,20 @@ export function createApp(
           '.svg': 'image/svg+xml',
           '.json': 'application/json',
         };
-        const body = await readFile(file);
+        let body = await readFile(file);
+        if (extname(file) === '.html') {
+          const href = `${base}/`.replace(
+            /[&<>"']/g,
+            (character) =>
+              ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!,
+          );
+          const html = Buffer.from(body).toString('utf8');
+          body = Buffer.from(
+            /<base\s[^>]*>/i.test(html)
+              ? html.replace(/<base\s[^>]*>/i, () => `<base href="${href}">`)
+              : html.replace(/<head\b[^>]*>/i, (head) => `${head}<base href="${href}">`),
+          );
+        }
         return new Response(body, {
           headers: {
             'Content-Type': mime[extname(file)] ?? 'application/octet-stream',
@@ -411,6 +428,8 @@ export function createApp(
     });
   app.onError((error, c) => {
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
+    if (error instanceof HTTPException && error.status >= 400 && error.status < 500)
+      return c.json({ error: { code: 'INVALID_REQUEST' } }, error.status);
     if (error instanceof ConflictError)
       return c.json({ error: { code: 'REVISION_CONFLICT' } }, 409);
     return c.json({ error: { code: 'PROVIDER_UNAVAILABLE' } }, 503);

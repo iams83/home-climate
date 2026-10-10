@@ -119,12 +119,19 @@ export class PlatformStack extends Stack {
       deploy.addToPolicy(
         new iam.PolicyStatement({
           actions: ['s3:GetObject', 's3:GetObjectVersion', 's3:PutObject'],
-          resources: [`arn:aws:s3:::cdk-hnb659fds-assets-${c.aws.accountId}-${region}/*`],
+          resources: [
+            `arn:aws:s3:::cdk-hnb659fds-assets-${c.aws.accountId}-${region}/${c.names.stem}/${layer}/*`,
+          ],
         }),
       );
       deploy.addToPolicy(
         new iam.PolicyStatement({
-          actions: ['s3:GetBucketLocation', 's3:ListBucket'],
+          actions: [
+            's3:GetBucketLocation',
+            's3:ListBucket',
+            's3:GetBucketVersioning',
+            's3:GetEncryptionConfiguration',
+          ],
           resources: [`arn:aws:s3:::cdk-hnb659fds-assets-${c.aws.accountId}-${region}`],
         }),
       );

@@ -49,6 +49,8 @@ Las escrituras autenticadas requieren Origin permitido y cabecera `X-CSRF-Token`
 
 El puerto NoSQL almacena documentos por clave y ofrece revisión, caducidad, actualización condicional, consumo atómico y borrado. `expectedRevision: 0` exige que no exista el registro; una revisión incompatible provoca conflicto. Las sesiones y la demo comparten este contrato. El TTL físico limpia registros, pero la comprobación de caducidad pertenece también a la aplicación.
 
+Sin `expectedRevision`, la escritura es incondicional y atómica: actualiza el valor e incrementa la revisión del registro físico existente, sin CAS implícito. Si no se aporta `expiresAt`, elimina la caducidad anterior. Una escritura incondicional puede reemplazar un registro caducado que el TTL todavía no haya eliminado.
+
 ## Hello world y contrato HTTP
 
 UI y API comparten origen. El prefijo es `/api` en raíz y `<basePath>/api` en un montaje como `/demo`. Las rutas actuales están en [app.ts](../apps/backend/src/app.ts); los siguientes sufijos se añaden a ese prefijo.
@@ -70,9 +72,13 @@ Swagger describe hello, autenticación y demo; health/config son rutas auxiliare
 
 Los errores API son JSON con código. Swagger y sus assets son rutas HTML/estáticas explícitas. La reescritura SPA pertenece solo al frontend; una ruta API desconocida devuelve 404 JSON.
 
+JSON malformado devuelve 400 y un cuerpo demasiado grande devuelve 413. Hello, health, config, OpenAPI y Swagger no consultan la sesión ni sus proveedores aunque llegue una cookie; la sesión se carga en las rutas de autenticación que la necesitan y en la demo.
+
 ## Empaquetado y despliegue
 
-`npm run release` genera un bundle Node/Passenger autocontenido con backend, frontend, configuración y Swagger, y un bundle Lambda con API, configuración y Swagger. No llevan datos privados ni requieren instalar dependencias en Dinahosting. Los Dockerfiles fijan la base Node usada en construcción y la base Lambda.
+`npm run release` genera un bundle Node/Passenger autocontenido con backend, frontend, configuración y Swagger, y un bundle Lambda con API, configuración y Swagger. No llevan datos privados ni requieren instalar dependencias en Dinahosting. Los Dockerfiles declaran las bases usadas en construcción y Lambda; fijarlas por digest sigue pendiente.
+
+El HTML compilado incluye una base de assets y metadatos públicos de proyecto, entorno y revisión. Node adapta la base al montaje; CloudFront utiliza la base de raíz compilada. Así las rutas anidadas del fallback SPA resuelven los mismos assets que la página principal. El smoke comprueba esa identidad frente al backend y descarga los scripts y hojas de estilo enlazados.
 
 En AWS CloudFront sirve el frontend S3 privado y enruta `/api` y `/api/*` a HTTP API → Lambda Docker. Esos comportamientos API no tienen caché y conservan cookies, consultas y cabeceras necesarias para la sesión. El backend Lambda no sirve el frontend.
 

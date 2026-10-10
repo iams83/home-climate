@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
 import { infrastructureConfig } from '../infra/dist/config.js';
+import { assertFrontendIdentity } from './smoke.mjs';
 const root = resolve(import.meta.dirname, '..');
 const mode = process.argv[2] ?? 'synth';
 const c = infrastructureConfig({ rootDir: root });
@@ -92,6 +93,10 @@ if (mode === 'synth') {
       !/^[a-f0-9]{40}$/.test(metadata.revision)
     )
       throw new Error('Artefacto de otro proyecto/entorno o revisión inválida');
+    assertFrontendIdentity(
+      await readFile(resolve(artifactDir, 'release/node/apps/frontend/dist/index.html'), 'utf8'),
+      metadata,
+    );
     const persistent = await outputs('foundation'),
       certificate = await outputs('certificate');
     if (!persistent.ResourceCatalog || !certificate.CertificateArn)
@@ -145,8 +150,16 @@ if (mode === 'synth') {
       ],
       { stdio: 'inherit' },
     );
-    execFileSync(process.execPath, [resolve(root, 'scripts/smoke.mjs'), published.PublicUrl], {
-      stdio: 'inherit',
-    });
+    execFileSync(
+      process.execPath,
+      [
+        resolve(root, 'scripts/smoke.mjs'),
+        published.PublicUrl,
+        c.project.name,
+        c.environment,
+        metadata.revision,
+      ],
+      { stdio: 'inherit' },
+    );
   }
 }

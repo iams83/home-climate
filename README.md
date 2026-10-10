@@ -40,15 +40,17 @@ Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/doc
 
 ## Comandos habituales
 
-| Comando                | Resultado                                                       |
-| ---------------------- | --------------------------------------------------------------- |
-| `npm run config:check` | Valida el perfil seleccionado; requiere paquetes compilados     |
-| `npm test`             | Compila y prueba aplicación, proveedores y protocolos           |
-| `npm run test:infra`   | Comprueba las plantillas CDK sintetizadas                       |
-| `npm run test:release` | Construye y prueba los paquetes Node y Lambda                   |
-| `npm run check`        | Ejecuta las tres suites anteriores                              |
-| `npm run release`      | Genera `release/node/` y `release/aws/`                         |
-| `npm run aws:synth`    | Sintetiza cuatro stacks del entorno seleccionado; no despliega  |
-| `npm run smoke -- URL` | Comprueba web y rutas públicas básicas de un servidor arrancado |
+| Comando                | Resultado                                                      |
+| ---------------------- | -------------------------------------------------------------- |
+| `npm run config:check` | Valida el perfil seleccionado; requiere paquetes compilados    |
+| `npm test`             | Compila y prueba aplicación, proveedores y protocolos          |
+| `npm run test:infra`   | Comprueba las plantillas CDK sintetizadas                      |
+| `npm run test:release` | Construye y prueba los paquetes Node y Lambda                  |
+| `npm run check`        | Ejecuta las tres suites anteriores                             |
+| `npm run release`      | Genera `release/node/` y `release/aws/`                        |
+| `npm run aws:synth`    | Sintetiza cuatro stacks del entorno seleccionado; no despliega |
+| `npm run smoke -- URL` | Comprueba API, identidad/revisión de frontend/backend y assets |
 
 `npm test` omite MongoDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
+
+Las suites rechazan directorios vacíos; empaquetado exige sus dos archivos de prueba. Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. Selecciona el entorno y `APP_REVISION` antes de construir y conserva los mismos valores al arrancar: el frontend incorpora esa identidad pública durante la compilación.

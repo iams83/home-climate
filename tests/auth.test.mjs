@@ -64,6 +64,51 @@ test('público, API 404 JSON y recursos protegidos', async () => {
   assert.equal(r.status, 404);
   assert.ok(r.headers.get('content-type').includes('application/json'));
 });
+
+test('rutas públicas y Swagger no consultan sesión aunque llegue una cookie', async () => {
+  const services = doubles();
+  services.repository.get = async () => {
+    throw new Error('NoSQL no disponible');
+  };
+  const { app } = setup(services);
+  const cookie = 'wts_web-template-project_dev=' + 'a'.repeat(43);
+  for (const path of [
+    '/api/hello',
+    '/api/health',
+    '/api/config',
+    '/api/docs',
+    '/api/openapi.json',
+    '/api/docs/swagger-ui.css',
+    '/api/docs/swagger-ui-bundle.js',
+  ]) {
+    const response = await app.request(path, { headers: { cookie } });
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  assert.equal((await app.request('/api/auth/session', { headers: { cookie } })).status, 503);
+  assert.equal((await app.request('/api/demo/note', { headers: { cookie } })).status, 503);
+});
+
+test('JSON malformado y tamaño de cuerpo conservan errores de cliente JSON', async () => {
+  const { app } = setup(),
+    session = await login(app);
+  for (const path of ['/api/demo/note', '/api/demo/file']) {
+    const invalid = await app.request(path, {
+      method: 'PUT',
+      headers: headers(session),
+      body: '{',
+    });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: { code: 'INVALID_REQUEST' } });
+    const large = await app.request(path, {
+      method: 'PUT',
+      headers: headers(session),
+      body: JSON.stringify({ text: 'a'.repeat(65536) }),
+    });
+    assert.equal(large.status, 413);
+    assert.deepEqual(await large.json(), { error: { code: 'BODY_TOO_LARGE' } });
+  }
+});
 test('cookie HttpOnly host-only; CSRF; aislamiento de dato, fichero y logout', async () => {
   const { app } = setup(),
     a = await login(app, 'alice'),

@@ -16,6 +16,8 @@ Abre `http://localhost:3000`. El saludo, health y Swagger funcionan sin secretos
 
 Para seleccionar main, define `WEB_TEMPLATE_ENVIRONMENT=main` antes de construir/arrancar; estar en la rama main no lo selecciona automáticamente. No se carga `.env` de forma automática.
 
+Si defines `APP_REVISION`, conserva el mismo valor durante build y arranque. El frontend incluye metadatos públicos de proyecto/entorno/revisión; `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API y descarga los assets. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`.
+
 ## Base propia por proyecto y entorno
 
 El YAML local define `services.database.provider: nedb` y `file: '${paths.privateDir}/${project.name}-${environment}.db'`. Con la configuración inicial se crean, al primer acceso a datos:
@@ -108,6 +110,8 @@ La sesión dura ocho horas por defecto, configurables mediante `app.sessionSecon
 ## Verificación
 
 Abre `/api/docs` para Swagger UI y `/api/openapi.json` para el contrato. Ambos usan el mismo prefijo de subcarpeta que la aplicación. «Try it out» envía cookies de esta web; antes de una escritura consulta la sesión actual y añade CSRF. Inicia sesión desde la web o el enlace de Swagger; la documentación no sustituye el flujo Google/Cognito. CSS/JS se sirven localmente, sin CDN ni validador externo. La API mantiene sus permisos habituales.
+
+Las rutas públicas de saludo, health, configuración y documentación no buscan sesión ni conectan con NoSQL al recibir una cookie. La sesión y las operaciones privadas sí mantienen la comprobación explícita de sus proveedores. Las suites fallan si no encuentran pruebas; empaquetado exige los dos archivos fuente de `tests/release/`.
 
 `npm test` prueba los contratos/protocolos sin servicios externos por defecto; sí utiliza disco y NeDB reales. Las pruebas OIDC intercambian respuestas firmadas con claves de prueba mediante un transporte simulado, incluyendo firma, emisor, audiencia, nonce, state y expiración. Esto no confirma la configuración de un cliente real.
 

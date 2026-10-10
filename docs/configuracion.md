@@ -33,10 +33,12 @@ No hay carga automática de `.env`. Define las variables en la terminal, Passeng
 | `WEB_TEMPLATE_NEW_SECRETS_KEY`   | Nueva clave para la operación `secrets -- rekey`                                                                  |
 | `WEB_TEMPLATE_RESOURCES`         | Catálogo JSON; prevalece sobre la variable de archivo                                                             |
 | `WEB_TEMPLATE_RESOURCES_FILE`    | Ruta de catálogo YAML/JSON                                                                                        |
-| `APP_REVISION`                   | Revisión expuesta por hello/health; valor de desarrollo si no se aporta                                           |
+| `APP_REVISION`                   | Revisión del backend y metadatos del frontend durante el build; `development` si no se aporta                     |
 | `WEB_TEMPLATE_RUN_MONGODB_TESTS` | `1` activa la integración MongoDB externa; no es configuración del servidor                                       |
 
 Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas seleccionadas en variables se resuelven desde el cwd, no automáticamente desde `WEB_TEMPLATE_ROOT`. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`.
+
+Selecciona el proyecto, `WEB_TEMPLATE_ENVIRONMENT` y `APP_REVISION` antes de compilar el frontend y conserva esa identidad al arrancar el backend. El HTML incorpora solo esos tres metadatos públicos; no incluye secretos ni el catálogo. Cambiar el entorno o la revisión después del build requiere recompilar el frontend. `npm run smoke -- URL` contrasta su identidad con hello/health; con `URL proyecto entorno revisión` exige además los valores esperados de la publicación.
 
 Las variables específicas de CDK/publicación, como `WEB_TEMPLATE_BUILD_ARTIFACT`, se explican en [AWS](aws.md). Región/credenciales de los SDK AWS proceden de la cadena estándar de AWS. `infrastructure.aws.region` configura el aprovisionamiento, pero no configura por sí sola los clientes SDK de un proceso local/Dinahosting.
 

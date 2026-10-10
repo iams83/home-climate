@@ -1,22 +1,93 @@
-const origin = process.argv[2];
-if (!origin) throw new Error('Uso: npm run smoke -- https://dominio[/subcarpeta]');
-const base = origin.replace(/\/$/, '');
-for (const [path, status, json] of [
-  ['/api/hello', 200, true],
-  ['/api/health', 200, true],
-  ['/api/auth/session', 200, true],
-  ['/api/unknown', 404, true],
-  ['/api/demo/note', 401, true],
-  ['/', 200, false],
-]) {
-  const response = await fetch(base + path);
-  if (response.status !== status) throw new Error(`Smoke falló: ${path} HTTP ${response.status}`);
-  if (json) {
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+function attributes(tag) {
+  return Object.fromEntries(
+    [...tag.matchAll(/([\w-]+)\s*=\s*["']([^"']*)["']/g)].map(([, name, value]) => [
+      name.toLowerCase(),
+      value.replace(
+        /&(amp|lt|gt|quot|#39);/g,
+        (_, entity) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[entity],
+      ),
+    ]),
+  );
+}
+
+export function assertFrontendIdentity(html, expected) {
+  const metadata = new Map(
+    [...html.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => {
+      const attrs = attributes(tag);
+      return [attrs.name, attrs.content];
+    }),
+  );
+  for (const key of ['project', 'environment', 'revision'])
+    if (!expected[key] || metadata.get(`app-${key}`) !== expected[key])
+      throw new Error(`Identidad frontend inesperada: ${key}`);
+}
+
+export async function smoke(origin, expected = {}, fetcher = fetch) {
+  const base = origin.replace(/\/$/, '');
+  const request = async (url, status) => {
+    const response = await fetcher(url, { signal: AbortSignal.timeout(15000) });
+    if (response.status !== status) throw new Error(`Smoke falló: ${url} HTTP ${response.status}`);
+    return response;
+  };
+  const json = async (path, status = 200) => {
+    const response = await request(base + path, status);
     if (!response.headers.get('content-type')?.includes('application/json'))
       throw new Error(`Respuesta no JSON: ${path}`);
-    await response.json();
+    return response.json();
+  };
+  const hello = await json('/api/hello');
+  for (const key of ['project', 'environment', 'revision']) {
+    if (typeof hello[key] !== 'string' || !hello[key]) throw new Error(`Hello inválido: ${key}`);
+    if (expected[key] !== undefined && hello[key] !== expected[key])
+      throw new Error(`Identidad backend inesperada: ${key}`);
+  }
+  const health = await json('/api/health');
+  if (health.ok !== true || health.revision !== hello.revision)
+    throw new Error('Health no corresponde a la revisión del backend');
+  await json('/api/auth/session');
+  await json('/api/unknown', 404);
+  await json('/api/demo/note', 401);
+  const page = await request(base + '/', 200);
+  if (!page.headers.get('content-type')?.includes('text/html')) throw new Error('Frontend no HTML');
+  const html = await page.text();
+  assertFrontendIdentity(html, hello);
+  const pageUrl = new URL(base + '/');
+  const baseTag = html.match(/<base\b[^>]*>/i)?.[0];
+  const assetBase = new URL(baseTag ? attributes(baseTag).href : pageUrl.href, pageUrl);
+  const assets = [
+    ...[...html.matchAll(/<script\b[^>]*>/gi)]
+      .map(([tag]) => attributes(tag).src)
+      .filter(Boolean)
+      .map((src) => [src, 'javascript']),
+    ...[...html.matchAll(/<link\b[^>]*>/gi)]
+      .map(([tag]) => attributes(tag))
+      .filter((attrs) => attrs.rel === 'stylesheet' && attrs.href)
+      .map((attrs) => [attrs.href, 'text/css']),
+  ];
+  if (!assets.some(([, type]) => type === 'javascript')) throw new Error('Frontend sin script');
+  for (const [path, type] of assets) {
+    const target = new URL(path, assetBase);
+    if (target.origin !== pageUrl.origin) throw new Error('Asset fuera del origen de la web');
+    const response = await request(target.href, 200);
+    if (!response.headers.get('content-type')?.includes(type) || !(await response.text()).trim())
+      throw new Error(`Asset inválido: ${target.pathname}`);
   }
 }
-console.log(
-  'Smoke público completado. Login y recursos requieren la comprobación autenticada del navegador.',
-);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [origin, project, environment, revision, ...extra] = process.argv.slice(2);
+  if (
+    !origin ||
+    extra.length ||
+    ([project, environment, revision].some(Boolean) &&
+      ![project, environment, revision].every(Boolean))
+  )
+    throw new Error('Uso: npm run smoke -- URL [proyecto entorno revisión]');
+  await smoke(origin, project ? { project, environment, revision } : {});
+  console.log(
+    'Smoke público completado: identidad/revisión coherentes y assets disponibles. Login y recursos requieren la comprobación autenticada del navegador.',
+  );
+}

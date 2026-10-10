@@ -4,6 +4,7 @@ import {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
+  UpdateCommand,
   DeleteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ConflictError, type Repository, type RecordValue, type SecretStore } from './ports.js';
@@ -119,7 +120,31 @@ export class DynamoRepository implements Repository {
     value: T,
     options: { expiresAt?: number; expectedRevision?: number } = {},
   ) {
-    const expected = options.expectedRevision ?? (await this.get(key))?.revision ?? 0;
+    const expected = options.expectedRevision;
+    if (expected === undefined) {
+      const result = await this.client.send(
+        new UpdateCommand({
+          TableName: this.table,
+          Key: { pk: key },
+          UpdateExpression:
+            'SET #value = :value' +
+            (options.expiresAt !== undefined ? ', #expiresAt = :expiresAt' : ' REMOVE #expiresAt') +
+            ' ADD #revision :one',
+          ExpressionAttributeNames: {
+            '#value': 'value',
+            '#revision': 'revision',
+            '#expiresAt': 'expiresAt',
+          },
+          ExpressionAttributeValues: {
+            ':value': value,
+            ':one': 1,
+            ...(options.expiresAt !== undefined ? { ':expiresAt': options.expiresAt } : {}),
+          },
+          ReturnValues: 'UPDATED_NEW',
+        }),
+      );
+      return result.Attributes!.revision as number;
+    }
     const revision = expected + 1;
     try {
       await this.client.send(

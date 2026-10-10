@@ -54,6 +54,18 @@ test('Dynamo: CAS, caducidad y consumo atómico (SDK simulado)', async () => {
         return { Attributes };
       }
       const old = records.get(k);
+      if (command.constructor.name === 'UpdateCommand') {
+        assert.equal(i.ConditionExpression, undefined);
+        const values = i.ExpressionAttributeValues;
+        const record = {
+          pk: k,
+          value: structuredClone(values[':value']),
+          revision: (old?.revision ?? 0) + values[':one'],
+          ...(values[':expiresAt'] !== undefined ? { expiresAt: values[':expiresAt'] } : {}),
+        };
+        records.set(k, record);
+        return { Attributes: structuredClone(record) };
+      }
       const valid =
         i.ConditionExpression === 'attribute_not_exists(pk)'
           ? !old
@@ -77,6 +89,20 @@ test('Dynamo: CAS, caducidad y consumo atómico (SDK simulado)', async () => {
   await a.put('session:expired', { identity: 'old' }, { expiresAt: 1 });
   assert.equal(await a.get('session:expired'), undefined);
   assert.equal(await a.consume('session:expired'), undefined);
+  const revisions = await Promise.all([
+    a.put('unconditional', { text: 'one' }),
+    a.put('unconditional', { text: 'two' }),
+  ]);
+  assert.deepEqual(revisions.sort(), [1, 2]);
+  await a.put('expired-unconditional', {}, { expiresAt: 1 });
+  assert.equal(await a.get('expired-unconditional'), undefined);
+  assert.equal(await a.put('expired-unconditional', { text: 'live' }), 2);
+  assert.equal((await a.get('expired-unconditional')).value.text, 'live');
+  assert.equal((await a.get('expired-unconditional')).expiresAt, undefined);
+  await assert.rejects(
+    a.put('unconditional', { text: 'stale' }, { expectedRevision: 1 }),
+    ConflictError,
+  );
 });
 test('Secrets Manager: mismo diccionario lógico, nunca expone otro recurso (SDK simulado)', async () => {
   const s = new AwsSecrets('own-secret', {

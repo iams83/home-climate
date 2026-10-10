@@ -13,7 +13,7 @@ export function runtimePermissions(c: InfraConfig) {
       [`arn:aws:s3:::${c.names.files}/*`],
     ),
     statement(
-      ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:DeleteItem'],
+      ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
       [`arn:aws:dynamodb${regional}table/${c.names.table}`],
     ),
     statement(
@@ -136,9 +136,16 @@ export function executionPermissions(
   if (layer === 'certificate')
     return [
       bootstrapRead,
+      statement(['acm:RequestCertificate'], ['*'], {
+        StringEquals: {
+          'aws:RequestTag/Project': c.project.name,
+          'aws:RequestTag/Environment': c.environment,
+          'acm:ValidationMethod': 'DNS',
+        },
+        'ForAllValues:StringEquals': { 'acm:DomainNames': [c.names.hostname] },
+      }),
       statement(
         [
-          'acm:RequestCertificate',
           'acm:DescribeCertificate',
           'acm:DeleteCertificate',
           'acm:AddTagsToCertificate',
@@ -244,21 +251,25 @@ export function executionPermissions(
         `arn:aws:apigateway:${c.aws.region}::/tags/*`,
       ],
     ),
+    statement(['cloudfront:CreateDistribution', 'cloudfront:CreateFunction'], ['*'], {
+      StringEquals: {
+        'aws:RequestTag/Project': c.project.name,
+        'aws:RequestTag/Environment': c.environment,
+      },
+    }),
+    // OAC creation supports neither resource ARNs nor project tag conditions.
+    statement(['cloudfront:CreateOriginAccessControl'], ['*']),
     statement(
       [
-        'cloudfront:CreateDistribution',
-        'cloudfront:CreateDistributionWithTags',
         'cloudfront:GetDistribution',
         'cloudfront:GetDistributionConfig',
         'cloudfront:UpdateDistribution',
         'cloudfront:DeleteDistribution',
-        'cloudfront:CreateFunction',
         'cloudfront:UpdateFunction',
         'cloudfront:PublishFunction',
         'cloudfront:DescribeFunction',
         'cloudfront:GetFunction',
         'cloudfront:DeleteFunction',
-        'cloudfront:CreateOriginAccessControl',
         'cloudfront:GetOriginAccessControl',
         'cloudfront:UpdateOriginAccessControl',
         'cloudfront:DeleteOriginAccessControl',

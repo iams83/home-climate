@@ -13,6 +13,8 @@ npm ci
 npm run release
 ```
 
+Antes de `release`, selecciona `WEB_TEMPLATE_ENVIRONMENT=dev|main` y `APP_REVISION` con la revisión que publicarás. El HTML incorpora proyecto/entorno/revisión durante el build; Passenger debe recibir el mismo entorno y revisión para que el smoke confirme su correspondencia.
+
 Copia el **contenido de `release/node/`** al directorio de aplicación Node seleccionado en el panel. Usa `start.cjs` como archivo de arranque. El paquete incluye backend y dependencias JavaScript empaquetadas, frontend compilado, Swagger y YAML versionado. No requiere ejecutar `npm install` en el hosting. La verificación de artefacto arranca ese bundle con Passenger simulado desde otro directorio de trabajo y prueba raíz/subcarpeta.
 
 Configura en el proceso de Passenger:
@@ -49,6 +51,8 @@ services:
 
 Registra `https://web-template-project.example.com/demo/api/auth/callback` en Google. URL y `basePath` deben coincidir. La API será `/demo/api`, Swagger `/demo/api/docs`. El frontend compilado con base relativa sirve en raíz o subcarpeta; si construyes con un `basePath` explícito en Vite, conserva ese montaje al publicar.
 
+El servidor adapta la etiqueta base del HTML al montaje, incluyendo rutas anidadas como `/demo/ruta/subruta`. No copies un index.html antiguo sin sus assets ni mezcles revisiones.
+
 Para main utiliza otra base, raíz privada y URL/retorno. El hosting asigna los nombres reales de MongoDB; no basta con cambiar el entorno si ambos perfiles privados siguen apuntando a la misma base. La integración optativa está en [desarrollo local](desarrollo-local.md).
 
 ## Actualización y comprobación real
@@ -56,5 +60,7 @@ Para main utiliza otra base, raíz privada y URL/retorno. El hosting asigna los 
 Actualiza el contenido de la aplicación y reinicia desde el panel de Dinahosting. Conserva el directorio privado, archivos, base MongoDB y variables. Publica el bundle y su frontend juntos para conservar las referencias a assets.
 
 Ejecuta `npm run smoke -- https://dominio[/subcarpeta]` desde tu equipo. Después comprueba en navegador login, dato, fichero y secreto; reinicia la aplicación y verifica que el dato/fichero siguen presentes, que el logout invalida la sesión y que dev/main mantienen sus usuarios/datos separados.
+
+El smoke compara la identidad/revisión del HTML y backend, y descarga los scripts/hojas de estilo. Para exigir una publicación concreta, añade `proyecto entorno revisión` al comando.
 
 Pendiente: versión Node de la cuenta, copia real, reinicio Passenger, permisos de disco, índice TTL MongoDB y retorno OAuth. El test de Passenger es una simulación, no una prueba del hosting real.

@@ -1,0 +1,27 @@
+import { readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+export function testFiles(root, suite) {
+  const directory = { app: 'tests', infra: 'tests/infra', release: 'tests/release' }[suite];
+  if (!directory) throw new Error('Suite de pruebas desconocida');
+  const files = readdirSync(resolve(root, directory))
+    .filter((file) => file.endsWith('.test.mjs'))
+    .sort();
+  if (!files.length) throw new Error(`No se encontraron pruebas: ${suite}`);
+  if (suite === 'release')
+    for (const required of ['artifact.test.mjs', 'lambda.test.mjs'])
+      if (!files.includes(required)) throw new Error(`Falta la prueba de empaquetado: ${required}`);
+  return files.map((file) => resolve(root, directory, file));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const root = resolve(import.meta.dirname, '..');
+  const result = spawnSync(process.execPath, ['--test', ...testFiles(root, process.argv[2])], {
+    cwd: root,
+    stdio: 'inherit',
+  });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+}
