@@ -2,16 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readFile } from 'node:fs/promises';
 test('bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)', async () => {
   const root = resolve(import.meta.dirname, '../..');
+  const environment = process.env.WEB_TEMPLATE_ENVIRONMENT ?? 'dev';
+  const { name: project } = JSON.parse(
+    await readFile(resolve(root, 'release/aws/package.json'), 'utf8'),
+  );
+  const revision = await readFile(resolve(root, 'release/aws/REVISION'), 'utf8');
   process.env.WEB_TEMPLATE_ROOT = resolve(root, 'release/aws');
-  process.env.WEB_TEMPLATE_ENVIRONMENT = 'dev';
+  process.env.WEB_TEMPLATE_ENVIRONMENT = environment;
   process.env.WEB_TEMPLATE_DESTINATION = 'aws';
   process.env.AWS_REGION = 'eu-west-1';
-  process.env.APP_REVISION = 'test-revision';
+  process.env.APP_REVISION = revision;
   process.env.WEB_TEMPLATE_RESOURCES = JSON.stringify({
-    project: 'web-template-project',
-    environment: 'dev',
+    project,
+    environment,
     destination: 'aws',
     resources: {
       database: { table: 'own-table' },
@@ -44,7 +50,9 @@ test('bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)
   const response = await handler(event('/api/hello'), {});
   assert.equal(response.statusCode, 200);
   assert.equal(JSON.parse(response.body).destination, 'aws');
-  assert.equal(JSON.parse(response.body).revision, 'test-revision');
+  assert.equal(JSON.parse(response.body).revision, revision);
+  assert.equal(JSON.parse(response.body).project, project);
+  assert.equal(JSON.parse(response.body).environment, environment);
   const missing = await handler(event('/api/missing'), {});
   assert.equal(missing.statusCode, 404);
   assert.ok(missing.headers['content-type'].includes('application/json'));

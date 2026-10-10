@@ -23,6 +23,17 @@ test('artefacto sin node_modules/privados; AWS solo API', async () => {
   assert.ok(!(await readdir(resolve(root, 'release/aws'))).includes('apps'));
 });
 test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 404 JSON', async () => {
+  const environment = process.env.WEB_TEMPLATE_ENVIRONMENT ?? 'dev';
+  const { name: project } = JSON.parse(await readFile(resolve(release, 'package.json'), 'utf8'));
+  const revision = await readFile(resolve(release, 'REVISION'), 'utf8');
+  const variables = [
+    'WEB_TEMPLATE_ROOT',
+    'WEB_TEMPLATE_DESTINATION',
+    'WEB_TEMPLATE_ENVIRONMENT',
+    'WEB_TEMPLATE_PRIVATE_CONFIG',
+    'APP_REVISION',
+  ];
+  const previousEnv = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
   const privateDir = await mkdtemp(resolve(tmpdir(), 'template-release-'));
   const original = Server.prototype.listen;
   const previous = process.cwd();
@@ -38,7 +49,8 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
   };
   process.env.WEB_TEMPLATE_ROOT = release;
   process.env.WEB_TEMPLATE_DESTINATION = 'dinahosting';
-  process.env.WEB_TEMPLATE_ENVIRONMENT = 'dev';
+  process.env.WEB_TEMPLATE_ENVIRONMENT = environment;
+  process.env.APP_REVISION = revision;
   process.env.WEB_TEMPLATE_PRIVATE_CONFIG = resolve(privateDir, 'private.yaml');
   process.chdir(privateDir);
   try {
@@ -48,7 +60,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
     for (const base of ['', '/demo']) {
       const databaseFile = resolve(
         privateDir,
-        `web-template-project-dev-${base ? 'subfolder' : 'root'}.db`,
+        `${project}-${environment}-${base ? 'subfolder' : 'root'}.db`,
       );
       const sessionId = randomBytes(32).toString('base64url');
       const seed = new NedbRepository(databaseFile);
@@ -83,7 +95,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
         assert.ok(html.includes('template-app'));
         const asset = html.match(/src="([^"]+\.js)"/)[1];
         assert.equal((await fetch(new URL(asset, url + '/'))).status, 200);
-        await smoke(url);
+        await smoke(url, { project, environment, revision });
         for (const route of ['nested/route', 'nested/']) {
           const pageUrl = url + '/' + route;
           const nested = await fetch(pageUrl);
@@ -101,7 +113,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
         assert.match(missing.headers.get('content-type'), /application\/json/);
         assert.equal((await fetch(url + '/missing.js')).status, 404);
         // Exercise the embedded driver inside the standalone bundle, using only test credentials.
-        const cookie = 'wts_web-template-project_dev=' + sessionId;
+        const cookie = `wts_${project}_${environment}=` + sessionId;
         const session = await (
           await fetch(url + '/api/auth/session', { headers: { cookie } })
         ).json();
@@ -131,6 +143,9 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
     process.chdir(previous);
     Server.prototype.listen = original;
     delete globalThis.PhusionPassenger;
-    delete process.env.WEB_TEMPLATE_PRIVATE_CONFIG;
+    for (const [name, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 });

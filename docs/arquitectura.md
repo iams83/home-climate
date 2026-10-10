@@ -2,8 +2,6 @@
 
 La plantilla debe permitir iniciar cualquier proyecto web mediante un fork y llegar a una demostración funcional en local, Dinahosting y AWS. Su alcance termina al demostrar comunicación frontend/backend, login, almacenamiento NoSQL, ficheros y acceso a secretos. A partir de ese punto cada fork añade su negocio.
 
-Se tomó de audiogap la organización Node, los contratos Hono/Zod, Lit y el empaquetado Passenger. De aws-template se tomó el aprovisionamiento AWS por capas, ECR, CodeBuild/CodePipeline y los subdominios. El repositorio contiene su propia implementación: no necesita esas carpetas ni utiliza su aplicación de audio, Python o Angular.
-
 ## Identidad de proyecto y entornos
 
 El nombre Unix del proyecto es el prefijo de recursos. El fork comienza sustituyendo `web-template-project` con [scripts/fork-name.mjs](../scripts/fork-name.mjs), antes de instalar o desplegar. No hay un generador adicional de proyectos.
@@ -51,6 +49,8 @@ El puerto NoSQL almacena documentos por clave y ofrece revisión, caducidad, act
 
 Sin `expectedRevision`, la escritura es incondicional y atómica: actualiza el valor e incrementa la revisión del registro físico existente, sin CAS implícito. Si no se aporta `expiresAt`, elimina la caducidad anterior. Una escritura incondicional puede reemplazar un registro caducado que el TTL todavía no haya eliminado.
 
+`expiresAt` expresa segundos desde Unix epoch. El valor `0` es una caducidad pasada, no ausencia de TTL: `get` y `consume` no devuelven ese registro aunque la limpieza física aún no se haya ejecutado. Esta semántica se conserva en escrituras incondicionales y condicionales de los tres adaptadores. Los valores no numéricos, no finitos o fuera del rango de fechas JavaScript se rechazan antes de modificar el registro.
+
 ## Hello world y contrato HTTP
 
 UI y API comparten origen. El prefijo es `/api` en raíz y `<basePath>/api` en un montaje como `/demo`. Las rutas actuales están en [app.ts](../apps/backend/src/app.ts); los siguientes sufijos se añaden a ese prefijo.
@@ -86,8 +86,6 @@ CDK tiene cuatro stacks por entorno: plataforma, recursos persistentes, certific
 
 Main publica `<proyecto>.lavandadev.net` y dev `<proyecto>-dev.lavandadev.net`; el dominio se ajusta en la configuración si cambia la zona. No hay subdominio separado de API. Los detalles de preparación, IAM, actualización y recuperación están en [AWS](aws.md).
 
-## Finalización de la plantilla
+## Límites de alcance
 
-La implementación está disponible; su aceptación requiere comprobar los tres destinos con servicios reales, login Google/Cognito, persistencia tras reinicio, aislamiento dev/main y coexistencia de proyectos. Se debe verificar también una actualización y recuperación con revisión coherente de backend/frontend.
-
-[Estado](estado.md) concentra la evidencia y los pendientes. No forman parte del alcance actual el negocio de una web concreta, nuevos proveedores, migración de datos, previews de PR ni un sistema general de cuentas multiusuario.
+[Estado](estado.md) concentra evidencia, pendientes y aceptación. No forman parte del alcance actual el negocio de una web concreta, nuevos proveedores, migración de datos, previews de PR ni un sistema general de cuentas multiusuario. El repositorio funciona sin las carpetas de referencia audiogap/aws-template.

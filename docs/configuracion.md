@@ -1,6 +1,6 @@
 # Configuración
 
-El contrato ejecutable está en [packages/config/src/index.ts](../packages/config/src/index.ts). Los perfiles iniciales están en [config](../config/base.yaml). Esta guía describe el comportamiento actual, no un esquema propuesto.
+El contrato ejecutable está en [packages/config/src/index.ts](../packages/config/src/index.ts). Los perfiles iniciales están en [config](../config/base.yaml).
 
 ## Selección y precedencia
 

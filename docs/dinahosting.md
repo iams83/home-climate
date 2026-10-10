@@ -2,9 +2,9 @@
 
 El destino utiliza **MongoDB de Dinahosting**, con una base propia por proyecto/entorno. El perfil conserva disco privado, secretos cifrados y Google directo, sin cuenta AWS. Cognito y proveedores AWS pueden seleccionarse cuando se quiera usar esos servicios. El contrato está en [configuración](configuracion.md) y los pendientes reales en [estado](estado.md).
 
-## Requisito de versión pendiente de verificar
+## Requisitos
 
-El artefacto actual requiere Node **22.16 o superior**; desarrollo y simulación se han probado en 24.19.0. Debe comprobarse qué versión ofrece la cuenta concreta de Dinahosting antes de considerar este destino validado. No se presupone que la versión anunciada para un plan coincida con la disponible en esa cuenta. Si no ofrece una versión compatible, habrá que ajustar dependencias/runtime o solicitar una versión compatible antes del despliegue.
+El artefacto requiere Node **22.16 o superior**. Comprueba la versión disponible en la cuenta concreta y el acceso a una base MongoDB propia por entorno antes de desplegar. Si Node no es compatible, habrá que ajustar dependencias/runtime o solicitar una versión compatible.
 
 ## Crear y publicar el paquete
 
@@ -63,4 +63,4 @@ Ejecuta `npm run smoke -- https://dominio[/subcarpeta]` desde tu equipo. Despué
 
 El smoke compara la identidad/revisión del HTML y backend, y descarga los scripts/hojas de estilo. Para exigir una publicación concreta, añade `proyecto entorno revisión` al comando.
 
-Pendiente: versión Node de la cuenta, copia real, reinicio Passenger, permisos de disco, índice TTL MongoDB y retorno OAuth. El test de Passenger es una simulación, no una prueba del hosting real.
+Registra el resultado en [estado](estado.md). El test de Passenger es una simulación, no una prueba del hosting real.

@@ -2,7 +2,7 @@
 
 Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, NoSQL y secretos. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
 
-El hello world y los paquetes están implementados y probados localmente. La validación de los servicios y despliegues reales sigue pendiente: consulta [estado y próximos pasos](docs/estado.md).
+El hello world está implementado y el check completo pasa en `dev` y `main`. Los proveedores y despliegues reales siguen pendientes: consulta [estado y próximos pasos](docs/estado.md).
 
 ## Inicio local
 
@@ -20,15 +20,17 @@ Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/doc
 
 ## Documentación
 
-| Documento                                    | Cuándo leerlo                                                               |
-| -------------------------------------------- | --------------------------------------------------------------------------- |
-| [AGENTS.md](AGENTS.md)                       | Entrada rápida para un agente: invariantes, mapa de código y verificaciones |
-| [Arquitectura](docs/arquitectura.md)         | Objetivo, decisiones aceptadas, contratos y alcance del hello world         |
-| [Configuración](docs/configuracion.md)       | YAML, variables de entorno, proveedores y catálogo de recursos              |
-| [Desarrollo local](docs/desarrollo-local.md) | Login, secretos cifrados, NeDB y pruebas MongoDB                            |
-| [Dinahosting](docs/dinahosting.md)           | Bundle Node/Passenger, configuración y comprobación del hosting             |
-| [AWS](docs/aws.md)                           | CDK, ECR, pipelines, requisitos de cuenta y recuperación                    |
-| [Estado](docs/estado.md)                     | Evidencia disponible, límites y trabajo pendiente                           |
+Para ponerte al día, lee este README y [estado](docs/estado.md). Después elige solo la guía que necesites; las decisiones viven en arquitectura y los resultados de verificación en estado.
+
+| Documento                                    | Cuándo leerlo                                                       |
+| -------------------------------------------- | ------------------------------------------------------------------- |
+| [Estado](docs/estado.md)                     | Qué funciona, qué se ha probado y cuál es el siguiente trabajo      |
+| [AGENTS.md](AGENTS.md)                       | Continuar el trabajo: invariantes, mapa de código y verificaciones  |
+| [Arquitectura](docs/arquitectura.md)         | Objetivo, decisiones aceptadas, contratos y alcance del hello world |
+| [Configuración](docs/configuracion.md)       | YAML, variables de entorno, proveedores y catálogo de recursos      |
+| [Desarrollo local](docs/desarrollo-local.md) | Login, secretos cifrados, NeDB y pruebas MongoDB                    |
+| [Dinahosting](docs/dinahosting.md)           | Bundle Node/Passenger, configuración y comprobación del hosting     |
+| [AWS](docs/aws.md)                           | CDK, ECR, pipelines, requisitos de cuenta y recuperación            |
 
 ## Crear un proyecto desde un fork
 
@@ -53,4 +55,4 @@ Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/doc
 
 `npm test` omite MongoDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
 
-Las suites rechazan directorios vacíos; empaquetado exige sus dos archivos de prueba. Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. Selecciona el entorno y `APP_REVISION` antes de construir y conserva los mismos valores al arrancar: el frontend incorpora esa identidad pública durante la compilación.
+Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. Selecciona el entorno y `APP_REVISION` antes de construir y conserva los mismos valores al arrancar: el frontend incorpora esa identidad pública durante la compilación. Los cambios transversales o de empaquetado deben verificarse en ambos entornos.

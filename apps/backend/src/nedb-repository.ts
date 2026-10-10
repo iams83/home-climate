@@ -2,7 +2,7 @@ import NedbPackage from '@seald-io/nedb';
 import { lock } from 'proper-lockfile';
 import { mkdir, realpath, lstat } from 'node:fs/promises';
 import { resolve, dirname, basename } from 'node:path';
-import { ConflictError, type Repository, type RecordValue } from './ports.js';
+import { assertExpiration, ConflictError, type Repository, type RecordValue } from './ports.js';
 
 // The package is CommonJS; its declarations describe an ESM default export.
 const Datastore = NedbPackage as unknown as typeof NedbPackage.default;
@@ -95,6 +95,7 @@ export class NedbRepository implements Repository {
     options: { expiresAt?: number; expectedRevision?: number } = {},
   ): Promise<number> {
     return this.run(async (database) => {
+      assertExpiration(options.expiresAt);
       const previous = await database.findOneAsync({ _id: key });
       if (
         options.expectedRevision !== undefined &&

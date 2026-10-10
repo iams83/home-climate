@@ -171,6 +171,25 @@ test('IAM: creación con ámbito válido y condiciones; runtime autoriza UpdateI
     }
     assert.equal(permission('cloudfront:CreateOriginAccessControl')[0].Resource, '*');
     assert.notEqual(permission('cloudfront:GetDistribution')[0].Resource, '*');
+    const domain = permission('cognito-idp:DescribeUserPoolDomain');
+    assert.equal(domain.length, 1);
+    assert.equal(domain[0].Resource, '*');
+    assert.equal(domain[0].Condition, undefined);
+    for (const action of ['cognito-idp:CreateUserPoolDomain', 'cognito-idp:DeleteUserPoolDomain']) {
+      const [statement] = permission(action);
+      assert.equal(
+        statement.Resource,
+        `arn:aws:cognito-idp:${c.aws.region}:${c.aws.accountId}:userpool/*`,
+      );
+      assert.equal(
+        statement.Condition.StringEqualsIfExists['aws:ResourceTag/Project'],
+        c.project.name,
+      );
+      assert.equal(
+        statement.Condition.StringEqualsIfExists['aws:ResourceTag/Environment'],
+        environment,
+      );
+    }
     assert.ok(
       permission('dynamodb:UpdateItem').every(
         (statement) =>
@@ -184,6 +203,47 @@ test('IAM: creación con ámbito válido y condiciones; runtime autoriza UpdateI
     assert.equal(writes.length, 3);
     for (const layer of ['foundation', 'certificate', 'application'])
       assert.ok(writes.some((arn) => arn.endsWith(`/${c.names.stem}/${layer}/*`)));
+  }
+});
+
+test('S3: rol Lambda y boundary permiten distinguir un objeto ausente en ambos entornos', () => {
+  for (const environment of ['dev', 'main']) {
+    const { c, app, props } = setup(environment);
+    const platformStack = new PlatformStack(app, c.names.platform, c, props);
+    const applicationStack = new ApplicationStack(
+      app,
+      c.names.application,
+      c,
+      {
+        catalog: { project: c.project.name, environment, destination: 'aws', resources: {} },
+        certificateArn: `arn:aws:acm:us-east-1:${c.aws.accountId}:certificate/test`,
+        imageTag: '0123456789012345678901234567890123456789',
+      },
+      props,
+    );
+    const platform = Template.fromStack(platformStack).toJSON();
+    const application = Template.fromStack(applicationStack).toJSON();
+    const boundary = Object.values(platform.Resources).find(
+      (r) =>
+        r.Type === 'AWS::IAM::ManagedPolicy' &&
+        r.Properties.ManagedPolicyName === `${c.names.stem}-runtime-boundary`,
+    );
+    const policies = Object.values(application.Resources).filter(
+      (r) => r.Type === 'AWS::IAM::Policy',
+    );
+    assert.equal(policies.length, 1);
+    assert.ok(boundary);
+    for (const policy of [boundary, ...policies]) {
+      const statements = policy.Properties.PolicyDocument.Statement;
+      const permission = (action) => statements.filter((s) => [].concat(s.Action).includes(action));
+      assert.equal(permission('s3:ListBucket').length, 1);
+      assert.equal(permission('s3:ListBucket')[0].Resource, `arn:aws:s3:::${c.names.files}`);
+      assert.equal(permission('s3:ListBucket')[0].Condition, undefined);
+      for (const action of ['s3:GetObject', 's3:PutObject', 's3:DeleteObject']) {
+        assert.equal(permission(action).length, 1);
+        assert.equal(permission(action)[0].Resource, `arn:aws:s3:::${c.names.files}/*`);
+      }
+    }
   }
 });
 

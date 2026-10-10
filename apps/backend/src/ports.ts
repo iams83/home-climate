@@ -1,4 +1,11 @@
 export type RecordValue<T> = { value: T; revision: number; expiresAt?: number };
+export function assertExpiration(expiresAt: number | undefined): void {
+  if (
+    expiresAt !== undefined &&
+    (typeof expiresAt !== 'number' || !Number.isFinite(new Date(expiresAt * 1000).getTime()))
+  )
+    throw new TypeError('expiresAt debe ser un timestamp Unix representable como fecha');
+}
 export interface Repository {
   get<T>(key: string): Promise<RecordValue<T> | undefined>;
   put<T>(

@@ -6,6 +6,17 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { NedbRepository } from '../apps/backend/dist/nedb-repository.js';
 import { ConflictError } from '../apps/backend/dist/ports.js';
+import { checkExpiration } from './repository-expiration.mjs';
+
+test('NeDB: matriz de caducidad en escrituras, lectura y consumo', async (t) => {
+  const { file } = await fixture(t);
+  const repository = new NedbRepository(file);
+  try {
+    await checkExpiration(repository);
+  } finally {
+    await repository.close();
+  }
+});
 
 async function fixture(t) {
   const directory = await mkdtemp(resolve(tmpdir(), 'template-nedb-'));

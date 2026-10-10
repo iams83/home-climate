@@ -4,6 +4,7 @@ import { S3Files } from '../apps/backend/dist/files.js';
 import { AwsSecrets } from '../apps/backend/dist/secrets.js';
 import { DynamoRepository } from '../apps/backend/dist/repository.js';
 import { ConflictError } from '../apps/backend/dist/ports.js';
+import { checkExpiration } from './repository-expiration.mjs';
 test('S3: contrato de fichero y bucket propio (SDK simulado)', async () => {
   const records = new Map(),
     requests = [];
@@ -37,6 +38,13 @@ test('S3: contrato de fichero y bucket propio (SDK simulado)', async () => {
   assert.equal(await a.get('user/demo.txt'), undefined);
   assert.ok(requests.every((r) => r.Bucket === 'own-bucket'));
   await assert.rejects(a.get('../outside'));
+  const denied = Object.assign(new Error('Forbidden'), { name: 'AccessDenied' });
+  const unavailable = new S3Files('own-bucket', {
+    async send() {
+      throw denied;
+    },
+  });
+  await assert.rejects(unavailable.get('user/demo.txt'), (error) => error === denied);
 });
 test('Dynamo: CAS, caducidad y consumo atómico (SDK simulado)', async () => {
   const records = new Map();
@@ -76,6 +84,7 @@ test('Dynamo: CAS, caducidad y consumo atómico (SDK simulado)', async () => {
     },
   };
   const a = new DynamoRepository('own-table', client);
+  await checkExpiration(a);
   assert.equal(await a.put('note:user', { text: 'one' }, { expectedRevision: 0 }), 1);
   await assert.rejects(
     a.put('note:user', { text: 'other' }, { expectedRevision: 0 }),

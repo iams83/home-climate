@@ -3,7 +3,9 @@ export class MemoryRepository {
   records = new Map();
   async get(key) {
     const r = this.records.get(key);
-    return r && (!r.expiresAt || r.expiresAt > Date.now() / 1000) ? structuredClone(r) : undefined;
+    return r && (r.expiresAt === undefined || r.expiresAt > Date.now() / 1000)
+      ? structuredClone(r)
+      : undefined;
   }
   async put(key, value, options = {}) {
     const r = this.records.get(key);
@@ -13,7 +15,7 @@ export class MemoryRepository {
     this.records.set(key, {
       value: structuredClone(value),
       revision,
-      ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
+      ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
     });
     return revision;
   }

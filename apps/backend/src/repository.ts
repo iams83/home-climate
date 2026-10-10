@@ -7,17 +7,25 @@ import {
   UpdateCommand,
   DeleteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { ConflictError, type Repository, type RecordValue, type SecretStore } from './ports.js';
+import {
+  assertExpiration,
+  ConflictError,
+  type Repository,
+  type RecordValue,
+  type SecretStore,
+} from './ports.js';
 type MongoRecord = { _id: string; value: unknown; revision: number; expiresAt?: Date };
 function live<T>(value: RecordValue<T> | undefined): RecordValue<T> | undefined {
-  return value && (!value.expiresAt || value.expiresAt > Date.now() / 1000) ? value : undefined;
+  return value && (value.expiresAt === undefined || value.expiresAt > Date.now() / 1000)
+    ? value
+    : undefined;
 }
 function mongoRecord<T>(r: MongoRecord | null): RecordValue<T> | undefined {
   return r
     ? live({
         value: r.value as T,
         revision: r.revision,
-        ...(r.expiresAt ? { expiresAt: r.expiresAt.getTime() / 1000 } : {}),
+        ...(r.expiresAt !== undefined ? { expiresAt: r.expiresAt.getTime() / 1000 } : {}),
       })
     : undefined;
 }
@@ -53,11 +61,12 @@ export class MongoRepository implements Repository {
     value: T,
     options: { expiresAt?: number; expectedRevision?: number } = {},
   ) {
+    assertExpiration(options.expiresAt);
     const c = await this.collection();
     const expected = options.expectedRevision;
     const document = {
       value,
-      ...(options.expiresAt ? { expiresAt: new Date(options.expiresAt * 1000) } : {}),
+      ...(options.expiresAt !== undefined ? { expiresAt: new Date(options.expiresAt * 1000) } : {}),
     };
     if (expected === 0) {
       try {
@@ -75,7 +84,7 @@ export class MongoRepository implements Repository {
         {
           $set: document,
           $inc: { revision: 1 },
-          ...(!options.expiresAt ? { $unset: { expiresAt: '' } } : {}),
+          ...(options.expiresAt === undefined ? { $unset: { expiresAt: '' } } : {}),
         },
       );
       if (!result.matchedCount) throw new ConflictError();
@@ -86,7 +95,7 @@ export class MongoRepository implements Repository {
       {
         $set: document,
         $inc: { revision: 1 },
-        ...(!options.expiresAt ? { $unset: { expiresAt: '' } } : {}),
+        ...(options.expiresAt === undefined ? { $unset: { expiresAt: '' } } : {}),
       },
       { upsert: true, returnDocument: 'after' },
     );
@@ -120,6 +129,7 @@ export class DynamoRepository implements Repository {
     value: T,
     options: { expiresAt?: number; expectedRevision?: number } = {},
   ) {
+    assertExpiration(options.expiresAt);
     const expected = options.expectedRevision;
     if (expected === undefined) {
       const result = await this.client.send(
@@ -154,7 +164,7 @@ export class DynamoRepository implements Repository {
             pk: key,
             value,
             revision,
-            ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
+            ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
           },
           ConditionExpression: expected === 0 ? 'attribute_not_exists(pk)' : 'revision = :expected',
           ...(expected === 0 ? {} : { ExpressionAttributeValues: { ':expected': expected } }),

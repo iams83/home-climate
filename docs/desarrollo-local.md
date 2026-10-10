@@ -4,15 +4,7 @@ El perfil local selecciona NeDB embebida (`@seald-io/nedb`), disco, fichero cifr
 
 ## Arranque y desarrollo
 
-Desde la raíz, con Node 22.16 o superior:
-
-```sh
-npm ci
-npm run build
-npm start
-```
-
-Abre `http://localhost:3000`. El saludo, health y Swagger funcionan sin secretos. `npm run dev` hace una compilación inicial y observa el servidor compilado: recompila con `npm run build` tras editar TypeScript del backend. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal; Vite usa el puerto 5173 y proxy a la API. Inicia OAuth desde la URL canónica 3000, donde termina el retorno del proveedor.
+Sigue el [inicio local del README](../README.md) desde la raíz, con Node 22.16 o superior. El saludo, health y Swagger funcionan sin secretos. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal. Inicia OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`, donde termina el retorno del proveedor.
 
 Para seleccionar main, define `WEB_TEMPLATE_ENVIRONMENT=main` antes de construir/arrancar; estar en la rama main no lo selecciona automáticamente. No se carga `.env` de forma automática.
 
@@ -85,7 +77,7 @@ npm run secrets -- rekey /ruta/privada/secrets.enc.json
 
 `create` recibe el diccionario JSON por stdin y no sobrescribe un archivo existente. `update` recibe las entradas a añadir/sustituir. `rekey` conserva los valores y utiliza `WEB_TEMPLATE_NEW_SECRETS_KEY` como nueva clave. Conserva una copia protegida del sobre y la clave anterior hasta verificar el cambio; perder la clave impide recuperar el contenido.
 
-El formato está versionado: AES-256-GCM, IV aleatorio de 12 bytes, etiqueta de autenticación y clave derivada con scrypt y sal aleatoria. Los cambios de sobre utilizan un archivo temporal y reemplazo. En Linux se crean archivos privados con modo `0600` y directorios `0700`; en Windows protege el directorio mediante sus ACL. El proveedor file lee el sobre en cada acceso, pero el cliente OIDC y la conexión MongoDB conservan su configuración: reinicia la aplicación si cambias sus credenciales. Tras rekey, actualiza también la variable de clave del proceso.
+Los cambios de sobre utilizan un archivo temporal y reemplazo. En Linux se crean archivos privados con modo `0600` y directorios `0700`; en Windows protege el directorio mediante sus ACL. El proveedor file lee el sobre en cada acceso, pero el cliente OIDC y la conexión MongoDB conservan su configuración: reinicia la aplicación si cambias sus credenciales. Tras rekey, actualiza también la variable de clave del proceso.
 
 ## Login y demostración
 
@@ -105,17 +97,13 @@ No necesita secreto de cliente en la configuración inicial porque CDK crea un c
 
 Tras login la interfaz permite guardar un texto NoSQL con control de revisión, escribir/leer/borrar un fichero por usuario y demostrar el uso de un secreto mediante HMAC. Los datos se aíslan por emisor y sujeto. Cambiar de proveedor de identidad no migra los datos automáticamente.
 
-La sesión dura ocho horas por defecto, configurables mediante `app.sessionSeconds`. Se valida la caducidad en cada acceso; el TTL de la base solo limpia registros. La cookie es HttpOnly, SameSite=Lax, Secure en HTTPS y sin Domain. Logout elimina la sesión de esta aplicación; no cierra la sesión de Google ni la de Cognito. El siguiente login puede aprovechar esa sesión del proveedor.
+Logout elimina la sesión de esta aplicación; el siguiente login puede aprovechar la sesión que siga abierta en Google/Cognito. El contrato de sesión y seguridad está en [arquitectura](arquitectura.md).
 
 ## Verificación
 
 Abre `/api/docs` para Swagger UI y `/api/openapi.json` para el contrato. Ambos usan el mismo prefijo de subcarpeta que la aplicación. «Try it out» envía cookies de esta web; antes de una escritura consulta la sesión actual y añade CSRF. Inicia sesión desde la web o el enlace de Swagger; la documentación no sustituye el flujo Google/Cognito. CSS/JS se sirven localmente, sin CDN ni validador externo. La API mantiene sus permisos habituales.
 
-Las rutas públicas de saludo, health, configuración y documentación no buscan sesión ni conectan con NoSQL al recibir una cookie. La sesión y las operaciones privadas sí mantienen la comprobación explícita de sus proveedores. Las suites fallan si no encuentran pruebas; empaquetado exige los dos archivos fuente de `tests/release/`.
-
-`npm test` prueba los contratos/protocolos sin servicios externos por defecto; sí utiliza disco y NeDB reales. Las pruebas OIDC intercambian respuestas firmadas con claves de prueba mediante un transporte simulado, incluyendo firma, emisor, audiencia, nonce, state y expiración. Esto no confirma la configuración de un cliente real.
-
-Las pruebas usan NeDB real en ficheros temporales para persistencia, concurrencia, caducidad y sesión tras reiniciar. El proveedor de identidad de esa prueba es simulado; no confirma un login Google/Cognito real.
+`npm test` utiliza disco y NeDB reales en ficheros temporales; OIDC/AWS y la colección MongoDB se simulan. Comprueba protocolos, persistencia, concurrencia, caducidad y sesión tras reiniciar. Para verificar empaquetado o cambios transversales, usa los comandos de [README](../README.md) en dev y main. Los resultados y verificaciones externas pendientes están en [estado](estado.md).
 
 ## MongoDB opcional en local y obligatorio en Dinahosting
 
@@ -138,7 +126,7 @@ $env:WEB_TEMPLATE_RUN_MONGODB_TESTS = '1'
 npm test
 ```
 
-La integración selecciona explícitamente el destino Dinahosting aunque el resto de pruebas use local. Se necesita una base de prueba que permita crear una colección e índice TTL. La prueba escribe y elimina únicamente registros de prueba con UUID, verifica persistencia entre clientes, actualización condicional y consumo atómico. No se monta MongoDB con Docker. Sin esa variable, la prueba queda omitida expresamente.
+La integración selecciona explícitamente el destino Dinahosting aunque el resto de pruebas use local. Se necesita una base de prueba que permita crear una colección e índice TTL. La prueba escribe y elimina únicamente registros de prueba con UUID, verifica persistencia entre clientes, actualización condicional, consumo atómico y la matriz de caducidad común. Sin esa variable, la prueba queda omitida expresamente.
 
 ## Problemas frecuentes
 

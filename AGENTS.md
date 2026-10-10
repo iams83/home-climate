@@ -6,7 +6,7 @@ Trabaja en este repositorio. El objetivo es una plantilla reutilizable que termi
 
 1. Lee [README](README.md) y [estado](docs/estado.md) para saber cómo arrancar y qué falta verificar.
 2. Consulta [arquitectura](docs/arquitectura.md) antes de cambiar contratos o añadir alcance.
-3. Lee [configuración](docs/configuracion.md) y la guía del destino afectado: [local](docs/desarrollo-local.md), [Dinahosting](docs/dinahosting.md) o [AWS](docs/aws.md).
+3. Si el cambio afecta a perfiles o despliegue, lee [configuración](docs/configuracion.md) y solo la guía del destino afectado: [local](docs/desarrollo-local.md), [Dinahosting](docs/dinahosting.md) o [AWS](docs/aws.md).
 4. Ve al código indicado abajo. Los manifiestos, el esquema y las pruebas son la fuente de verdad ejecutable; contrasta la documentación con ellos.
 
 ## Invariantes del proyecto
@@ -23,20 +23,21 @@ Trabaja en este repositorio. El objetivo es una plantilla reutilizable que termi
 
 ## Mapa de código
 
-| Cambio                             | Punto de entrada                                                                                                                                                                             |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rutas, middleware, cookies y demo  | [apps/backend/src/app.ts](apps/backend/src/app.ts)                                                                                                                                           |
-| OIDC y sesión con Google/Cognito   | [oidc.ts](apps/backend/src/oidc.ts), [tests/auth.test.mjs](tests/auth.test.mjs), [tests/oidc.test.mjs](tests/oidc.test.mjs)                                                                  |
-| Puertos y selección de proveedores | [ports.ts](apps/backend/src/ports.ts), [runtime.ts](apps/backend/src/runtime.ts)                                                                                                             |
-| NoSQL, disco/S3 y secretos         | [repository.ts](apps/backend/src/repository.ts), [nedb-repository.ts](apps/backend/src/nedb-repository.ts), [files.ts](apps/backend/src/files.ts), [secrets.ts](apps/backend/src/secrets.ts) |
-| UI y contratos compartidos         | [apps/frontend/src/app.ts](apps/frontend/src/app.ts), [packages/contracts/src/index.ts](packages/contracts/src/index.ts)                                                                     |
-| Capas YAML y validación            | [packages/config/src/index.ts](packages/config/src/index.ts), [config/base.yaml](config/base.yaml)                                                                                           |
-| Node/Passenger y Lambda            | [server.ts](apps/backend/src/server.ts), [lambda.ts](apps/backend/src/lambda.ts), [start.cjs](start.cjs)                                                                                     |
-| Swagger y empaquetado              | [swagger.ts](apps/backend/src/swagger.ts), [scripts/swagger-assets.mjs](scripts/swagger-assets.mjs), [scripts/release.mjs](scripts/release.mjs)                                              |
-| Stacks, nombres e IAM              | [infra/src/entry.ts](infra/src/entry.ts), [config.ts](infra/src/config.ts), [permissions.ts](infra/src/permissions.ts)                                                                       |
-| Pipeline y publicación AWS         | [infra/src/platform.ts](infra/src/platform.ts), [scripts/pipeline-build.mjs](scripts/pipeline-build.mjs), [scripts/aws.mjs](scripts/aws.mjs)                                                 |
-| Identidad del build y smoke        | [apps/frontend/vite.config.ts](apps/frontend/vite.config.ts), [scripts/smoke.mjs](scripts/smoke.mjs), [tests/smoke.test.mjs](tests/smoke.test.mjs)                                           |
-| Ejecución de suites y artefactos   | [scripts/test.mjs](scripts/test.mjs), [tests/release/artifact.test.mjs](tests/release/artifact.test.mjs), [tests/release/lambda.test.mjs](tests/release/lambda.test.mjs)                     |
+| Cambio                             | Punto de entrada                                                                                                                                                                                                             |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rutas, middleware, cookies y demo  | [apps/backend/src/app.ts](apps/backend/src/app.ts)                                                                                                                                                                           |
+| OIDC y sesión con Google/Cognito   | [oidc.ts](apps/backend/src/oidc.ts), [tests/auth.test.mjs](tests/auth.test.mjs), [tests/oidc.test.mjs](tests/oidc.test.mjs)                                                                                                  |
+| Puertos y selección de proveedores | [ports.ts](apps/backend/src/ports.ts), [runtime.ts](apps/backend/src/runtime.ts)                                                                                                                                             |
+| NoSQL, disco/S3 y secretos         | [repository.ts](apps/backend/src/repository.ts), [nedb-repository.ts](apps/backend/src/nedb-repository.ts), [files.ts](apps/backend/src/files.ts), [secrets.ts](apps/backend/src/secrets.ts)                                 |
+| UI y contratos compartidos         | [apps/frontend/src/app.ts](apps/frontend/src/app.ts), [packages/contracts/src/index.ts](packages/contracts/src/index.ts)                                                                                                     |
+| Capas YAML y validación            | [packages/config/src/index.ts](packages/config/src/index.ts), [config/base.yaml](config/base.yaml)                                                                                                                           |
+| Node/Passenger y Lambda            | [server.ts](apps/backend/src/server.ts), [lambda.ts](apps/backend/src/lambda.ts), [start.cjs](start.cjs)                                                                                                                     |
+| Swagger y empaquetado              | [swagger.ts](apps/backend/src/swagger.ts), [scripts/swagger-assets.mjs](scripts/swagger-assets.mjs), [scripts/release.mjs](scripts/release.mjs)                                                                              |
+| Stacks, nombres e IAM              | [infra/src/entry.ts](infra/src/entry.ts), [config.ts](infra/src/config.ts), [permissions.ts](infra/src/permissions.ts)                                                                                                       |
+| Pipeline y publicación AWS         | [infra/src/platform.ts](infra/src/platform.ts), [scripts/pipeline-build.mjs](scripts/pipeline-build.mjs), [scripts/aws.mjs](scripts/aws.mjs)                                                                                 |
+| Identidad del build y smoke        | [apps/frontend/vite.config.ts](apps/frontend/vite.config.ts), [scripts/smoke.mjs](scripts/smoke.mjs), [tests/smoke.test.mjs](tests/smoke.test.mjs)                                                                           |
+| Ejecución de suites y artefactos   | [scripts/test.mjs](scripts/test.mjs), [tests/release/artifact.test.mjs](tests/release/artifact.test.mjs), [tests/release/lambda.test.mjs](tests/release/lambda.test.mjs)                                                     |
+| Caducidad común de NoSQL           | [tests/repository-expiration.mjs](tests/repository-expiration.mjs), [tests/mongodb.test.mjs](tests/mongodb.test.mjs), [tests/aws-adapters.test.mjs](tests/aws-adapters.test.mjs), [tests/nedb.test.mjs](tests/nedb.test.mjs) |
 
 ## Trabajo y verificación
 
@@ -47,7 +48,7 @@ Elige las comprobaciones según el cambio:
 - Aplicación/configuración/adaptadores: `npm test`.
 - CDK/IAM/pipeline: `npm run test:infra` y `npm run aws:synth` para el entorno afectado.
 - Entradas, dependencias, Swagger o empaquetado: `npm run test:release`.
-- Cambio transversal: `npm run check`.
+- Cambio transversal o identidad/empaquetado: `npm run check` con `WEB_TEMPLATE_ENVIRONMENT=dev` y después `main`, manteniendo `APP_REVISION` durante cada build/prueba.
 - Documentación: enlaces, ejemplos y comandos contrastados con el código; no hace falta ejecutar suites completas si no cambia comportamiento.
 
 Las suites usan `scripts/test.mjs` y fallan si no encuentran pruebas; release exige sus dos archivos fuente de `tests/release/`. Selecciona proyecto, entorno y `APP_REVISION` antes del build y conserva esa identidad al arrancar/publicar para que el smoke contraste frontend y backend.
@@ -56,4 +57,4 @@ La integración MongoDB es optativa y usa una base real de prueba; sigue [desarr
 
 `.local/`, `.generated/`, `/release/`, `node_modules/` y `**/dist/` son salidas privadas/generadas: cambia las fuentes, no esos artefactos. `tests/release/` contiene pruebas versionadas. No incluyas datos o secretos en bundles. Las carpetas de referencia `audiogap` y `aws-template`, si están disponibles, sirven para consulta; este proyecto debe entenderse y funcionar sin ellas.
 
-Actualiza la guía afectada cuando cambies un contrato y [estado](docs/estado.md) cuando obtengas evidencia nueva o resuelvas un pendiente. Mantén un único estado vigente; no vuelvas a crear documentos de propuesta o prompts de arranque que dupliquen decisiones implementadas.
+Actualiza la guía afectada cuando cambies un contrato y [estado](docs/estado.md) cuando obtengas evidencia nueva o resuelvas un pendiente. Estado conserva resultados y pendientes, no el historial de evaluaciones: ese historial pertenece a Git. No crees propuestas, informes o prompts de arranque que dupliquen las guías vigentes.

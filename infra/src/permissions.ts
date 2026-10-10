@@ -8,6 +8,7 @@ const statement = (
 export function runtimePermissions(c: InfraConfig) {
   const regional = `:${c.aws.region}:${c.aws.accountId}:`;
   return [
+    statement(['s3:ListBucket'], [`arn:aws:s3:::${c.names.files}`]),
     statement(
       ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
       [`arn:aws:s3:::${c.names.files}/*`],
@@ -108,7 +109,6 @@ export function executionPermissions(
           'cognito-idp:UpdateUserPoolClient',
           'cognito-idp:DeleteUserPoolClient',
           'cognito-idp:CreateUserPoolDomain',
-          'cognito-idp:DescribeUserPoolDomain',
           'cognito-idp:UpdateUserPoolDomain',
           'cognito-idp:DeleteUserPoolDomain',
         ],
@@ -120,6 +120,8 @@ export function executionPermissions(
           },
         },
       ),
+      // Esta consulta no admite ARN de recurso ni condiciones de etiquetas.
+      statement(['cognito-idp:DescribeUserPoolDomain'], ['*']),
     ];
   const dns = statement(
     ['route53:ChangeResourceRecordSets'],

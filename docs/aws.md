@@ -69,7 +69,7 @@ El catálogo se transmite como output JSON `ResourceCatalog` de foundation. El p
 
 La imagen de herramientas usa un tag versionado (`infrastructure.aws.toolsVersion`, inicial `v1`) en el ECR propio. El build calcula la huella de `docker/tools.Dockerfile`: si ya existe ese tag, lo verifica; si la definición cambió, exige incrementar el tag. La imagen Lambda lleva el SHA Git completo. ECR usa tags inmutables. No se utiliza `latest` para decidir qué aplicación publicar.
 
-El SDK y las dependencias se fijan en manifiestos/lockfile. Las imágenes base están declaradas en Dockerfiles; al actualizar herramientas/base Node, incrementa su versión, valida dev y aplica después el cambio a main. Fijar también las bases por digest y registrar sus digests requiere resolverlas en la primera construcción real; no se ha construido Docker todavía.
+El SDK y las dependencias se fijan en manifiestos/lockfile. Las imágenes base están declaradas en Dockerfiles; al actualizar herramientas/base Node, incrementa su versión, valida dev y aplica después el cambio a main. Fijar también las bases por digest y registrar sus digests requiere resolverlas mediante una construcción real; su estado se registra en [estado](estado.md).
 
 Solo caducan capas ECR sin etiqueta después de siete días. Se conservan imágenes etiquetadas para rollback; elimina revisiones antiguas explícitamente cuando hayas comprobado cuáles siguen en uso. Los artefactos caducan a treinta días y los logs se conservan un mes. Los buckets tienen versionado.
 
@@ -89,10 +89,12 @@ Lambda tiene permisos para su tabla/bucket/secreto/logs y un límite de permisos
 
 Los roles propios de despliegue publican también sus templates CDK en el bucket bootstrap compartido, bajo `<proyecto>-<entorno>/<capa>/`. El sintetizador fija ese rol y prefijo; foundation/certificate/application no dependen del rol estándar de publicación de archivos. La plataforma inicial sigue utilizando el bootstrap estándar. El permiso runtime DynamoDB incluye UpdateItem para las escrituras incondicionales atómicas.
 
+El rol Lambda y su límite de permisos incluyen ListBucket sobre el bucket de ficheros propio, separado de GetObject/PutObject/DeleteObject sobre sus objetos. S3 puede así devolver NoSuchKey cuando falta un fichero; AccessDenied sigue siendo un error de proveedor. Foundation autoriza DescribeUserPoolDomain en una declaración separada sobre `*`, sin condiciones de etiquetas que esa consulta no admite; las operaciones restantes sobre dominios mantienen el ámbito userpool. Si ya hay stacks desplegados, actualiza platform en dev/main para aplicar el límite y los permisos CloudFormation, y redepliega application para actualizar el rol Lambda.
+
 La creación ACM se autoriza sobre `*`, limitada por dominio, validación DNS y etiquetas de proyecto/entorno. La creación de distribuciones y funciones CloudFront usa `*` con etiquetas; OAC requiere `*` y no admite esas condiciones de pertenencia. Las operaciones sobre recursos existentes conservan sus ARNs acotados. Las pruebas comprueban estas políticas y los manifiestos de publicación en ambas regiones, pero su autorización efectiva sigue pendiente en AWS.
 
 Los recursos persistentes y ECR tienen Retain. Eliminar un stack no borra sus datos y tampoco elimina la zona/toolkit. Para reconstruir stacks retirados con recursos retenidos, utiliza importación/reconciliación de CloudFormation; no intentes recrear el mismo nombre sin inventario previo. Los clientes/dominios Cognito, rutas y distribución son configuración de aplicación que habrá que recuperar junto al pool.
 
 Para rollback conserva el SHA de imagen y artefacto frontend del mismo commit, redepliega application y vuelve a publicar ese frontend. Si también cambió infraestructura, revisa primero el diff: volver a una revisión de aplicación no revierte por sí solo los cambios persistentes. No hay migraciones automáticas entre proveedores.
 
-Antes de dar por validado AWS: construye Docker, prueba la invocación Lambda, ejecuta pipelines dev/main, comprueba DNS/TLS/login/datos/archivos/secretos/reinicio y crea un segundo prefijo de prueba que demuestre coexistencia. Todos esos puntos externos siguen pendientes.
+Tras publicar, comprueba en navegador login, nota, fichero y HMAC; verifica persistencia, aislamiento dev/main y recuperación de una revisión coherente. Registra la evidencia y las comprobaciones de coexistencia/IAM en [estado](estado.md).
