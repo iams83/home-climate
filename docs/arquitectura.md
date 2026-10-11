@@ -6,7 +6,7 @@ La plantilla debe permitir iniciar cualquier proyecto web mediante un fork y lle
 
 El nombre Unix del proyecto es el prefijo de recursos. El fork comienza sustituyendo `web-template-project` con [scripts/fork-name.mjs](../scripts/fork-name.mjs), antes de instalar o desplegar. No hay un generador adicional de proyectos.
 
-Solo existen `dev` y `main`; `main` siempre representa producción. En AWS cada rama homónima dispara su pipeline. Local y Dinahosting seleccionan el entorno explícitamente por configuración; estar en una rama no cambia el perfil del proceso.
+Solo existen `dev` y `main`; `main` siempre representa producción. En AWS cada rama homónima dispara su pipeline. En local y Dinahosting el build infiere el entorno de la rama Git y lo guarda en `ENVIRONMENT`; el paquete copiado conserva ese entorno sin necesitar Git en el servidor. La selección explícita se mantiene para CI/pruebas y ramas auxiliares. Un paquete rechaza una variable de entorno contradictoria; tras cambiar de rama local hay que recompilar.
 
 Varios proyectos y ambos entornos conviven en la misma cuenta/región AWS. Cada pareja proyecto/entorno tiene base de datos, archivos, secretos, User Pool Cognito, ECR de herramientas/backend, imágenes y pipeline propios. La zona Route 53 existente y el toolkit CDK estándar se comparten. Las imágenes de diferentes proyectos pueden contener versiones distintas.
 
@@ -72,7 +72,7 @@ UI y API comparten origen. El prefijo es `/api` en raíz y `<basePath>/api` en u
 | POST `/demo/secret`                     | Prueba HMAC con `demo.signingKey`, sin devolver el secreto           | Sesión + Origin/CSRF                      |
 | GET `/openapi.json`, GET `/docs`        | Contrato OpenAPI 3.1 y Swagger UI                                    | Público                                   |
 
-Swagger describe hello, autenticación y demo; health/config son rutas auxiliares y actualmente no se incluyen en el documento OpenAPI. Sus CSS/JS se sirven desde la aplicación y se incluyen en ambos paquetes. «Try it out» utiliza la cookie de la web y obtiene el CSRF actual antes de escribir; hay que iniciar sesión previamente.
+Swagger describe hello, health, autenticación y demo; config sigue siendo una ruta auxiliar fuera del documento OpenAPI. Sus CSS/JS se sirven desde la aplicación y se incluyen en ambos paquetes. «Try it out» utiliza la cookie de la web y obtiene el CSRF actual antes de escribir; hay que iniciar sesión previamente.
 
 Los errores API son JSON con código. Swagger y sus assets son rutas HTML/estáticas explícitas. La reescritura SPA pertenece solo al frontend; una ruta API desconocida devuelve 404 JSON.
 
@@ -83,6 +83,10 @@ JSON malformado devuelve 400 y un cuerpo demasiado grande devuelve 413. Hello, h
 `npm run release` genera un bundle Node/Passenger autocontenido con backend, frontend, configuración y Swagger, y un bundle Lambda con API, configuración y Swagger. No llevan datos privados ni requieren instalar dependencias en Dinahosting. Los Dockerfiles declaran las bases usadas en construcción y Lambda; fijarlas por digest sigue pendiente.
 
 El HTML compilado incluye una base de assets y metadatos públicos de proyecto, entorno y revisión. Node adapta la base al montaje; CloudFront utiliza la base de raíz compilada. Así las rutas anidadas del fallback SPA resuelven los mismos assets que la página principal. El smoke comprueba esa identidad frente al backend y descarga los scripts y hojas de estilo enlazados.
+
+El build captura SHA Git y sufijo `-dirty` si hay cambios no ignorados, salvo revisión explícita de CI/pruebas. Persiste en `.generated/REVISION` y en `REVISION` de los paquetes; hello/health devuelven esa revisión al arrancar, sin consultar Git en runtime. Una variable `APP_REVISION` incompatible se rechaza. El [contrato operativo](deployment/README.md#revisión-que-se-publica) precisa límites y comandos.
+
+El proveedor de ficheros `local` admite `services.files.directory` absoluto o relativo a la raíz de la aplicación (`rootDir`), independientemente del cwd de Passenger. Las claves de objetos siguen rechazando traversal y enlaces. Dos instalaciones requieren directorios privados y bases propios: copiar un paquete a otra ruta no convierte dev en main ni separa rutas absolutas compartidas.
 
 En AWS CloudFront sirve el frontend S3 privado y enruta `/api` y `/api/*` a HTTP API → Lambda Docker. Esos comportamientos API no tienen caché y conservan cookies, consultas y cabeceras necesarias para la sesión. El backend Lambda no sirve el frontend.
 

@@ -23,7 +23,7 @@ test('artefacto sin node_modules/privados; AWS solo API', async () => {
   assert.ok(!(await readdir(resolve(root, 'release/aws'))).includes('apps'));
 });
 test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 404 JSON', async () => {
-  const environment = process.env.WEB_TEMPLATE_ENVIRONMENT ?? 'dev';
+  const environment = (await readFile(resolve(release, 'ENVIRONMENT'), 'utf8')).trim();
   const { name: project } = JSON.parse(await readFile(resolve(release, 'package.json'), 'utf8'));
   const revision = await readFile(resolve(release, 'REVISION'), 'utf8');
   const variables = [
@@ -49,8 +49,8 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
   };
   process.env.WEB_TEMPLATE_ROOT = release;
   process.env.WEB_TEMPLATE_DESTINATION = 'dinahosting';
-  process.env.WEB_TEMPLATE_ENVIRONMENT = environment;
-  process.env.APP_REVISION = revision;
+  delete process.env.WEB_TEMPLATE_ENVIRONMENT;
+  delete process.env.APP_REVISION;
   process.env.WEB_TEMPLATE_PRIVATE_CONFIG = resolve(privateDir, 'private.yaml');
   process.chdir(privateDir);
   try {

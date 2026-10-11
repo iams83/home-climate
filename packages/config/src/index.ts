@@ -2,6 +2,62 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { execFileSync } from 'node:child_process';
+
+const environmentSchema = z.enum(['dev', 'main']);
+export function loadEnvironment(
+  rootDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): 'dev' | 'main' {
+  const packaged = resolve(rootDir, 'ENVIRONMENT');
+  if (existsSync(packaged)) {
+    const environment = environmentSchema.parse(readFileSync(packaged, 'utf8').trim());
+    if (env.WEB_TEMPLATE_ENVIRONMENT && env.WEB_TEMPLATE_ENVIRONMENT !== environment)
+      throw new Error('WEB_TEMPLATE_ENVIRONMENT no coincide con el entorno del paquete');
+    return environment;
+  }
+  // Explicit selection is retained for CI and cross-environment checks in a source checkout.
+  if (env.WEB_TEMPLATE_ENVIRONMENT) return environmentSchema.parse(env.WEB_TEMPLATE_ENVIRONMENT);
+  const recorded = resolve(rootDir, '.generated/ENVIRONMENT');
+  if (existsSync(resolve(rootDir, '.git'))) {
+    let branch: string;
+    try {
+      branch = execFileSync('git', ['branch', '--show-current'], {
+        cwd: rootDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    } catch {
+      throw new Error('No se pudo identificar la rama Git del entorno');
+    }
+    if (!environmentSchema.safeParse(branch).success)
+      throw new Error(
+        'El entorno requiere la rama dev/main; para CI o ramas auxiliares selecciona WEB_TEMPLATE_ENVIRONMENT',
+      );
+    if (existsSync(recorded) && readFileSync(recorded, 'utf8').trim() !== branch)
+      throw new Error('La rama Git cambió desde el build; recompila antes de arrancar');
+    return environmentSchema.parse(branch);
+  }
+  if (existsSync(recorded)) return environmentSchema.parse(readFileSync(recorded, 'utf8').trim());
+  throw new Error(
+    'Falta entorno: utiliza un clon dev/main, un paquete compilado o WEB_TEMPLATE_ENVIRONMENT en CI',
+  );
+}
+
+/** Revision of the built artifact, independent of the runtime checkout or cwd. */
+export function loadRevision(rootDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  for (const file of ['REVISION', '.generated/REVISION']) {
+    const path = resolve(rootDir, file);
+    if (existsSync(path)) {
+      const revision = readFileSync(path, 'utf8').trim();
+      if (!revision) throw new Error('Revisión del build vacía');
+      if (env.APP_REVISION && env.APP_REVISION.trim() !== revision)
+        throw new Error('APP_REVISION no coincide con la revisión compilada');
+      return revision;
+    }
+  }
+  return env.APP_REVISION?.trim() || 'unknown';
+}
 
 export const slugSchema = z
   .string()
@@ -146,9 +202,10 @@ export type LoadOptions = {
 export function loadLayers(options: LoadOptions = {}) {
   const env = options.env ?? process.env;
   const rootDir = resolve(options.rootDir ?? env.WEB_TEMPLATE_ROOT ?? process.cwd());
-  const environment = z
-    .enum(['dev', 'main'])
-    .parse(options.environment ?? env.WEB_TEMPLATE_ENVIRONMENT ?? 'dev');
+  const environment =
+    options.environment === undefined
+      ? loadEnvironment(rootDir, env)
+      : environmentSchema.parse(options.environment);
   const destination = z
     .enum(['local', 'dinahosting', 'aws'])
     .parse(options.destination ?? env.WEB_TEMPLATE_DESTINATION ?? 'local');
@@ -200,6 +257,8 @@ export function loadConfig(options: LoadOptions = {}): Config {
       `Configuración inválida: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.code}`).join('; ')}`,
     );
   const c = parsed.data;
+  if (c.services.files.provider === 'local')
+    c.services.files.directory = resolve(loaded.rootDir, c.services.files.directory);
   const base = normalizeBasePath(c.app.basePath);
   const url = new URL(c.app.publicUrl);
   if (

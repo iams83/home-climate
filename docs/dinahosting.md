@@ -10,24 +10,24 @@ Para la base MariaDB del panel utiliza `mysql`, verifica InnoDB y los permisos i
 
 ## Crear y publicar el paquete
 
+El flujo operativo con compilación local, FreeFileSync y reinicio desde el panel está en el [checklist de despliegue](deployment/dinahosting.md).
+
 ```sh
 npm ci
 npm run release
 ```
 
-Antes de `release`, selecciona `WEB_TEMPLATE_ENVIRONMENT=dev|main` y `APP_REVISION` con la revisión que publicarás. El HTML incorpora proyecto/entorno/revisión durante el build; Passenger debe recibir el mismo entorno y revisión para que el smoke confirme su correspondencia.
+Construye `release` desde la rama Git dev/main, sin definir `WEB_TEMPLATE_ENVIRONMENT` ni `APP_REVISION`. El build guarda el entorno en `ENVIRONMENT` y el SHA Git con `-dirty` cuando hay cambios en `REVISION`, además del HTML. Passenger lee ambos archivos sin Git ni selección manual. Una variable incompatible con el paquete impide el arranque.
 
 Copia el **contenido de `release/node/`** al directorio de aplicación Node seleccionado en el panel. Usa `start.cjs` como archivo de arranque. El paquete incluye backend y dependencias JavaScript empaquetadas, frontend compilado, Swagger y YAML versionado. No requiere ejecutar `npm install` en el hosting. La verificación de artefacto arranca ese bundle con Passenger simulado desde otro directorio de trabajo y prueba raíz/subcarpeta.
 
-Configura en el proceso de Passenger:
+Configura en el proceso de Passenger las rutas de esa instalación. Este ejemplo de directorio privado corresponde a un paquete dev; para main utiliza su directorio propio:
 
 ```text
-WEB_TEMPLATE_ENVIRONMENT=dev                   # main para producción
 WEB_TEMPLATE_DESTINATION=dinahosting
 WEB_TEMPLATE_PRIVATE_DIR=/ruta/privada/web-template-project/dev/dinahosting
 WEB_TEMPLATE_PRIVATE_CONFIG=/ruta/privada/web-template-project/dev/dinahosting/private.yaml
 WEB_TEMPLATE_SECRETS_KEY=<entregada de forma privada>
-APP_REVISION=<revisión Git publicada>
 ```
 
 No hay puerto público de aplicación fijo para Passenger: el servidor escucha en el socket especial `passenger`. Sin Passenger, usa `runtime.host`/`runtime.port` para poder verificar el mismo paquete mediante Node.
@@ -58,9 +58,13 @@ El servidor adapta la etiqueta base del HTML al montaje, incluyendo rutas anidad
 
 Para main utiliza otra base, raíz privada y URL/retorno. Utiliza el nombre real de cada base; no basta con cambiar el entorno si ambos perfiles privados siguen apuntando a la misma. La integración optativa está en [desarrollo local](desarrollo-local.md). Programa la limpieza física de caducados, copias de seguridad y una restauración de prueba antes de producción.
 
+Para mantener dos instalaciones crea dos aplicaciones Passenger con rutas/montajes propios y copia el paquete de dev a una, el de main a otra. Cada una necesita YAML/directorio privado, base SQL y URL/retorno propios. Copiar el mismo paquete a otra ruta crea otra instalación del mismo entorno. `services.files.directory` admite `../private/${environment}/files` relativo a la raíz de cada aplicación o una ruta absoluta, según [configuración](configuracion.md); una ruta absoluta idéntica compartiría datos.
+
 ## Actualización y comprobación real
 
 Actualiza el contenido de la aplicación y reinicia desde el panel de Dinahosting. Conserva el directorio privado, archivos, base de datos y variables. Publica el bundle y su frontend juntos para conservar las referencias a assets.
+
+Utiliza el perfil FreeFileSync del [checklist](deployment/dinahosting.md#freefilesync--configurar-una-vez), que copia `release/node/` hacia el servidor sin borrar archivos remotos. Detén el sitio o activa mantenimiento durante la copia y reinicia solo después de completarla; el paquete incluye también `REVISION`, `ENVIRONMENT`, YAML y Swagger.
 
 Ejecuta `npm run smoke -- https://dominio[/subcarpeta]` desde tu equipo. Después comprueba en navegador login, dato, fichero y secreto; reinicia la aplicación y verifica que el dato/fichero siguen presentes, que el logout invalida la sesión y que dev/main mantienen sus usuarios/datos separados.
 

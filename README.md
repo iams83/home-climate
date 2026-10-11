@@ -22,21 +22,22 @@ Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/doc
 
 Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la demo completa, sigue [desarrollo local](docs/desarrollo-local.md#configurar-servicios); para publicar, elige la guía del destino. Si vas a modificar código, lee [AGENTS.md](AGENTS.md) y consulta el contrato afectado en arquitectura/configuración. Cada guía mantiene su función; no es necesario leerlas todas para arrancar.
 
-| Documento                                    | Cuándo leerlo                                                       |
-| -------------------------------------------- | ------------------------------------------------------------------- |
-| [Estado](docs/estado.md)                     | Qué funciona, qué se ha probado y cuál es el siguiente trabajo      |
-| [AGENTS.md](AGENTS.md)                       | Continuar el trabajo: invariantes, mapa de código y verificaciones  |
-| [Arquitectura](docs/arquitectura.md)         | Objetivo, decisiones aceptadas, contratos y alcance del hello world |
-| [Configuración](docs/configuracion.md)       | YAML, variables de entorno, proveedores y catálogo de recursos      |
-| [Desarrollo local](docs/desarrollo-local.md) | Login, CLI de secretos, NeDB y pruebas MySQL/MariaDB                |
-| [Dinahosting](docs/dinahosting.md)           | Bundle Node/Passenger, configuración y comprobación del hosting     |
-| [AWS](docs/aws.md)                           | CDK, ECR, pipelines, requisitos de cuenta y recuperación            |
+| Documento                                             | Cuándo leerlo                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------- |
+| [Estado](docs/estado.md)                              | Qué funciona, qué se ha probado y cuál es el siguiente trabajo      |
+| [AGENTS.md](AGENTS.md)                                | Continuar el trabajo: invariantes, mapa de código y verificaciones  |
+| [Arquitectura](docs/arquitectura.md)                  | Objetivo, decisiones aceptadas, contratos y alcance del hello world |
+| [Configuración](docs/configuracion.md)                | YAML, variables de entorno, proveedores y catálogo de recursos      |
+| [Checklists de despliegue](docs/deployment/README.md) | Instalación, actualización y aceptación en local, Dinahosting y AWS |
+| [Desarrollo local](docs/desarrollo-local.md)          | Login, CLI de secretos, NeDB y pruebas MySQL/MariaDB                |
+| [Dinahosting](docs/dinahosting.md)                    | Bundle Node/Passenger, configuración y comprobación del hosting     |
+| [AWS](docs/aws.md)                                    | CDK, ECR, pipelines, requisitos de cuenta y recuperación            |
 
 ## Crear un proyecto desde un fork
 
 1. Elige un nombre Unix; usa **hasta 27 caracteres** si vas a desplegar en AWS. Antes de instalar o desplegar, ejecuta `node scripts/fork-name.mjs mi-proyecto`. El script sustituye el marcador `web-template-project` en los archivos de texto no ignorados, incluido el lockfile. Revisa `git diff`.
 2. Ejecuta `npm install` y `npm run check`.
-3. Configura los destinos necesarios. Los únicos entornos son `dev` y `main`; producción siempre se llama `main`. Un proceso local selecciona `dev/local` por defecto, independientemente de la rama Git.
+3. Configura los destinos necesarios. Los únicos entornos son `dev` y `main`; producción siempre se llama `main`. Local selecciona el destino `local` y el entorno de la rama Git; Dinahosting lee el entorno guardado al compilar el paquete.
 4. Guarda configuración privada, secretos y datos fuera de Git y del paquete publicado. Cada proyecto y entorno debe utilizar su propia base de datos.
 5. Si usas AWS, completa los datos de cuenta, zona y repositorio y sigue [la preparación de las plataformas](docs/aws.md). Cada rama tiene recursos, pipeline e imágenes propios.
 
@@ -55,4 +56,4 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la
 
 `npm test` omite MySQL/MariaDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
 
-Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. Selecciona el entorno y `APP_REVISION` antes de construir y conserva los mismos valores al arrancar: el frontend incorpora esa identidad pública durante la compilación. Los cambios transversales o de empaquetado deben verificarse en ambos entornos.
+Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. En local/Dinahosting compila desde dev/main: el build guarda el entorno de esa rama en `ENVIRONMENT`. Sin `APP_REVISION`, captura el SHA Git y añade `-dirty` cuando hay cambios locales; frontend y backend comparten la identidad guardada. `/api/health` devuelve la revisión y Passenger lee el paquete sin Git ni variables manuales dev/main/revisión. Si aportas esas variables para CI/pruebas, deben coincidir con el paquete publicado. Los cambios transversales o de empaquetado deben verificarse en ambos entornos; consulta los [checklists](docs/deployment/README.md).

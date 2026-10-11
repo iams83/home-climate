@@ -1,7 +1,11 @@
 import { build } from 'esbuild';
-import { mkdir, cp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, cp, writeFile, rm, readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
+const revision = (await readFile(resolve(root, '.generated/REVISION'), 'utf8')).trim();
+const environment = (await readFile(resolve(root, '.generated/ENVIRONMENT'), 'utf8')).trim();
+if (!revision) throw new Error('Falta la revisión del build');
+if (!['dev', 'main'].includes(environment)) throw new Error('Falta el entorno del build');
 const banner =
   "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);";
 const shared = {
@@ -56,7 +60,8 @@ for (const kind of ['node', 'aws']) {
       entryPoints: [resolve(root, 'apps/backend/dist/lambda.js')],
       outfile: resolve(output, 'index.mjs'),
     });
-  await writeFile(resolve(output, 'REVISION'), process.env.APP_REVISION ?? 'development');
+  await writeFile(resolve(output, 'REVISION'), revision);
+  await writeFile(resolve(output, 'ENVIRONMENT'), environment);
 }
 console.log(
   'Artefactos: release/node (Passenger) y release/aws (Lambda). No contienen directorios privados.',

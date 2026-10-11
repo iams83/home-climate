@@ -6,7 +6,7 @@ import { createHash, randomBytes, createHmac, timingSafeEqual } from 'node:crypt
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, sep, extname } from 'node:path';
 import type { Context } from 'hono';
-import { publicConfig, type Config } from '@web-template-project/config';
+import { publicConfig, loadRevision, type Config } from '@web-template-project/config';
 import {
   helloSchema,
   identitySchema,
@@ -53,6 +53,7 @@ export function createApp(
     revision?: string;
   } = {},
 ) {
+  const revision = options.revision ?? loadRevision(config.rootDir);
   const services = options.services ?? createServices(config);
   const provider =
     options.identityProvider ?? new OidcProvider(config.services.auth, services.secrets);
@@ -131,11 +132,21 @@ export function createApp(
         project: config.project.name,
         environment: config.environment,
         destination: config.destination,
-        revision: options.revision ?? process.env.APP_REVISION ?? 'development',
+        revision,
       }),
   );
-  app.get(`${api}/health`, (c) =>
-    c.json({ ok: true, revision: options.revision ?? process.env.APP_REVISION ?? 'development' }),
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: `${api}/health`,
+      responses: {
+        200: {
+          description: 'Proceso disponible y revisión compilada; no comprueba proveedores',
+          content: json(z.object({ ok: z.literal(true), revision: z.string() })),
+        },
+      },
+    }),
+    (c) => c.json({ ok: true as const, revision }),
   );
   app.get(`${api}/config`, (c) => c.json(publicConfig(config)));
   app.openapi(

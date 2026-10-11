@@ -1,0 +1,64 @@
+# Checklist: AWS dev/main
+
+[Índice](README.md) · [Arquitectura y operación AWS](../aws.md)
+
+Perfil predeterminado: Lambda Docker **linux/amd64**, DynamoDB, S3, Secrets Manager y Cognito; frontend S3 privado/CloudFront y API `/api` bajo el mismo dominio. Cada rama dev/main tiene plataforma, pipeline, imágenes y datos propios; cuenta/región, zona DNS y toolkit CDK se comparten. La primera publicación real sigue pendiente.
+
+## Preparación — una vez por proyecto/cuenta
+
+- [ ] Personalizar el fork (hasta 27 caracteres), disponer de commits y ramas `dev` y `main` en el repositorio GitHub elegido.
+- [ ] Completar los datos públicos en [destino AWS](../../config/destinations/aws.yaml): cuenta, región, zona Route 53 existente, hostedZoneId, propietario/repositorio y conexión Git opcional. Los marcadores iniciales no permiten desplegar.
+- [ ] Revisar URL en [dev](../../config/deployments/dev/aws.yaml) y [main](../../config/deployments/main/aws.yaml). Por defecto: `https://web-template-project-dev.lavandadev.net` y `https://web-template-project.lavandadev.net`, montaje en raíz; cambiar proyecto/zona cuando corresponda.
+- [ ] Confirmar toolkit CDK estándar en la región principal y `us-east-1` para ACM. Si falta, prepararlo como tarea de administración de cuenta siguiendo el [bootstrap oficial](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html); los scripts del proyecto no lo crean.
+- [ ] Preparar AWS CLI y una identidad autorizada mediante perfil/SSO desde una terminal privada. No copiar credenciales a YAML/Git. Para construcción manual de imágenes: Docker linux/amd64 y ECR; el flujo habitual las construye en CodeBuild.
+- [ ] Instalar y revisar síntesis/pruebas desde un clon local, sin seleccionar YAML privado ni catálogo real:
+
+  ```powershell
+  npm.cmd ci
+  Remove-Item Env:APP_REVISION -ErrorAction SilentlyContinue
+  Remove-Item Env:WEB_TEMPLATE_PRIVATE_CONFIG -ErrorAction SilentlyContinue
+  $env:WEB_TEMPLATE_DESTINATION = 'local'
+  $env:WEB_TEMPLATE_ENVIRONMENT = 'dev'
+  $env:APP_REVISION = (git rev-parse HEAD).Trim()
+  npm.cmd run check
+  npm.cmd run aws:synth
+  $env:WEB_TEMPLATE_ENVIRONMENT = 'main'
+  npm.cmd run check
+  npm.cmd run aws:synth
+  ```
+
+  Usar un commit limpio (`git status --short`) antes de asignar el SHA. Mantener `APP_REVISION` durante cada check. El perfil local sirve para construir/verificar sin catálogo AWS; `aws:synth` selecciona la infraestructura AWS por sí mismo. La síntesis no despliega ni acredita IAM efectivo.
+
+- [ ] Revisar los cuatro stacks por entorno en `.generated/<entorno>/aws/all/`: platform, foundation, certificate, application. Guardar configuración/código en Git y subir a la rama correspondiente.
+
+## Primera publicación — primero dev
+
+- [ ] Con credenciales privadas y la configuración pública preparada, crear la plataforma:
+
+  ```powershell
+  $env:WEB_TEMPLATE_ENVIRONMENT = 'dev'
+  npm.cmd run aws:platform
+  ```
+
+  Este comando escribe en AWS y puede iniciar el pipeline. No equivale a `aws:synth`.
+
+- [ ] Si la conexión se creó nueva, autorizar GitHub/repo en CodeConnections y esperar `AVAILABLE`. Ver [conexión oficial GitHub](https://docs.aws.amazon.com/codepipeline/latest/userguide/connections-github.html). Reintentar el pipeline si Source falló mientras estaba pendiente.
+- [ ] Esperar **Source → Tools → Foundation → Application → Publish**. Tools prepara/verifica ECR; Foundation crea recursos/certificado/catálogo; Application ejecuta check y construye imagen/frontend; Publish despliega y sincroniza, espera invalidación y smoke.
+- [ ] Comprobar que imagen, `build-metadata.json`, HTML y health llevan el SHA completo de la ejecución. CodeBuild fija `APP_REVISION="$CODEBUILD_RESOLVED_SOURCE_VERSION"`; no necesita `.git`. No usar `development`, `latest` ni imágenes de síntesis para publicar.
+- [ ] Confirmar DNS/HTTPS, `/api/health`, `/api/docs`, `/api/openapi.json` y frontend. Exigir la revisión desde local:
+
+  ```powershell
+  npm.cmd run smoke -- https://web-template-project-dev.lavandadev.net web-template-project dev SHA_COMPLETO_PUBLICADO
+  ```
+
+- [ ] Probar registro/login/logout Cognito, nota, fichero, HMAC, persistencia y permisos IAM con los servicios reales. Foundation crea `demo.signingKey`; con proveedores predeterminados no hay que suministrar secreto Google/SQL. Si se cambian, provisionar sus entradas mediante Secrets Manager por canal privado.
+- [ ] Tras aceptar dev, repetir preparación de platform/conexión/publicación con `WEB_TEMPLATE_ENVIRONMENT=main` y rama main. Verificar recursos/usuarios/datos/imágenes separados y coexistencia de proyectos; registrar resultados en [estado](../estado.md).
+
+## Cada actualización y recuperación
+
+- [ ] Guardar y subir un commit a la rama dev/main elegida; seguir su pipeline hasta Publish y smoke. No hay despliegues PR ni previews. El SHA procede de Source, no de tu variable local.
+- [ ] Si cambian plataforma/IAM/herramientas, actualizar `aws:platform` expresamente para cada entorno afectado según [permisos y recuperación](../aws.md#permisos-recuperación-y-retirada). Cambiar `toolsVersion` si cambia su Dockerfile; los tags ECR son inmutables.
+- [ ] Verificar revisión y flujo privado tras publicar. Si la publicación se interrumpe entre backend/frontend, completar o recuperar ambas partes antes de aceptarla.
+- [ ] Conservar imagen SHA y artefacto frontend compatible para rollback; revisar antes cambios de infraestructura/datos y seguir [recuperación AWS](../aws.md#permisos-recuperación-y-retirada). Los recursos Retain requieren importación/reconciliación si se retiran sus stacks.
+
+La vía inicial recomendada es CodePipeline. `npm run release` no sube imágenes ni genera `build-metadata.json`; `aws:deploy` tampoco construye esos artefactos. Para una publicación manual, preparar las mismas entradas de `scripts/pipeline-build.mjs backend` y `WEB_TEMPLATE_BUILD_ARTIFACT` conforme a la [guía AWS](../aws.md#comandos).

@@ -21,7 +21,7 @@ test('rechaza cuentas AWS distintas entre dev y main', async () => {
     "infrastructure:\n  aws:\n    accountId: '111122223333'\n",
   );
   assert.throws(
-    () => infrastructureConfig({ rootDir: directory, env: {} }),
+    () => infrastructureConfig({ rootDir: directory, environment: 'dev', env: {} }),
     /compartir proyecto, cuenta AWS y región/,
   );
 });

@@ -11,7 +11,8 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build -w @web-template-project/contracts && npm run build -w @web-template-project/config && npm run build -w @web-template-project/backend && npm run build -w @web-template-project/frontend",
+    "build": "node scripts/build.mjs",
+    "build:workspaces": "npm run build -w @web-template-project/contracts && npm run build -w @web-template-project/config && npm run build -w @web-template-project/backend && npm run build -w @web-template-project/frontend",
     "start": "node start.cjs",
     "dev": "npm run build && node --watch start.cjs",
     "dev:frontend": "npm run dev -w @web-template-project/frontend",

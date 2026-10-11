@@ -5,16 +5,16 @@ import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 test('bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)', async () => {
   const root = resolve(import.meta.dirname, '../..');
-  const environment = process.env.WEB_TEMPLATE_ENVIRONMENT ?? 'dev';
+  const environment = (await readFile(resolve(root, 'release/aws/ENVIRONMENT'), 'utf8')).trim();
   const { name: project } = JSON.parse(
     await readFile(resolve(root, 'release/aws/package.json'), 'utf8'),
   );
   const revision = await readFile(resolve(root, 'release/aws/REVISION'), 'utf8');
   process.env.WEB_TEMPLATE_ROOT = resolve(root, 'release/aws');
-  process.env.WEB_TEMPLATE_ENVIRONMENT = environment;
+  delete process.env.WEB_TEMPLATE_ENVIRONMENT;
   process.env.WEB_TEMPLATE_DESTINATION = 'aws';
   process.env.AWS_REGION = 'eu-west-1';
-  process.env.APP_REVISION = revision;
+  delete process.env.APP_REVISION;
   process.env.WEB_TEMPLATE_RESOURCES = JSON.stringify({
     project,
     environment,

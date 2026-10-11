@@ -6,23 +6,31 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 test('perfil local no necesita identificadores ni SDK AWS', () => {
-  const c = loadConfig({ rootDir: root, env: {} });
+  const c = loadConfig({ rootDir: root, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } });
   assert.equal(c.services.database.provider, 'nedb');
   assert.equal(
     resolve(c.services.database.file),
     resolve(root, '.local/dev/local/web-template-project-dev.db'),
   );
-  const main = loadConfig({ rootDir: root, environment: 'main', env: {} });
+  const main = loadConfig({
+    rootDir: root,
+    environment: 'main',
+    env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
+  });
   assert.notEqual(c.services.database.file, main.services.database.file);
   assert.ok(main.services.database.file.endsWith('/web-template-project-main.db'));
-  const dina = loadConfig({ rootDir: root, destination: 'dinahosting', env: {} });
+  const dina = loadConfig({
+    rootDir: root,
+    destination: 'dinahosting',
+    env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
+  });
   assert.equal(dina.services.database.provider, 'mysql');
   assert.equal(dina.services.database.connectionSecret, 'mysql.connection');
   const dinaMain = loadConfig({
     rootDir: root,
     destination: 'dinahosting',
     environment: 'main',
-    env: {},
+    env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
   });
   assert.notEqual(dina.services.database.database, dinaMain.services.database.database);
   assert.equal(c.apiBase, '/api');
@@ -54,7 +62,12 @@ test('catálogo ligado al proyecto; referencias AWS y bloques limpios', () => {
       auth: { issuer: 'https://cognito-idp.eu-west-1.amazonaws.com/pool', clientId: 'client' },
     },
   };
-  const c = loadConfig({ rootDir: root, destination: 'aws', env: {}, catalog });
+  const c = loadConfig({
+    rootDir: root,
+    destination: 'aws',
+    env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
+    catalog,
+  });
   assert.equal(c.services.database.table, 'demo-table');
   assert.equal('connectionSecret' in c.services.database, false);
   assert.throws(
@@ -62,12 +75,16 @@ test('catálogo ligado al proyecto; referencias AWS y bloques limpios', () => {
       loadConfig({
         rootDir: root,
         destination: 'aws',
-        env: {},
+        env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
         catalog: { ...catalog, environment: 'main' },
       }),
     /otro proyecto/,
   );
-  assert.throws(() => loadConfig({ rootDir: root, destination: 'aws', env: {} }), /sin resolver/);
+  assert.throws(
+    () =>
+      loadConfig({ rootDir: root, destination: 'aws', env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } }),
+    /sin resolver/,
+  );
 });
 test('subcarpeta, capas privadas explícitas y errores sin revelar valores', async () => {
   const dir = await mkdtemp(resolve(tmpdir(), 'template-config-'));
@@ -77,17 +94,21 @@ test('subcarpeta, capas privadas explícitas y errores sin revelar valores', asy
     privateFile,
     'app:\n  publicUrl: http://localhost:3000/demo\n  basePath: /demo/\n',
   );
-  const c = loadConfig({ rootDir: dir, privateFile, env: {} });
+  const c = loadConfig({ rootDir: dir, privateFile, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } });
   assert.equal(c.apiBase, '/demo/api');
   await writeFile(privateFile, 'project:\n  name: another-project\n');
-  const another = loadConfig({ rootDir: dir, privateFile, env: {} });
+  const another = loadConfig({
+    rootDir: dir,
+    privateFile,
+    env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
+  });
   assert.ok(another.services.database.file.endsWith('/another-project-dev.db'));
   assert.notEqual(another.services.database.file, c.services.database.file);
   await writeFile(
     privateFile,
     'services:\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: local-test\n',
   );
-  const mysql = loadConfig({ rootDir: dir, privateFile, env: {} });
+  const mysql = loadConfig({ rootDir: dir, privateFile, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } });
   assert.equal('file' in mysql.services.database, false);
   assert.deepEqual(mysql.services.database, {
     provider: 'mysql',
@@ -97,13 +118,16 @@ test('subcarpeta, capas privadas explícitas y errores sin revelar valores', asy
   });
   assert.ok(!JSON.stringify(publicConfig(mysql)).includes('mysql.connection'));
   await writeFile(privateFile, 'runtime:\n  mode: lambda\n');
-  assert.throws(() => loadConfig({ rootDir: dir, privateFile, env: {} }), /NeDB.*Lambda/);
+  assert.throws(
+    () => loadConfig({ rootDir: dir, privateFile, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } }),
+    /NeDB.*Lambda/,
+  );
   await writeFile(
     privateFile,
     'services:\n  auth:\n    clientSecret: top-secret\n    unknown: top-secret\n',
   );
   assert.throws(
-    () => loadConfig({ rootDir: dir, privateFile, env: {} }),
+    () => loadConfig({ rootDir: dir, privateFile, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } }),
     (e) => !e.message.includes('top-secret'),
   );
 });

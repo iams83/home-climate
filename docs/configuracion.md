@@ -4,7 +4,9 @@ El contrato ejecutable está en [packages/config/src/index.ts](../packages/confi
 
 ## Selección y precedencia
 
-Un proceso selecciona `WEB_TEMPLATE_ENVIRONMENT=dev|main` y `WEB_TEMPLATE_DESTINATION=local|dinahosting|aws`; los valores por defecto son `dev/local`. No se deduce el entorno de la rama Git. El pipeline AWS sí fija el entorno de su rama.
+El destino predeterminado es `local`; selecciona `WEB_TEMPLATE_DESTINATION=local|dinahosting|aws` cuando corresponda. En local/Dinahosting no hace falta especificar dev/main: el build lo infiere de la rama Git y lo guarda en `.generated/ENVIRONMENT` y en `ENVIRONMENT` de los paquetes. Dinahosting carga el entorno del paquete sin Git. En un clon local sin selección explícita, una rama distinta o un cambio de rama desde el último build exige seleccionar dev/main explícitamente para una rama auxiliar o recompilar, respectivamente; no hay fallback silencioso a dev.
+
+`WEB_TEMPLATE_ENVIRONMENT=dev|main` sigue disponible para CI/pruebas y archivos de origen sin Git; el pipeline AWS ya la fija a su rama. En un paquete publicado debe coincidir con `ENVIRONMENT`, si se define. Las opciones explícitas del cargador permiten las pruebas por perfil.
 
 Orden de menor a mayor prioridad:
 
@@ -22,23 +24,27 @@ Las opciones explícitas de `loadConfig/loadLayers` prevalecen sobre las variabl
 
 No hay carga automática de `.env`. Define las variables en la terminal, Passenger o el mecanismo del despliegue.
 
-| Variable                       | Función y valor por defecto                                                                                       |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `WEB_TEMPLATE_ROOT`            | Raíz donde se busca `config/`; el cargador usa cwd si no se define. `start.cjs` la fija al directorio del paquete |
-| `WEB_TEMPLATE_ENVIRONMENT`     | `dev` por defecto; admite `dev/main`                                                                              |
-| `WEB_TEMPLATE_DESTINATION`     | `local` por defecto; admite `local/dinahosting/aws`                                                               |
-| `WEB_TEMPLATE_PRIVATE_DIR`     | Raíz privada; por defecto `<raíz>/.local/<entorno>/<destino>`                                                     |
-| `WEB_TEMPLATE_PRIVATE_CONFIG`  | Archivo YAML privado explícito; no se lee solo por estar en la raíz privada                                       |
-| `WEB_TEMPLATE_SECRETS_KEY`     | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                  |
-| `WEB_TEMPLATE_NEW_SECRETS_KEY` | Nueva clave para la operación `secrets -- rekey`                                                                  |
-| `WEB_TEMPLATE_RESOURCES`       | Catálogo JSON; prevalece sobre la variable de archivo                                                             |
-| `WEB_TEMPLATE_RESOURCES_FILE`  | Ruta de catálogo YAML/JSON                                                                                        |
-| `APP_REVISION`                 | Revisión del backend y metadatos del frontend durante el build; `development` si no se aporta                     |
-| `WEB_TEMPLATE_RUN_MYSQL_TESTS` | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor      |
+| Variable                       | Función y valor por defecto                                                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEB_TEMPLATE_ROOT`            | Raíz donde se busca `config/`; el cargador usa cwd si no se define. `start.cjs` la fija al directorio del paquete                         |
+| `WEB_TEMPLATE_ENVIRONMENT`     | Opcional para CI/pruebas; rama Git en local, archivo `ENVIRONMENT` en paquetes                                                            |
+| `WEB_TEMPLATE_DESTINATION`     | `local` por defecto; admite `local/dinahosting/aws`                                                                                       |
+| `WEB_TEMPLATE_PRIVATE_DIR`     | Raíz privada; por defecto `<raíz>/.local/<entorno>/<destino>`                                                                             |
+| `WEB_TEMPLATE_PRIVATE_CONFIG`  | Archivo YAML privado explícito; no se lee solo por estar en la raíz privada                                                               |
+| `WEB_TEMPLATE_SECRETS_KEY`     | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                                          |
+| `WEB_TEMPLATE_NEW_SECRETS_KEY` | Nueva clave para la operación `secrets -- rekey`                                                                                          |
+| `WEB_TEMPLATE_RESOURCES`       | Catálogo JSON; prevalece sobre la variable de archivo                                                                                     |
+| `WEB_TEMPLATE_RESOURCES_FILE`  | Ruta de catálogo YAML/JSON                                                                                                                |
+| `APP_REVISION`                 | Revisión explícita para CI/pruebas; sin ella el build captura SHA Git y `-dirty`. El runtime valida que coincida con la revisión guardada |
+| `WEB_TEMPLATE_RUN_MYSQL_TESTS` | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor                              |
 
 Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas seleccionadas en variables se resuelven desde el cwd, no automáticamente desde `WEB_TEMPLATE_ROOT`. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`.
 
-Selecciona el proyecto, `WEB_TEMPLATE_ENVIRONMENT` y `APP_REVISION` antes de compilar el frontend y conserva esa identidad al arrancar el backend. El HTML incorpora solo esos tres metadatos públicos; no incluye secretos ni el catálogo. Cambiar el entorno o la revisión después del build requiere recompilar el frontend. `npm run smoke -- URL` contrasta su identidad con hello/health; con `URL proyecto entorno revisión` exige además los valores esperados de la publicación.
+`services.files.directory` del proveedor `local` admite rutas relativas y absolutas. Las relativas se resuelven desde `rootDir` (`WEB_TEMPLATE_ROOT`, fijado por `start.cjs` a la raíz de la aplicación), no desde el cwd ni desde el directorio del YAML privado. Por ejemplo, `../private/${environment}/files` coloca los ficheros en un directorio hermano; `/home/USUARIO/private/dev/files` en Linux o `C:/datos/proyecto/dev/files` en Windows son rutas absolutas. Un directorio absoluto compartido por dos instalaciones comparte también sus ficheros: configura uno distinto por entorno y mantén los datos fuera del paquete/público.
+
+Compila desde la rama dev/main del proyecto; no necesitas seleccionar el entorno manualmente en local/Dinahosting. Sin `APP_REVISION`, `npm run build` captura el SHA Git con `-dirty` si hay cambios no ignorados; guarda la identidad en `.generated/REVISION`, `.generated/ENVIRONMENT` y en el HTML. `release` copia revisión/entorno en cada paquete; el backend los carga al arrancar, incluso sin Git. Puedes omitir ambas variables en el runtime; si las defines, deben coincidir. CI/pruebas pueden aportarlas explícitamente antes del build. Consulta el [contrato de revisión](deployment/README.md#revisión-que-se-publica).
+
+El HTML incorpora solo proyecto, entorno y revisión públicos; no incluye secretos ni catálogo. Cambiar entorno/revisión después del build requiere recompilar. `npm run smoke -- URL` contrasta la identidad con hello/health; con `URL proyecto entorno revisión` exige además los valores de la publicación.
 
 Las variables específicas de CDK/publicación, como `WEB_TEMPLATE_BUILD_ARTIFACT`, se explican en [AWS](aws.md). Región/credenciales de los SDK AWS proceden de la cadena estándar de AWS. `infrastructure.aws.region` configura el aprovisionamiento, pero no configura por sí sola los clientes SDK de un proceso local/Dinahosting.
 

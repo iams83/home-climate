@@ -7,7 +7,7 @@ import { createApp } from '../apps/backend/dist/app.js';
 import { doubles } from './helpers.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const baseConfig = loadConfig({ rootDir: root, env: {} });
+const baseConfig = loadConfig({ rootDir: root, environment: 'dev', env: {} });
 
 test('Swagger: HTML y archivos propios, CSP sin scripts inline, raíz/subcarpeta y API sin SPA', async () => {
   for (const base of ['', '/demo']) {

@@ -6,9 +6,9 @@ El perfil local selecciona NeDB embebida (`@seald-io/nedb`), disco, fichero cifr
 
 Sigue el [inicio local del README](../README.md) desde la raíz, con Node 22.16 o superior. El saludo, health y Swagger funcionan sin secretos. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal. Inicia OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`, donde termina el retorno del proveedor.
 
-Para seleccionar main, define `WEB_TEMPLATE_ENVIRONMENT=main` antes de construir/arrancar; estar en la rama main no lo selecciona automáticamente. No se carga `.env` de forma automática.
+El entorno se infiere de la rama Git dev/main al compilar; no necesitas definir `WEB_TEMPLATE_ENVIRONMENT`. Quita valores heredados para usar esa selección automática. Tras cambiar de rama, recompila antes de arrancar. La variable explícita permanece para CI/pruebas o ramas auxiliares. No se carga `.env` de forma automática.
 
-Si defines `APP_REVISION`, conserva el mismo valor durante build y arranque. El frontend incluye metadatos públicos de proyecto/entorno/revisión; `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API y descarga los assets. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`.
+Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ignorados. El backend lee `.generated/REVISION` al arrancar y el frontend incorpora la misma revisión. Si defines `APP_REVISION`, debe coincidir con el valor compilado. `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API y descarga los assets. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`. El [checklist local](deployment/local.md) reúne los pasos de instalación y aceptación.
 
 ## Base propia por proyecto y entorno
 
@@ -28,6 +28,8 @@ Las operaciones condicionales y el consumo se serializan, incluyendo sesiones y 
 ## Configurar servicios
 
 La preparación del login tiene cuatro pasos: crear el YAML privado, seleccionar sus rutas, crear el sobre cifrado y arrancar desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado, por ejemplo `.local/dev/local/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
+
+El árbol siguiente ilustra la rama dev; en main, la base utiliza el sufijo main y se necesita su propio directorio privado.
 
 ```text
 private.yaml
@@ -49,9 +51,10 @@ services:
 Selecciona el archivo con rutas absolutas; estos ejemplos requieren **PowerShell 7 (`pwsh`)**, por la entrada oculta `-MaskInput`. Crea `private.yaml` en el directorio elegido antes de ejecutar `config:check`:
 
 ```powershell
-$env:WEB_TEMPLATE_ENVIRONMENT = 'dev'
+Remove-Item Env:WEB_TEMPLATE_ENVIRONMENT -ErrorAction SilentlyContinue
 $env:WEB_TEMPLATE_DESTINATION = 'local'
-$env:WEB_TEMPLATE_PRIVATE_DIR = 'C:\datos\web-template-project\dev\local'
+$entorno = (Get-Content .generated/ENVIRONMENT -Raw).Trim()
+$env:WEB_TEMPLATE_PRIVATE_DIR = "C:\datos\web-template-project\$entorno\local"
 New-Item -ItemType Directory -Force -Path $env:WEB_TEMPLATE_PRIVATE_DIR | Out-Null
 $env:WEB_TEMPLATE_PRIVATE_CONFIG = "$env:WEB_TEMPLATE_PRIVATE_DIR\private.yaml"
 $env:WEB_TEMPLATE_SECRETS_KEY = Read-Host 'Clave del sobre (mínimo 16 bytes)' -MaskInput

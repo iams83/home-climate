@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite';
-import { loadConfig } from '@web-template-project/config';
+import { loadConfig, loadRevision } from '@web-template-project/config';
 import { fileURLToPath } from 'node:url';
 const config = loadConfig({ rootDir: fileURLToPath(new URL('../../', import.meta.url)) });
+const revision = process.env.APP_REVISION?.trim() || loadRevision(config.rootDir);
 const base = config.app.basePath === '/' ? '' : config.app.basePath;
 const escape = (value: string) =>
   value.replace(
@@ -24,7 +25,7 @@ export default defineConfig({
               Object.entries({
                 project: config.project.name,
                 environment: config.environment,
-                revision: process.env.APP_REVISION ?? 'development',
+                revision,
               })
                 .map(([name, value]) => `<meta name="app-${name}" content="${escape(value)}">`)
                 .join('\n'),

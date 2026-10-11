@@ -12,7 +12,7 @@ Trabaja en este repositorio. El objetivo es una plantilla reutilizable que termi
 ## Invariantes del proyecto
 
 - Node/TypeScript en backend y herramientas frontend; Hono/Zod/OpenAPI y Lit/Vite. CDK TypeScript para infraestructura.
-- Entornos `dev` y `main`, con ramas homónimas para AWS. Producción se llama `main`. No hay flujo de PR/previews.
+- Entornos `dev` y `main`, inferidos de la rama homónima al compilar en local/Dinahosting y guardados en el paquete; AWS fija la rama en su pipeline. Producción se llama `main`. No hay flujo de PR/previews. La selección explícita se conserva para CI/pruebas.
 - El marcador del fork es `web-template-project`. Recursos, bases, pipelines y ECR propios por proyecto/entorno; cuenta/región AWS compartidas entre dev/main. Zona DNS y toolkit CDK son dependencias compartidas.
 - Local y Dinahosting deben poder funcionar sin cuenta AWS: Google directo, disco, secretos cifrados y NeDB local o MySQL/MariaDB. Los proveedores de documentos implementados son `nedb`, `mysql` y `dynamodb`; Dinahosting selecciona `mysql` por defecto.
 - Servicios seleccionables por YAML, sin fallback silencioso. Cambiar `provider` reemplaza su bloque completo.
@@ -60,7 +60,7 @@ Elige las comprobaciones según el cambio:
 - Cambio transversal o identidad/empaquetado: `npm run check` con `WEB_TEMPLATE_ENVIRONMENT=dev` y después `main`, manteniendo `APP_REVISION` durante cada build/prueba.
 - Documentación: enlaces, ejemplos y comandos contrastados con el código; no hace falta ejecutar suites completas si no cambia comportamiento.
 
-Las suites usan `scripts/test.mjs` y fallan si no encuentran pruebas; release exige sus dos archivos fuente de `tests/release/`. Selecciona proyecto, entorno y `APP_REVISION` antes del build y conserva esa identidad al arrancar/publicar para que el smoke contraste frontend y backend.
+Las suites usan `scripts/test.mjs` y fallan si no encuentran pruebas; release exige sus dos archivos fuente de `tests/release/`. Selecciona proyecto y rama antes del build; CI/pruebas pueden fijar entorno y `APP_REVISION` explícitos. Conserva la identidad compilada al arrancar/publicar para que el smoke contraste frontend y backend.
 
 La integración MySQL/MariaDB es optativa y usa una base real de prueba; sigue [desarrollo local](docs/desarrollo-local.md#mysql-y-mariadb-desde-local). El proveedor `mysql` implementa el mismo contrato sobre InnoDB; sus pruebas están en [mysql.test.mjs](tests/mysql.test.mjs) y [mysql.integration.test.mjs](tests/mysql.integration.test.mjs). No presentes síntesis, mocks OIDC/AWS o Passenger simulado como despliegues verificados. Para ejecutar el runtime con secretos reales, el usuario proporciona la clave mediante su terminal privada; no extraigas ni reveles esos valores al contexto del agente.
 

@@ -8,7 +8,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServices } from '../apps/backend/dist/runtime.js';
 import { resolve } from 'node:path';
-const config = loadConfig({ rootDir: resolve(import.meta.dirname, '..'), env: {} });
+const config = loadConfig({
+  rootDir: resolve(import.meta.dirname, '..'),
+  environment: 'dev',
+  env: {},
+});
 function setup(services = doubles()) {
   const provider = {
     async authorization(t, redirect) {
@@ -212,7 +216,12 @@ test('caducidad de sesión se valida aun sin borrado TTL', async () => {
 test('NeDB real: login de uso único, nota y sesión persisten tras reiniciar, logout invalida', async (t) => {
   const directory = await mkdtemp(resolve(tmpdir(), 'template-login-nedb-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const local = loadConfig({ rootDir: config.rootDir, privateDir: directory, env: {} });
+  const local = loadConfig({
+    rootDir: config.rootDir,
+    environment: 'dev',
+    privateDir: directory,
+    env: {},
+  });
   let instance = setup(createServices(local));
   try {
     const start = await instance.app.request('/api/auth/login');

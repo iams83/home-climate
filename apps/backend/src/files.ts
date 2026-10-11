@@ -20,7 +20,9 @@ function missing(error: unknown) {
   return !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
 }
 export class DiskFiles implements FileStore {
-  constructor(private directory: string) {}
+  constructor(private directory: string) {
+    this.directory = resolve(directory);
+  }
   private async path(key: string) {
     validKey(key);
     const root = resolve(this.directory);
