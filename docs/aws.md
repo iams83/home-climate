@@ -81,7 +81,7 @@ El frontend se sincroniza en S3 privado con Origin Access Control. La imagen Lam
 
 Cognito tiene un pool por proyecto/entorno, registro con email/verificación y recuperación por email, y un cliente público con código + PKCE. Dev incluye `http://localhost:3000/api/auth/callback`. Añade otros retornos locales/Dinahosting en `cognitoCallbacks` antes de desplegar foundation. Google directo también puede seleccionarse por configuración; añade su secreto lógico al Secrets Manager de la instalación, sin guardar valores en CDK/YAML versionado.
 
-Secrets Manager crea inicialmente un JSON con `demo.signingKey` aleatoria. MongoDB o Google requieren añadir sus claves lógicas mediante un canal privado del servicio. CDK no copia secretos reales desde el equipo ni los introduce en imágenes o artefactos.
+Secrets Manager crea inicialmente un JSON con `demo.signingKey` aleatoria. Si seleccionas Google directo o MySQL/MariaDB, añade `google.clientSecret` o `mysql.connection` mediante un canal privado del servicio. CDK no copia secretos reales desde el equipo ni los introduce en imágenes o artefactos.
 
 ## Permisos, recuperación y retirada
 

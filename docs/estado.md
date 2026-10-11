@@ -1,45 +1,46 @@
 # Estado y próximos pasos
 
-Actualizado el **10 de octubre de 2026**. Este es el único seguimiento vigente; el historial de cambios está en Git.
+Actualizado el **11 de octubre de 2026**. Este es el único seguimiento vigente; el historial de cambios está en Git.
 
 ## Resumen
 
-La plantilla hello world está implementada: identidad OIDC, sesión NoSQL, comunicación frontend/backend, nota con revisión, fichero privado y prueba HMAC de un secreto. Incluye perfiles local/Dinahosting/AWS, bundles Node/Passenger y Lambda, y cuatro stacks CDK por entorno.
+La plantilla hello world está implementada: identidad OIDC, sesión en el repositorio de documentos, comunicación frontend/backend, nota con revisión, fichero privado y prueba HMAC. Los proveedores de documentos son NeDB, MySQL/MariaDB y DynamoDB; local selecciona NeDB y Dinahosting selecciona `mysql`. La CLI de secretos permite crear, actualizar, renovar cifrado, listar, revelar una entrada y borrarla.
 
-**El check completo pasa en dev y main.** Los fallos de identidad del release, permisos S3/Cognito y caducidad `expiresAt: 0` están corregidos y cubiertos por regresiones. Falta validar los proveedores y despliegues reales; la plantilla todavía no cumple la aceptación completa.
+**La integración MariaDB real y el flujo web con Google funcionan en `dev/local`.** El siguiente trabajo es publicar en Dinahosting. Los despliegues externos y la aceptación completa siguen pendientes.
 
-Para trabajar, sigue [README](../README.md). Un agente debe consultar además [AGENTS](../AGENTS.md); los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md). Abre solo la guía del destino afectado.
+Para continuar, lee [README](../README.md), [AGENTS](../AGENTS.md) si eres un agente y solo la guía del destino que vayas a verificar. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); los comandos para reproducir la integración SQL están en [desarrollo local](desarrollo-local.md#mysql-y-mariadb-desde-local).
 
 ## Evidencia vigente
 
-Verificación con Node **24.19.0** y npm **11.17.0**; el mínimo declarado es Node 22.16. Los checks usaron `WEB_TEMPLATE_ENVIRONMENT=dev/main` y `APP_REVISION=fix-validation-dev/main`, conservados durante build y pruebas.
+Verificación con Node **24.19.0** y npm **11.17.0**; el mínimo declarado es Node 22.16. Los checks sin bases externas seleccionaron `WEB_TEMPLATE_ENVIRONMENT=dev/main` y `APP_REVISION=mysql-secrets-dev/main`, conservados durante build y pruebas. Se excluyeron configuración privada, catálogos y claves reales.
 
-| Comprobación                              | Resultado                                                                                          | Alcance                                                                   |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `npm run check`, dev y main               | 42 superadas y 1 MongoDB externa omitida por entorno: 31 aplicación, 8 infraestructura y 3 release | Disco/NeDB reales; OIDC, SDK AWS, colección MongoDB y Passenger simulados |
-| `npm run aws:synth`, dev y main           | Cuatro stacks por entorno                                                                          | Templates y manifiestos; no acredita permisos efectivos ni despliegue     |
-| `npm run config:check`, dev y main        | Perfiles locales válidos                                                                           | Esquema y selección; no comprueba conexiones ni secretos                  |
-| `npm run format:check` y enlaces internos | Correctos                                                                                          | Fuentes y documentación; ajustes locales de Obsidian excluidos            |
-| `npm ci` y `npm audit --json`             | Instalación limpia; 0 vulnerabilidades conocidas informadas                                        | Lockfile y registro npm en la revisión del mismo día                      |
-| Navegador y smoke HTTP local              | UI pública, Swagger GET hello 200, identidad/revisión y assets correctos                           | Sin login real; el smoke del bundle también se ejecuta en release         |
+| Comprobación                              | Resultado                                                                                                | Alcance                                                                                              |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `npm run check`, dev y main               | 45 superadas y 1 integración SQL omitida por entorno: 34 aplicación, 8 infraestructura y 3 release       | Disco/NeDB reales; OIDC, SDK AWS, MySQL y Passenger simulados                                        |
+| Síntesis CDK, dev y main                  | Cuatro stacks por entorno                                                                                | Templates/manifiestos; no acredita permisos efectivos ni despliegue                                  |
+| Configuración, formato y enlaces internos | Correctos; ejemplos PowerShell con sintaxis válida y ejemplo YAML validado                               | Perfiles local/Dinahosting dev/main, fuentes modificadas y documentación; sin leer ficheros privados |
+| Integración MariaDB real desde local      | 1 prueba superada, sin omisiones                                                                         | `dev/local`, proveedor `mysql`; MariaDB 11.8 según el panel comunicado por el usuario                |
+| Navegador y smoke local real              | Login/logout/nuevo login Google, nota y fichero recuperados, borrado del fichero, HMAC y smoke correctos | `dev/local`, revisión `development`; sin reinicio del servidor en esta comprobación                  |
 
-La matriz de caducidad comprueba escrituras incondicionales y CAS, lectura/consumo, ausencia de TTL, epoch 0, pasado, futuro y fechas inválidas en los tres adaptadores. La integración MongoDB optativa incorpora esa matriz, pero no se ha ejecutado contra una base externa.
+La integración SQL verifica caducidad, carreras CAS entre dos pools, 20 escrituras con revisiones consecutivas, 12 consumos con un único ganador, claves exactas y persistencia tras cerrar/reabrir el repositorio. El ensayo elimina sus propias claves. La versión 11.8 procede del panel comunicado por el usuario; no se consultó mediante SQL. MySQL como servidor sigue sin verificarse.
 
-En Windows el sandbox bloqueó renombrados temporales de NeDB/disco y DNS de npm; instalación, audit y checks se completaron fuera de él. Ante esos errores, distingue restricciones del entorno de un defecto de aplicación. No se han construido imágenes Docker ni desplegado recursos externos.
+La matriz común de caducidad cubre escrituras incondicionales y CAS, lectura/consumo, ausencia de TTL, epoch 0, pasado, futuro y fechas inválidas en los tres adaptadores. Las simulaciones MySQL añaden selección TLS/base, rechazo de motores sin transacciones, rollback/liberación, reintentos acotados y commit de resultado desconocido sin repetición. OIDC, SDK AWS y Passenger se verifican mediante simulaciones, además del login Google real indicado arriba.
+
+La CLI se prueba con sobres temporales y valores ficticios: listar/revelar no modifica el fichero; borrar conserva las demás entradas y admite un diccionario vacío; claves erróneas, nombres ausentes y argumentos inválidos fallan sin modificarlo. Los comandos de escritura no muestran valores. El agente no consulta secretos reales; el usuario entrega la clave al runtime desde su terminal privada.
+
+En la prueba del navegador, nota y fichero se recuperaron tras recargar y abrir una nueva sesión. Después se restauró la nota vacía inicial y se borró el fichero de prueba. HMAC acredita el uso de `demo.signingKey` por el backend. El usuario también había confirmado persistencia tras reiniciar con el proveedor local anterior; queda verificar ese reinicio con MariaDB. No se han construido imágenes Docker ni desplegado recursos externos.
 
 ## Pendientes, por orden de ejecución
 
-| Paso | Acción y guía                                      | Requisitos                                                     | Criterio de cierre                                                                          |
-| ---- | -------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 1    | [Google real en local](desarrollo-local.md)        | Cliente web, retorno y secreto en sobre privado                | Login/logout, nota, fichero, HMAC y sesión/datos tras reiniciar                             |
-| 2    | [MongoDB real de Dinahosting](desarrollo-local.md) | URI privada y base de prueba propia con permisos de índice TTL | Integración optativa: persistencia, CAS, consumo y matriz de caducidad                      |
-| 3    | [Publicar en Dinahosting](dinahosting.md)          | Node compatible en la cuenta, Passenger y rutas privadas       | Smoke, login, operaciones privadas, reinicio y separación dev/main                          |
-| 4    | [AWS dev](aws.md)                                  | Docker/ECR, cuenta/región, zona, toolkit y Git/CodeConnection  | Imagen Lambda y pipeline completo; IAM, DNS/TLS, Cognito, datos, ficheros y secretos reales |
-| 5    | [AWS main y coexistencia](aws.md)                  | Rama main y un segundo prefijo de prueba                       | Usuarios, datos, recursos e imágenes aislados entre entornos/proyectos                      |
-| 6    | [Actualización y recuperación](aws.md)             | Imagen y frontend de la misma revisión                         | Publicar y recuperar una revisión conservando datos; resolver/fijar bases Docker por digest |
+| Paso | Acción y guía                             | Requisitos                                                       | Criterio de cierre                                                                                                                                      |
+| ---- | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | [Publicar en Dinahosting](dinahosting.md) | Node compatible, Passenger, rutas privadas y base MariaDB propia | Smoke, Google, operaciones privadas, persistencia de sesión/datos tras reiniciar, TLS, limpieza de caducados, copias/restauración y separación dev/main |
+| 2    | [AWS dev](aws.md)                         | Docker/ECR, cuenta/región, zona, toolkit y Git/CodeConnection    | Imagen Lambda y pipeline completo; IAM, DNS/TLS, Cognito, datos, ficheros y secretos reales                                                             |
+| 3    | [AWS main y coexistencia](aws.md)         | Rama main y un segundo prefijo de prueba                         | Usuarios, datos, recursos e imágenes aislados entre entornos/proyectos                                                                                  |
+| 4    | [Actualización y recuperación](aws.md)    | Imagen y frontend de la misma revisión                           | Publicar/recuperar una revisión conservando datos y fijar bases Docker por digest                                                                       |
 
-Para stacks AWS existentes, actualiza platform en ambos entornos y después application para aplicar los permisos de S3/Cognito y el límite del rol Lambda. Los secretos se entregan mediante archivos/variables privados o el servicio de secretos, nunca en Git o el chat.
+Para stacks AWS existentes, actualiza platform en ambos entornos y después application para aplicar los permisos S3/Cognito y el límite del rol Lambda, según [la guía AWS](aws.md#permisos-recuperación-y-retirada). Entrega los secretos mediante archivos/variables privados o el servicio de secretos, nunca en Git o el chat.
 
-Mejoras no bloqueantes: ampliar OpenAPI con cookie/CSRF y respuestas 413, añadir pruebas de interacción de UI y registrar errores operativos saneados. No se ha realizado una auditoría completa de accesibilidad/responsive.
+Mejoras no bloqueantes: ampliar OpenAPI con cookie/CSRF y respuestas 413, automatizar interacción de UI y registrar errores operativos saneados. No se ha realizado una auditoría completa de accesibilidad/responsive.
 
-La aceptación requiere el mismo flujo con proveedores reales en los tres destinos, persistencia tras reinicio, aislamiento dev/main, coexistencia de proyectos y recuperación de backend/frontend coherentes. Actualiza este documento solo al obtener evidencia nueva; una simulación o síntesis no cierra una verificación externa.
+La aceptación requiere el mismo flujo con proveedores reales en los tres destinos, persistencia tras reinicio, aislamiento dev/main, coexistencia de proyectos y recuperación coherente de backend/frontend. Una simulación o síntesis no cierra una verificación externa.

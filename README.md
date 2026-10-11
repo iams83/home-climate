@@ -1,12 +1,12 @@
 # web-template-project
 
-Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, NoSQL y secretos. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
+Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, documentos y secretos. El repositorio admite NeDB, DynamoDB y MySQL/MariaDB. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
 
-El hello world está implementado y el check completo pasa en `dev` y `main`. Los proveedores y despliegues reales siguen pendientes: consulta [estado y próximos pasos](docs/estado.md).
+El hello world está implementado y el check completo pasa en `dev` y `main`. La integración real de MariaDB y el flujo de Google, nota, fichero y HMAC están verificados en `dev/local`. MySQL como servidor y los despliegues externos siguen pendientes: consulta [estado y próximos pasos](docs/estado.md).
 
 ## Inicio local
 
-Requiere Node **22.16 o superior**. Las versiones concretas de dependencias están en los manifiestos y `package-lock.json`.
+Requiere Node **22.16 o superior**. Ejecuta los comandos desde la raíz del repositorio. En PowerShell puedes usar `npm.cmd` si la política de ejecución bloquea `npm.ps1`. Las versiones concretas de dependencias están en los manifiestos y `package-lock.json`.
 
 ```sh
 npm ci
@@ -20,7 +20,7 @@ Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/doc
 
 ## Documentación
 
-Para ponerte al día, lee este README y [estado](docs/estado.md). Después elige solo la guía que necesites; las decisiones viven en arquitectura y los resultados de verificación en estado.
+Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la demo completa, sigue [desarrollo local](docs/desarrollo-local.md#configurar-servicios); para publicar, elige la guía del destino. Si vas a modificar código, lee [AGENTS.md](AGENTS.md) y consulta el contrato afectado en arquitectura/configuración. Cada guía mantiene su función; no es necesario leerlas todas para arrancar.
 
 | Documento                                    | Cuándo leerlo                                                       |
 | -------------------------------------------- | ------------------------------------------------------------------- |
@@ -28,13 +28,13 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Después elige
 | [AGENTS.md](AGENTS.md)                       | Continuar el trabajo: invariantes, mapa de código y verificaciones  |
 | [Arquitectura](docs/arquitectura.md)         | Objetivo, decisiones aceptadas, contratos y alcance del hello world |
 | [Configuración](docs/configuracion.md)       | YAML, variables de entorno, proveedores y catálogo de recursos      |
-| [Desarrollo local](docs/desarrollo-local.md) | Login, secretos cifrados, NeDB y pruebas MongoDB                    |
+| [Desarrollo local](docs/desarrollo-local.md) | Login, CLI de secretos, NeDB y pruebas MySQL/MariaDB                |
 | [Dinahosting](docs/dinahosting.md)           | Bundle Node/Passenger, configuración y comprobación del hosting     |
 | [AWS](docs/aws.md)                           | CDK, ECR, pipelines, requisitos de cuenta y recuperación            |
 
 ## Crear un proyecto desde un fork
 
-1. Elige un nombre Unix; usa **hasta 27 caracteres** si vas a desplegar en AWS. Antes de instalar o desplegar, ejecuta `node scripts/fork-name.mjs mi-proyecto`. Sustituye el marcador `web-template-project` en los archivos de texto del repositorio, incluido el lockfile. Revisa el resultado.
+1. Elige un nombre Unix; usa **hasta 27 caracteres** si vas a desplegar en AWS. Antes de instalar o desplegar, ejecuta `node scripts/fork-name.mjs mi-proyecto`. El script sustituye el marcador `web-template-project` en los archivos de texto no ignorados, incluido el lockfile. Revisa `git diff`.
 2. Ejecuta `npm install` y `npm run check`.
 3. Configura los destinos necesarios. Los únicos entornos son `dev` y `main`; producción siempre se llama `main`. Un proceso local selecciona `dev/local` por defecto, independientemente de la rama Git.
 4. Guarda configuración privada, secretos y datos fuera de Git y del paquete publicado. Cada proyecto y entorno debe utilizar su propia base de datos.
@@ -53,6 +53,6 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Después elige
 | `npm run aws:synth`    | Sintetiza cuatro stacks del entorno seleccionado; no despliega |
 | `npm run smoke -- URL` | Comprueba API, identidad/revisión de frontend/backend y assets |
 
-`npm test` omite MongoDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
+`npm test` omite MySQL/MariaDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
 
 Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. Selecciona el entorno y `APP_REVISION` antes de construir y conserva los mismos valores al arrancar: el frontend incorpora esa identidad pública durante la compilación. Los cambios transversales o de empaquetado deben verificarse en ambos entornos.

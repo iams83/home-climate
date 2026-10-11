@@ -16,7 +16,15 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
   assert.notEqual(c.services.database.file, main.services.database.file);
   assert.ok(main.services.database.file.endsWith('/web-template-project-main.db'));
   const dina = loadConfig({ rootDir: root, destination: 'dinahosting', env: {} });
-  assert.equal(dina.services.database.provider, 'mongodb');
+  assert.equal(dina.services.database.provider, 'mysql');
+  assert.equal(dina.services.database.connectionSecret, 'mysql.connection');
+  const dinaMain = loadConfig({
+    rootDir: root,
+    destination: 'dinahosting',
+    environment: 'main',
+    env: {},
+  });
+  assert.notEqual(dina.services.database.database, dinaMain.services.database.database);
   assert.equal(c.apiBase, '/api');
   const p = JSON.stringify(publicConfig(c));
   assert.ok(!p.includes('connectionSecret'));
@@ -26,7 +34,7 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
 test('cambio de proveedor reemplaza parámetros; listas se reemplazan', () => {
   assert.deepEqual(
     mergeLayers(
-      { x: { provider: 'mongodb', database: 'db', secret: 's' }, items: [1, 2] },
+      { x: { provider: 'mysql', database: 'db', secret: 's' }, items: [1, 2] },
       { x: { provider: 'dynamodb', table: 't' }, items: [3] },
     ),
     { x: { provider: 'dynamodb', table: 't' }, items: [3] },
@@ -77,11 +85,17 @@ test('subcarpeta, capas privadas explícitas y errores sin revelar valores', asy
   assert.notEqual(another.services.database.file, c.services.database.file);
   await writeFile(
     privateFile,
-    'services:\n  database:\n    provider: mongodb\n    connectionSecret: mongodb.connection\n    database: local-test\n',
+    'services:\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: local-test\n',
   );
-  const mongo = loadConfig({ rootDir: dir, privateFile, env: {} });
-  assert.equal(mongo.services.database.provider, 'mongodb');
-  assert.equal('file' in mongo.services.database, false);
+  const mysql = loadConfig({ rootDir: dir, privateFile, env: {} });
+  assert.equal('file' in mysql.services.database, false);
+  assert.deepEqual(mysql.services.database, {
+    provider: 'mysql',
+    connectionSecret: 'mysql.connection',
+    database: 'local-test',
+    connectionLimit: 5,
+  });
+  assert.ok(!JSON.stringify(publicConfig(mysql)).includes('mysql.connection'));
   await writeFile(privateFile, 'runtime:\n  mode: lambda\n');
   assert.throws(() => loadConfig({ rootDir: dir, privateFile, env: {} }), /NeDB.*Lambda/);
   await writeFile(

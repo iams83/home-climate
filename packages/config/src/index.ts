@@ -19,7 +19,12 @@ const files = z.discriminatedUnion('provider', [
 const database = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('nedb'), file: nonempty }).strict(),
   z
-    .object({ provider: z.literal('mongodb'), connectionSecret: nonempty, database: nonempty })
+    .object({
+      provider: z.literal('mysql'),
+      connectionSecret: nonempty,
+      database: nonempty,
+      connectionLimit: z.number().int().min(1).max(20).default(5),
+    })
     .strict(),
   z.object({ provider: z.literal('dynamodb'), table: nonempty }).strict(),
 ]);

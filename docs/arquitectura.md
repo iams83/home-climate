@@ -18,16 +18,18 @@ Backend Node/TypeScript con Hono, Zod y OpenAPI. Frontend Lit/TypeScript con Vit
 
 La aplicación depende de tres puertos pequeños: repositorio de documentos, almacén de ficheros y almacén de secretos. [runtime.ts](../apps/backend/src/runtime.ts) construye sus adaptadores a partir del YAML. La identidad tiene un proveedor OIDC separado.
 
-| Servicio  | Local por defecto | Dinahosting por defecto | AWS por defecto         | Opciones implementadas    |
-| --------- | ----------------- | ----------------------- | ----------------------- | ------------------------- |
-| Ejecución | Node              | Node/Passenger          | Lambda Docker           | node, passenger, lambda   |
-| Frontend  | Servido por Node  | Servido por Passenger   | S3 privado + CloudFront | Mismo frontend compilado  |
-| Ficheros  | Disco privado     | Disco privado           | S3                      | local, s3                 |
-| NoSQL     | NeDB embebida     | MongoDB de Dinahosting  | DynamoDB                | nedb, mongodb, dynamodb   |
-| Secretos  | Fichero cifrado   | Fichero cifrado         | Secrets Manager         | file, aws-secrets-manager |
-| Login     | Google directo    | Google directo          | Cognito                 | google, cognito           |
+| Servicio   | Local por defecto | Dinahosting por defecto | AWS por defecto         | Opciones implementadas    |
+| ---------- | ----------------- | ----------------------- | ----------------------- | ------------------------- |
+| Ejecución  | Node              | Node/Passenger          | Lambda Docker           | node, passenger, lambda   |
+| Frontend   | Servido por Node  | Servido por Passenger   | S3 privado + CloudFront | Mismo frontend compilado  |
+| Ficheros   | Disco privado     | Disco privado           | S3                      | local, s3                 |
+| Documentos | NeDB embebida     | MySQL/MariaDB           | DynamoDB                | nedb, dynamodb, mysql     |
+| Secretos   | Fichero cifrado   | Fichero cifrado         | Secrets Manager         | file, aws-secrets-manager |
+| Login      | Google directo    | Google directo          | Cognito                 | google, cognito           |
 
 La selección de los servicios es independiente del hosting, con los límites de persistencia de cada runtime. NeDB sirve para conjuntos pequeños y un proceso por fichero; no se admite en Lambda. El perfil AWS exige almacenamiento remoto de ficheros. No se migra automáticamente información entre proveedores.
+
+El perfil versionado Dinahosting selecciona `mysql`; configura el nombre real de la base en la capa privada. El adaptador conserva el contrato de documentos sobre una tabla InnoDB con claves binarias, valores JSON, revisión y caducidad. Usa SQL común a ambos motores con el conector MariaDB; implementa las operaciones del puerto, sin reproducir funcionalidades adicionales de DynamoDB. [Estado](estado.md) concentra la evidencia de integración y [la guía del destino](dinahosting.md) explica la publicación.
 
 Local y Dinahosting pueden tener todas las funciones de la demo sin cuenta AWS usando Google directo. También pueden conectarse a Cognito: si se elige en local, utiliza el pool `dev` e indica explícitamente su issuer/clientId y retorno autorizado. Cognito sigue siendo un servicio AWS aunque la aplicación se ejecute fuera de AWS.
 
@@ -39,17 +41,19 @@ El YAML versionado guarda selección y nombres lógicos, nunca valores secretos.
 
 ## Identidad, sesión y datos
 
-Google directo y Cognito utilizan OIDC con código de autorización y PKCE. El backend genera y verifica state/nonce y valida firma, emisor, audiencia y caducidad. El estado de la transacción se almacena en NoSQL y se consume de forma atómica; no se puede reutilizar.
+Google directo y Cognito utilizan OIDC con código de autorización y PKCE. El backend genera y verifica state/nonce y valida firma, emisor, audiencia y caducidad. El estado de la transacción se almacena en el repositorio de documentos y se consume de forma atómica; no se puede reutilizar.
 
 El backend actúa como BFF: el navegador conserva una cookie de sesión HttpOnly, SameSite=Lax, Secure bajo HTTPS y sin Domain. La sesión persistente se consulta en cada acceso, incluido su vencimiento. La duración predeterminada es ocho horas; no hay renovación automática con refresh tokens. Logout elimina la sesión de la aplicación, sin cerrar la sesión del proveedor.
 
 Las escrituras autenticadas requieren Origin permitido y cabecera `X-CSRF-Token`. La identidad estable es `issuer + sub`, no el email. Cambiar de proveedor no fusiona usuarios ni migra sus datos.
 
-El puerto NoSQL almacena documentos por clave y ofrece revisión, caducidad, actualización condicional, consumo atómico y borrado. `expectedRevision: 0` exige que no exista el registro; una revisión incompatible provoca conflicto. Las sesiones y la demo comparten este contrato. El TTL físico limpia registros, pero la comprobación de caducidad pertenece también a la aplicación.
+El puerto de documentos almacena valores por clave y ofrece revisión, caducidad, actualización condicional, consumo atómico y borrado. `expectedRevision: 0` exige que no exista el registro físico, incluso si está caducado; una revisión incompatible provoca conflicto. Las sesiones y la demo comparten este contrato en NeDB, DynamoDB y MySQL/MariaDB. La limpieza física elimina registros, pero la comprobación de caducidad pertenece también a la aplicación.
 
 Sin `expectedRevision`, la escritura es incondicional y atómica: actualiza el valor e incrementa la revisión del registro físico existente, sin CAS implícito. Si no se aporta `expiresAt`, elimina la caducidad anterior. Una escritura incondicional puede reemplazar un registro caducado que el TTL todavía no haya eliminado.
 
-`expiresAt` expresa segundos desde Unix epoch. El valor `0` es una caducidad pasada, no ausencia de TTL: `get` y `consume` no devuelven ese registro aunque la limpieza física aún no se haya ejecutado. Esta semántica se conserva en escrituras incondicionales y condicionales de los tres adaptadores. Los valores no numéricos, no finitos o fuera del rango de fechas JavaScript se rechazan antes de modificar el registro.
+`expiresAt` expresa segundos desde Unix epoch. El valor `0` es una caducidad pasada, no ausencia de TTL: `get` y `consume` no devuelven ese registro aunque la limpieza física aún no se haya ejecutado. Esta semántica se conserva en escrituras incondicionales y condicionales de todos los adaptadores. Los valores no numéricos, no finitos o fuera del rango de fechas JavaScript se rechazan antes de modificar el registro.
+
+MySQL/MariaDB utiliza transacciones InnoDB: actualización con condición de revisión, upsert seguido de lectura de revisión en la misma conexión y consumo mediante `SELECT ... FOR UPDATE` y borrado antes de confirmar. El dato consumido se entrega después de `COMMIT`. Solo los errores de bloqueo anteriores al commit y con rollback confirmado admiten hasta dos reintentos; un commit de resultado desconocido falla sin repetir. La limpieza física de caducados se programa fuera del adaptador, según [desarrollo local](desarrollo-local.md), y no determina la validez de las sesiones.
 
 ## Hello world y contrato HTTP
 

@@ -19,8 +19,8 @@ services:
     provider: local
     directory: '${paths.privateDir}/files'
   database:
-    provider: mongodb
-    connectionSecret: mongodb.connection
+    provider: mysql
+    connectionSecret: mysql.connection
     database: '${project.name}-${environment}'
   auth:
     provider: google

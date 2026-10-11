@@ -1,10 +1,17 @@
 # Copiar fuera del paquete/Git y seleccionar con WEB_TEMPLATE_PRIVATE_CONFIG.
-# MongoDB URI y clientSecret pertenecen al sobre cifrado, no a este YAML.
+# Las URI de conexión y clientSecret pertenecen al sobre cifrado, no a este YAML.
+# Ejemplo para local; cambia URL/basePath según docs/dinahosting.md al publicar.
 app:
-  publicUrl: https://web-template-project.example.com/demo
-  basePath: /demo
+  publicUrl: http://localhost:3000
+  basePath: /
 services:
   auth:
     provider: google
     clientId: CLIENT_ID_GOOGLE
     clientSecret: google.clientSecret
+# Para MySQL/MariaDB, añade dentro de services (al mismo nivel que auth):
+#  database:
+#    provider: mysql
+#    connectionSecret: mysql.connection
+#    database: NOMBRE_REAL_DE_TU_BASE
+#    connectionLimit: 5

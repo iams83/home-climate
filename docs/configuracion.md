@@ -22,19 +22,19 @@ Las opciones explícitas de `loadConfig/loadLayers` prevalecen sobre las variabl
 
 No hay carga automática de `.env`. Define las variables en la terminal, Passenger o el mecanismo del despliegue.
 
-| Variable                         | Función y valor por defecto                                                                                       |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `WEB_TEMPLATE_ROOT`              | Raíz donde se busca `config/`; el cargador usa cwd si no se define. `start.cjs` la fija al directorio del paquete |
-| `WEB_TEMPLATE_ENVIRONMENT`       | `dev` por defecto; admite `dev/main`                                                                              |
-| `WEB_TEMPLATE_DESTINATION`       | `local` por defecto; admite `local/dinahosting/aws`                                                               |
-| `WEB_TEMPLATE_PRIVATE_DIR`       | Raíz privada; por defecto `<raíz>/.local/<entorno>/<destino>`                                                     |
-| `WEB_TEMPLATE_PRIVATE_CONFIG`    | Archivo YAML privado explícito; no se lee solo por estar en la raíz privada                                       |
-| `WEB_TEMPLATE_SECRETS_KEY`       | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                  |
-| `WEB_TEMPLATE_NEW_SECRETS_KEY`   | Nueva clave para la operación `secrets -- rekey`                                                                  |
-| `WEB_TEMPLATE_RESOURCES`         | Catálogo JSON; prevalece sobre la variable de archivo                                                             |
-| `WEB_TEMPLATE_RESOURCES_FILE`    | Ruta de catálogo YAML/JSON                                                                                        |
-| `APP_REVISION`                   | Revisión del backend y metadatos del frontend durante el build; `development` si no se aporta                     |
-| `WEB_TEMPLATE_RUN_MONGODB_TESTS` | `1` activa la integración MongoDB externa; no es configuración del servidor                                       |
+| Variable                       | Función y valor por defecto                                                                                       |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `WEB_TEMPLATE_ROOT`            | Raíz donde se busca `config/`; el cargador usa cwd si no se define. `start.cjs` la fija al directorio del paquete |
+| `WEB_TEMPLATE_ENVIRONMENT`     | `dev` por defecto; admite `dev/main`                                                                              |
+| `WEB_TEMPLATE_DESTINATION`     | `local` por defecto; admite `local/dinahosting/aws`                                                               |
+| `WEB_TEMPLATE_PRIVATE_DIR`     | Raíz privada; por defecto `<raíz>/.local/<entorno>/<destino>`                                                     |
+| `WEB_TEMPLATE_PRIVATE_CONFIG`  | Archivo YAML privado explícito; no se lee solo por estar en la raíz privada                                       |
+| `WEB_TEMPLATE_SECRETS_KEY`     | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                  |
+| `WEB_TEMPLATE_NEW_SECRETS_KEY` | Nueva clave para la operación `secrets -- rekey`                                                                  |
+| `WEB_TEMPLATE_RESOURCES`       | Catálogo JSON; prevalece sobre la variable de archivo                                                             |
+| `WEB_TEMPLATE_RESOURCES_FILE`  | Ruta de catálogo YAML/JSON                                                                                        |
+| `APP_REVISION`                 | Revisión del backend y metadatos del frontend durante el build; `development` si no se aporta                     |
+| `WEB_TEMPLATE_RUN_MYSQL_TESTS` | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor      |
 
 Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas seleccionadas en variables se resuelven desde el cwd, no automáticamente desde `WEB_TEMPLATE_ROOT`. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`.
 
@@ -67,21 +67,23 @@ Este fragmento muestra los campos comunes; un perfil completo también necesita 
 
 ## Proveedores
 
-| Bloque en services | provider              | Campos obligatorios            |
-| ------------------ | --------------------- | ------------------------------ |
-| secrets            | `file`                | `file`, `keyEnv`               |
-| secrets            | `aws-secrets-manager` | `secretId`                     |
-| files              | `local`               | `directory`                    |
-| files              | `s3`                  | `bucket`                       |
-| database           | `nedb`                | `file`                         |
-| database           | `mongodb`             | `connectionSecret`, `database` |
-| database           | `dynamodb`            | `table`                        |
-| auth               | `google`              | `clientId`, `clientSecret`     |
-| auth               | `cognito`             | `issuer`, `clientId`           |
+| Bloque en services | provider              | Campos obligatorios                                                              |
+| ------------------ | --------------------- | -------------------------------------------------------------------------------- |
+| secrets            | `file`                | `file`, `keyEnv`                                                                 |
+| secrets            | `aws-secrets-manager` | `secretId`                                                                       |
+| files              | `local`               | `directory`                                                                      |
+| files              | `s3`                  | `bucket`                                                                         |
+| database           | `nedb`                | `file`                                                                           |
+| database           | `mysql`               | `connectionSecret`, `database`; `connectionLimit` opcional (1–20, por defecto 5) |
+| database           | `dynamodb`            | `table`                                                                          |
+| auth               | `google`              | `clientId`, `clientSecret`                                                       |
+| auth               | `cognito`             | `issuer`, `clientId`                                                             |
 
-`connectionSecret` y `clientSecret` son nombres lógicos de entradas del diccionario secreto. Ejemplos: `mongodb.connection` y `google.clientSecret`. El login Google permite un clientId vacío en el perfil inicial para arrancar las rutas públicas; el flujo de login requiere completar el cliente y su secreto.
+`connectionSecret` y `clientSecret` son nombres lógicos de entradas del diccionario secreto. Ejemplos: `mysql.connection` y `google.clientSecret`. El login Google permite un clientId vacío en el perfil inicial para arrancar las rutas públicas; el flujo de login requiere completar el cliente y su secreto.
 
-La configuración se valida al cargarla, pero algunas conexiones y secretos se abren al primer uso. `config:check` y health no demuestran que Google/MongoDB/S3 estén operativos. No hay fallback silencioso entre proveedores.
+`mysql` selecciona el mismo adaptador para MySQL y MariaDB, con el conector `mariadb`. El secreto contiene una URI `mysql://USUARIO:CONTRASEÑA@HOST:3306/BASE` o `mariadb://...`; codifica usuario/contraseña como componentes URL. La base de la URI puede omitirse; si aparece, debe coincidir con `database` del YAML. El único parámetro URI admitido es `ssl=true|false`: `ssl=true` activa TLS con validación de certificado; sin parámetro no se activa TLS. El pool tiene límites de conexión (5 s), adquisición (10 s) y socket (10 s). Selecciona una base propia por proyecto/entorno y un servidor con InnoDB; consulta [desarrollo local](desarrollo-local.md) para permisos, limpieza y pruebas.
+
+La configuración se valida al cargarla, pero algunas conexiones y secretos se abren al primer uso. `config:check` y health no demuestran que Google/MySQL/S3 estén operativos. No hay fallback silencioso entre proveedores.
 
 El perfil local compuesto es:
 
@@ -103,7 +105,7 @@ services:
     clientSecret: google.clientSecret
 ```
 
-Dinahosting hereda MongoDB de base con nombre `${project.name}-${environment}`; sustituye ese nombre por la base asignada por el hosting. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
+Dinahosting hereda `mysql` de base con nombre `${project.name}-${environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
 
 ## Referencias y catálogo
 
