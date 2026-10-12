@@ -16,7 +16,7 @@ Los checklists describen instalación, actualización y aceptación. Los contrat
 
 La revisión describe el código **en el momento de construir**. Guarda la revisión local en `.generated/REVISION`, la incorpora al HTML y copia el mismo valor en `release/node/REVISION` y `release/aws/REVISION`. El entorno se infiere de Git (main → main; otras ramas con nombre → dev) y se guarda en `.generated/ENVIRONMENT` y `ENVIRONMENT` de ambos paquetes. El backend lee la identidad guardada al arrancar; no necesita Git en el servidor ni cambia si editas el repositorio después. Recompila y reinicia para publicar cambios. Dos builds distintos sin commit pueden tener el mismo `SHA-dirty`; para una publicación reproducible, guarda primero los cambios en un commit.
 
-`GET /api/health` ya existe y devuelve `{"ok":true,"revision":"<SHA>[-dirty]"}`; en subcarpeta, `<basePath>/api/health`. Está documentado en Swagger. `/api/hello` mantiene el saludo y la misma revisión. Health comprueba disponibilidad del proceso, no conectividad ni secretos de los proveedores.
+`GET /api/health` devuelve `{"ok":true,"revision":"<SHA>[-dirty]"}`; en subcarpeta, `<basePath>/api/health`. `/api/hello` incluye la misma revisión. Health comprueba disponibilidad del proceso, no conectividad ni secretos de proveedores.
 
 `APP_REVISION` es una entrada explícita para CI/archivos sin `.git` y pruebas. CodeBuild la fija al SHA de origen. Para obtener el Git local automáticamente, elimina una variable heredada antes del build:
 
@@ -25,7 +25,7 @@ Remove-Item Env:APP_REVISION -ErrorAction SilentlyContinue
 Remove-Item Env:WEB_TEMPLATE_ENVIRONMENT -ErrorAction SilentlyContinue
 ```
 
-El runtime rechaza variables que contradigan revisión/entorno del paquete. En local y Passenger puedes dejarlas sin definir. Compilar sin Git/commits exige revisión/entorno explícitos de CI. La rama main selecciona main; otras ramas con nombre seleccionan dev. HEAD separado exige una rama o selección explícita de CI. Un uso programático sin artefacto ni revisión declara `unknown`. Cambiar de rama local requiere recompilar antes de arrancar.
+El runtime rechaza variables que contradigan revisión/entorno del paquete. En local y Passenger puedes omitirlas. Sin Git/commits o con HEAD separado, CI debe aportar revisión/entorno explícitos. Un uso programático sin artefacto ni revisión declara `unknown`. Cambiar de rama local requiere recompilar; el arranque forzado del asistente conserva la identidad del build disponible sin acreditar su preparación.
 
 ## Preparación común
 

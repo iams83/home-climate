@@ -410,8 +410,8 @@ export function createAssistantServer(options = {}) {
           json(200, { ok: true });
         } else if (path === '/api/local/control') {
           localGuard();
-          fields(body, ['action']);
-          json(202, { job: controller.launch(body.action, {}, true) });
+          fields(body, ['action', 'force']);
+          json(202, { job: controller.launch(body.action, body, true) });
         } else throw new LocalError('Ruta no encontrada.', 404);
         return;
       }

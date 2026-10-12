@@ -27,7 +27,7 @@ npm ci --prefix utils/deploy-assistant
 node utils/deploy-assistant/server.mjs
 ```
 
-Abre <http://127.0.0.1:4317>. Desbloquea `.local/deployment.enc.json` o continúa con configuración temporal. La [guía del asistente](utils/deploy-assistant/README.md) reúne los formularios, URI SFTP y límites.
+Abre <http://127.0.0.1:4317> y desbloquea el fichero de despliegue o continúa con configuración temporal. En Local, instalar/actualizar deja el sistema **armado y apagado**; el switch de la cabecera enciende y apaga el servidor. **Forzar arranque** permite intentar ejecutar un build sin preparación verificada. Sigue la [guía del asistente](utils/deploy-assistant/README.md) para configuración, secretos y comprobación.
 
 ## Documentación
 
@@ -39,6 +39,7 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la
 | [AGENTS.md](AGENTS.md)                                | Continuar el trabajo: invariantes, mapa de código y verificaciones  |
 | [Arquitectura](docs/arquitectura.md)                  | Objetivo, decisiones aceptadas, contratos y alcance del hello world |
 | [Configuración](docs/configuracion.md)                | YAML, variables de entorno, proveedores y catálogo de recursos      |
+| [Asistente](utils/deploy-assistant/README.md)         | Configuración visual, servidor local, secretos y publicación SFTP   |
 | [Checklists de despliegue](docs/deployment/README.md) | Instalación, actualización y aceptación en local, Dinahosting y AWS |
 | [Desarrollo local](docs/desarrollo-local.md)          | Login, CLI de secretos, NeDB y pruebas MySQL/MariaDB                |
 | [Dinahosting](docs/dinahosting.md)                    | Bundle Node/Passenger, configuración y comprobación del hosting     |
@@ -54,17 +55,18 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la
 
 ## Comandos habituales
 
-| Comando                | Resultado                                                      |
-| ---------------------- | -------------------------------------------------------------- |
-| `npm run config:check` | Valida el perfil seleccionado; requiere paquetes compilados    |
-| `npm test`             | Compila y prueba aplicación, proveedores y protocolos          |
-| `npm run test:infra`   | Comprueba las plantillas CDK sintetizadas                      |
-| `npm run test:release` | Construye y prueba los paquetes Node y Lambda                  |
-| `npm run check`        | Ejecuta las tres suites anteriores                             |
-| `npm run release`      | Genera `release/node/` y `release/aws/`                        |
-| `npm run aws:synth`    | Sintetiza cuatro stacks del entorno seleccionado; no despliega |
-| `npm run smoke -- URL` | Comprueba API, identidad/revisión de frontend/backend y assets |
+| Comando                       | Resultado                                                               |
+| ----------------------------- | ----------------------------------------------------------------------- |
+| `npm run config:check`        | Valida el perfil seleccionado; requiere paquetes compilados             |
+| `npm test`                    | Compila y prueba aplicación, proveedores y protocolos                   |
+| `npm run test:infra`          | Comprueba las plantillas CDK sintetizadas                               |
+| `npm run test:release`        | Construye y prueba los paquetes Node y Lambda                           |
+| `npm run typecheck:assistant` | Comprueba TypeScript del navegador del asistente sin generar archivos   |
+| `npm run check`               | Comprueba TypeScript del asistente y ejecuta las tres suites anteriores |
+| `npm run release`             | Genera `release/node/` y `release/aws/`                                 |
+| `npm run aws:synth`           | Sintetiza cuatro stacks del entorno seleccionado; no despliega          |
+| `npm run smoke -- URL`        | Comprueba API, identidad/revisión de frontend/backend y assets          |
 
 `npm test` omite MySQL/MariaDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
 
-Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. En local/Dinahosting compila desde Git (`main` → main; otras ramas → dev): el build guarda el entorno de esa rama en `ENVIRONMENT`. Sin `APP_REVISION`, captura el SHA Git y añade `-dirty` cuando hay cambios locales; frontend y backend comparten la identidad guardada. `/api/health` devuelve la revisión y Passenger lee el paquete sin Git ni variables manuales dev/main/revisión. Si aportas esas variables para CI/pruebas, deben coincidir con el paquete publicado. Los cambios transversales o de empaquetado deben verificarse en ambos entornos; consulta los [checklists](docs/deployment/README.md).
+El build guarda el entorno y la revisión Git (`SHA[-dirty]`) compartidos por frontend/backend. Para comprobar una publicación concreta: `npm run smoke -- URL proyecto entorno revisión`. Consulta el [contrato de identidad y despliegue](docs/deployment/README.md#revisión-que-se-publica) para CI, paquetes sin Git y verificación en dev/main.

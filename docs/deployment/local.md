@@ -4,7 +4,7 @@
 
 Por defecto: destino **local**, entorno inferido de Git (**main → main; otras ramas → dev**), URL `http://localhost:3000`, Node, NeDB embebida, disco privado, sobre cifrado y Google directo. El saludo, health y Swagger arrancan sin credenciales; login y HMAC requieren completar Google y secretos.
 
-Puedes realizar instalación, actualización y test desde el [asistente local](../../utils/deploy-assistant/README.md). Instala con `npm ci --prefix utils/deploy-assistant`, arranca `node utils/deploy-assistant/server.mjs` y abre `http://127.0.0.1:4317`. Desbloquea o crea `.local/deployment.enc.json`, selecciona el YAML privado y las rutas en Configuración y guarda/aplica. Omitir la contraseña usa configuración temporal/predeterminada, sin variables privadas heredadas. Secretos abre el sobre local sin selector, pide su contraseña una vez y la recuerda cifrada. La raíz predeterminada `.local/local/` es común entre ramas. La herramienta controla solo su propio Node; el smoke no sustituye la aceptación autenticada ni la persistencia tras reiniciar.
+Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor-local): instalar/actualizar prepara el sistema y lo deja apagado; la cabecera controla el proceso y permite forzar un arranque sin preparación verificada. El checklist siguiente utiliza terminal. En ambos casos, smoke y aceptación se realizan con el servidor encendido.
 
 ## Primera instalación
 

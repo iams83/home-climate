@@ -19,6 +19,18 @@ Abre <http://127.0.0.1:4317>. Reinicia el servidor del asistente y recarga la we
 
 Un cambio de rama invalida progreso, paquete, comparación y sesiones de secretos. Los colores son azul dev, rojo main y violeta para ramas auxiliares. Las tres vistas usan el entorno de Git; el pipeline AWS conserva sus ramas homónimas. El [contrato del build](../../docs/deployment/README.md#revisión-que-se-publica) define la identidad publicada.
 
+## Servidor local
+
+1. En **Configuración**, valida/aplica el YAML y las referencias de acceso; prepara el sobre en **Secretos** si usarás login/HMAC.
+2. Ejecuta **Primera instalación** o **Actualización** en orden. Terminan con **Sistema armado para lanzar el servidor**, todavía apagado. Antes de instalar, compilar o probar, apaga desde la cabecera.
+3. Enciende con **Servidor local**. Después ejecuta **Smoke** y confirma la aceptación funcional; son comprobaciones separadas de la preparación. **Test** también espera el encendido desde la cabecera antes del smoke.
+
+La cabecera de todas las pestañas muestra **Apagado / Arrancando / Encendido / Apagando** o **Sin conexión**. Consulta el proceso real, también durante la edición, sin reemplazar borradores. Recargar o cerrar la pestaña no altera el proceso; detener el asistente lo apaga. Solo controla su propio Node, sin adoptar ni detener procesos de otra terminal.
+
+**Forzar arranque** intenta ejecutar el build disponible aunque la preparación esté pendiente, haya fallado o no se pueda verificar. Conserva su identidad compilada y el perfil de ese entorno; no instala, compila ni marca el sistema como armado. Mantiene Node en loopback y evita arranques simultáneos. Si faltan archivos, la configuración falla o el puerto está ocupado, muestra el error y queda apagado.
+
+Apagar conserva la preparación y elimina la acreditación de smoke/aceptación. Un cambio de checkout, build o configuración invalida la preparación.
+
 ## Configuración cifrada de despliegue
 
 Al abrir, desbloquea o crea `.local/deployment.enc.json`. Puedes continuar con configuración temporal/predeterminada. La herramienta no hereda claves ni rutas privadas de la terminal. La contraseña maestra y el descifrado permanecen en el navegador; el servidor almacena/transfiere sobres cifrados. Solo el proceso local propio recibe la clave de runtime seleccionada; build/pruebas no la reciben.
@@ -49,6 +61,8 @@ Dinahosting distingue LOCAL/SFTP. La validación en vivo reutiliza el texto desc
 
 AWS utiliza ficheros locales. Sin catálogo, muestra recursos `tentative-*` solo en memoria y marca **VÁLIDO · TENTATIVO**; no escribe estos identificadores al guardar ni acredita recursos reales. Un catálogo seleccionado inválido falla. Cuenta/región, DNS, repositorio y herramientas se configuran en YAML.
 
+AWS valida las [restricciones compartidas con CDK](../../docs/configuracion.md#selección-y-precedencia). El YAML privado local sirve para la mezcla seleccionada; Lambda solo recibe capas públicas y catálogo de CloudFormation. Los ajustes públicos deben estar versionados antes del build; los valores secretos van a Secrets Manager.
+
 ## SFTP por URI
 
 Formato de `deployment.dinahosting.<entorno>.sftp.uri`:
@@ -63,7 +77,7 @@ Puerto predeterminado 22; IPv6 entre corchetes. Codifica los caracteres especial
 
 ## Procesos y consola
 
-Local ofrece instalación, actualización y test: checkout, dependencias, build, configuración, secretos, pruebas, arranque, smoke y aceptación. Solo controla el Node que crea; no adopta ni detiene procesos ajenos. Tras completar un paso, **Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** repite. Historial en memoria y aceptación registrada como confirmación manual. La consola xterm.js/node-pty conserva ANSI/TTY y permite redimensionar hacia arriba.
+**Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. El historial dura hasta reiniciar el asistente y la aceptación se registra como confirmación manual. La consola conserva ANSI/TTY y se puede redimensionar.
 
 Dinahosting construye `release/node` con pruebas de release, compara SHA-256, guía mantenimiento y copias, sube con verificación y escribe REVISION al final. Conserva archivos remotos adicionales; rechaza enlaces/privados y limita a 10 000 archivos y 64 MiB por archivo. La copia completa no es atómica. Test compara y comprueba una publicación existente sin subir/reiniciar. El asistente no ejecuta comandos SSH ni modifica el panel. Sigue el [checklist](../../docs/deployment/dinahosting.md) para Passenger, aceptación y recuperación.
 
@@ -92,3 +106,5 @@ Los antiguos ajustes de runtime se trasladan con **Preparar traslado al YAML pri
 Servidor en loopback con Host/Origin/CSRF, incluidos accesos a sobres. Assets y acciones enumerados; sin CORS ni shell/comandos/PIDs arbitrarios. Ejecuta scripts del checkout, que debe ser de confianza. La salida de procesos privados se suprime. Las capas del editor pueden contener información privada: revísalas únicamente desde tu sesión local.
 
 Las pruebas `tests/deploy-*.test.mjs` se incluyen en `npm test`; `npm test --prefix utils/deploy-assistant` selecciona las de la herramienta. Usan datos ficticios, SFTP en loopback y fallos simulados. Smoke comprueba identidad y assets públicos; no sustituye login, persistencia ni un despliegue real.
+
+`npm run typecheck:assistant` comprueba TypeScript sin generar archivos, con las dependencias de la raíz. Forma parte de `npm run check`.

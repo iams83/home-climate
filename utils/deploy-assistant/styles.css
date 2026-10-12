@@ -232,6 +232,44 @@ svg {
   gap: 8px;
   flex-wrap: wrap;
 }
+.local-heading {
+  align-items: flex-start;
+}
+.server-preparation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.server-error {
+  color: #f0a6a6;
+  flex-basis: 100%;
+}
+.switch-track {
+  width: 30px;
+  height: 18px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #566173;
+  display: inline-flex;
+  align-items: center;
+}
+.switch-track::after {
+  content: '';
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+}
+.server-switch[aria-checked='true'] .switch-track {
+  background: #32816c;
+  justify-content: flex-end;
+}
+.local-verification {
+  margin-top: 16px;
+}
 a.button {
   text-decoration: none;
   color: inherit;

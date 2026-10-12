@@ -1,6 +1,11 @@
 import { resolve, posix } from 'node:path';
 import { parseDocument, stringify } from 'yaml';
-import { loadConfig, loadLayers, mergeLayers } from './configuration-library.mjs';
+import {
+  loadConfig,
+  loadLayers,
+  mergeLayers,
+  loadAwsDeployment,
+} from './configuration-library.mjs';
 import { LocalError } from './local-runtime.mjs';
 import { configurationFilename, readYamlFile, saveYamlFile, digest } from './yaml-files.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
@@ -221,6 +226,7 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
         tentative = true;
       }
       const config = loadConfig(options);
+      if (destination === 'aws') loadAwsDeployment(options);
       const { rootDir, privateDir, ...effective } = config;
       return {
         valid: true,
@@ -235,7 +241,7 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       // Schema errors are deliberately value-free; parser errors are sanitised above.
       const safe =
         cause instanceof LocalError ||
-        /^Configuración inválida:|^Referencia |^El catálogo |^publicUrl |^HTTP |^app.basePath |^AWS |^NeDB /.test(
+        /^Configuración inválida:|^Referencia |^El catálogo |^publicUrl |^HTTP |^app.basePath |^AWS |^NeDB |^dev y main deben compartir |^El prefijo proyecto-entorno |^El despliegue CloudFront inicial /.test(
           cause.message || '',
         );
       return {

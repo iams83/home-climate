@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { createServer, request } from 'node:http';
@@ -65,6 +67,10 @@ async function fixture(t, options = {}) {
     destination: 'local',
   };
   await writeFile(
+    resolve(root, 'packages/config/dist/index.js'),
+    `export function loadConfig() { return ${JSON.stringify({ runtime: { mode: 'node', host: config.host, port }, app: { publicUrl: config.url } })}; }`,
+  );
+  await writeFile(
     resolve(root, 'apps/backend/dist/server.js'),
     `
     import {createServer} from 'node:http';
@@ -80,11 +86,12 @@ async function fixture(t, options = {}) {
         else if(request.url==='/api/auth/session') response.end('{}');
         else if(request.url==='/api/demo/note') {response.statusCode=401;response.end('{}');}
         else if(request.url==='/api/unknown') {response.statusCode=404;response.end('{}');}
+        else if(request.url==='/fixture-crash') {response.end('{}');setTimeout(()=>process.exit(1),10);}
         else if(request.url==='/app.js') {response.setHeader('Content-Type','text/javascript');response.end('console.log("fixture")');}
         else if(request.url==='/') {response.setHeader('Content-Type','text/html');response.end('<html><head><meta name="app-project" content="fixture-project"><meta name="app-environment" content="dev"><meta name="app-revision" content="${sha}"></head><body><script src="/app.js"></script></body></html>');}
         else {response.statusCode=404;response.end('{}');}
       });
-      await new Promise(done=>server.listen(${port},'127.0.0.1',done));return server;
+      await new Promise((done,reject)=>{server.once('error',reject);server.listen(${port},'127.0.0.1',done);});return server;
     }
   `,
   );
@@ -120,9 +127,33 @@ async function run(controller, step, body = {}, control = false) {
 }
 async function prepared(controller) {
   controller.select('update');
-  for (const step of ['prepare', 'stop', 'build', 'config']) await run(controller, step);
+  for (const step of ['prepare', 'build', 'config']) await run(controller, step);
   await run(controller, 'private', { confirmation: 'public' });
 }
+
+test('local: consultas simultáneas comparten un estado completo de dependencias', async (t) => {
+  let reads = 0;
+  let release;
+  const gate = new Promise((done) => {
+    release = done;
+  });
+  const { controller } = await fixture(t, {
+    checkout: async () => {
+      reads++;
+      await gate;
+      return { branch: 'dev', sha, dirty: false, revision: sha };
+    },
+  });
+  controller.select('update');
+  controller.launch('prepare');
+  const pending = controller.snapshot();
+  const concurrentReads = reads;
+  release();
+  const snapshot = await pending;
+  assert.equal(concurrentReads, 1);
+  assert.equal(snapshot.checkout.dependencies, true);
+  assert.equal((await settle(controller)).job.status, 'passed');
+});
 
 test('local: bloquea saltos y procesos desconocidos; ejecuta solo comandos fijados con entorno aislado', async (t) => {
   const { controller, commands } = await fixture(t);
@@ -157,7 +188,6 @@ test('local: trabajo exclusivo, error de comando sin falso completado y reintent
   });
   controller.select('update');
   await run(controller, 'prepare');
-  await run(controller, 'stop');
   controller.launch('build');
   assert.throws(() => controller.launch('prepare'), /en curso/);
   assert.throws(() => controller.select('test'), /termine/);
@@ -170,7 +200,7 @@ test('local: trabajo exclusivo, error de comando sin falso completado y reintent
   controller.launch('start', {}, true);
   state = await settle(controller);
   assert.equal(state.job.status, 'failed');
-  assert.match(state.job.error, /build correcto/);
+  assert.match(state.job.error, /Preparación sin verificar/);
   shouldFail = false;
   finish = null;
   controller.launch('build');
@@ -212,19 +242,19 @@ test('local: rama auxiliar usa dev, selección heredada ignorada y cambios de bu
 test('local: arranque real de fixture, smoke, confirmación manual, reinicio e invalidación de aceptación', async (t) => {
   const { controller, config } = await fixture(t);
   await prepared(controller);
-  await run(controller, 'start');
+  await run(controller, 'start', {}, true);
   assert.equal((await fetch(config.url + '/api/health')).status, 200);
   await run(controller, 'smoke');
   controller.launch('accept');
   let state = await settle(controller);
   assert.equal(state.job.status, 'failed');
-  assert.equal(state.steps.find((s) => s.id === 'accept').completed, null);
+  assert.equal(state.verification.find((s) => s.id === 'accept').completed, null);
   state = await run(controller, 'accept', { confirmation: 'verified' });
-  assert.equal(state.steps.find((s) => s.id === 'accept').completed.manual, true);
+  assert.equal(state.verification.find((s) => s.id === 'accept').completed.manual, true);
   assert.equal(JSON.stringify(state).includes(fakeSecret), false);
   state = await run(controller, 'stop', {}, true);
   assert.equal(state.application.running, false);
-  assert.equal(state.steps.find((s) => s.id === 'accept').completed, null);
+  assert.equal(state.verification.find((s) => s.id === 'accept').completed, null);
   await run(controller, 'start', {}, true);
   await run(controller, 'smoke');
   await run(controller, 'accept', { confirmation: 'verified' });
@@ -234,7 +264,7 @@ test('local: contraseña seleccionada solo llega al runtime, nunca al build ni a
   const { controller, commands } = await fixture(t, { expectedRuntimePassword: password });
   controller.configure('dev', { 'secrets.password': password });
   await prepared(controller);
-  await run(controller, 'start');
+  await run(controller, 'start', {}, true);
   assert.equal(JSON.stringify(await controller.snapshot()).includes(password), false);
   assert.equal(commands[0].opts.env.FIXTURE_KEY, undefined);
   assert.equal(JSON.stringify(commands.map((c) => c.opts.env)).includes(password), false);
@@ -250,7 +280,7 @@ test('local: puerto ajeno ocupado se conserva y no se adopta como proceso propio
   await new Promise((done) => other.listen(config.port, '127.0.0.1', done));
   t.after(() => new Promise((done) => other.close(done)));
   await prepared(controller);
-  controller.launch('start');
+  controller.launch('start', {}, true);
   const state = await settle(controller);
   assert.equal(state.job.status, 'failed');
   assert.match(state.job.error, /ocupado/);
@@ -262,13 +292,13 @@ test('local: puerto ajeno ocupado se conserva y no se adopta como proceso propio
 test('local: el modo público no permite acreditar el flujo autenticado', async (t) => {
   const { controller } = await fixture(t, { publicOnly: true });
   await prepared(controller);
-  await run(controller, 'start');
+  await run(controller, 'start', {}, true);
   await run(controller, 'smoke');
   controller.launch('accept', { confirmation: 'verified' });
   const state = await settle(controller);
   assert.equal(state.job.status, 'failed');
   assert.match(state.job.error, /flujo privado sigue pendiente/);
-  assert.equal(state.steps.find((s) => s.id === 'accept').completed, null);
+  assert.equal(state.verification.find((s) => s.id === 'accept').completed, null);
 });
 
 test('asistente HTTP: Host, Origin y token, acciones cerradas, límite de JSON y assets permitidos', async (t) => {
@@ -366,4 +396,250 @@ test('config worker: proyección explícita sin secretos ni mensajes de parser p
       return true;
     },
   );
+});
+
+test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan conservan preparación', async (t) => {
+  const { controller } = await fixture(t);
+  for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
+  let state = await run(controller, 'private', { confirmation: 'public' });
+  assert.equal(state.preparation.status, 'armed');
+  assert.equal(state.application.running, false);
+  assert.deepEqual(
+    state.steps.map((s) => s.id),
+    ['prepare', 'dependencies', 'build', 'config', 'private'],
+  );
+  assert.ok(state.logs.some((entry) => entry.text.includes('Sistema armado')));
+  controller.select('update');
+  assert.equal((await controller.snapshot()).preparation.status, 'armed');
+  await run(controller, 'start', {}, true);
+  assert.throws(() => controller.launch('prepare'), /Apaga el servidor/);
+  state = await run(controller, 'stop', {}, true);
+  assert.equal(state.preparation.status, 'armed');
+  await prepared(controller);
+  state = await controller.snapshot();
+  assert.equal(state.application.running, false);
+  assert.equal(state.preparation.status, 'armed');
+  assert.deepEqual(
+    state.steps.map((s) => s.id),
+    ['prepare', 'build', 'config', 'private'],
+  );
+});
+
+test('local: arranque forzado sin preparación ni verificador; proceso real, duplicados y caída', async (t) => {
+  const { controller, config, commands } = await fixture(t, {
+    checkout: async () => {
+      throw new Error('unavailable');
+    },
+    configReader: async () => {
+      throw new Error('unavailable');
+    },
+  });
+  assert.equal((await controller.snapshot()).preparation.status, 'unknown');
+  controller.launch('start', {}, true);
+  assert.equal((await settle(controller)).job.status, 'failed');
+  controller.launch('start', { force: 'true' }, true);
+  assert.equal((await controller.snapshot()).application.starting, true);
+  assert.throws(() => controller.launch('start', { force: 'true' }, true), /en curso/);
+  let state = await settle(controller);
+  assert.equal(state.job.status, 'passed', state.job.error);
+  assert.equal(state.application.running, true);
+  assert.equal(state.application.forced, true);
+  assert.equal(state.application.url, config.url);
+  assert.equal(state.preparation.status, 'unknown');
+  assert.equal(commands.length, 0, 'Forzar no ejecuta instalación, compilación ni validación');
+  assert.throws(() => controller.launch('start', { force: 'true' }, true), /ya está arrancada/);
+  await fetch(config.url + '/fixture-crash');
+  for (let tries = 0; tries < 100 && (await controller.snapshot()).application.running; tries++)
+    await new Promise((done) => setTimeout(done, 10));
+  state = await controller.snapshot();
+  assert.equal(state.application.running, false);
+  assert.match(state.application.error, /se ha detenido/);
+  assert.equal(state.application.url, null);
+  state = await run(controller, 'start', { force: 'true' }, true);
+  assert.equal(state.application.running, true);
+  state = await run(controller, 'stop', {}, true);
+  assert.equal(state.application.running, false);
+  assert.equal(state.preparation.status, 'unknown');
+});
+
+test('local: forzar usa identidad compilada desactualizada sin armar y conserva puertos ajenos', async (t) => {
+  const { controller, root, config } = await fixture(t);
+  await writeFile(resolve(root, '.generated/REVISION'), 'fixture-previous-build');
+  let state = await run(controller, 'start', { force: 'true' }, true);
+  assert.equal(state.preparation.status, 'pending');
+  assert.equal(state.built, null);
+  await run(controller, 'stop', {}, true);
+  const other = createServer((_, response) => response.end('otro proceso'));
+  await new Promise((done) => other.listen(config.port, '127.0.0.1', done));
+  t.after(() => new Promise((done) => other.close(done)));
+  controller.launch('start', { force: 'true' }, true);
+  state = await settle(controller);
+  assert.equal(state.job.status, 'failed');
+  assert.match(state.application.error, /ocupado/);
+  assert.equal(state.application.running, false);
+  assert.equal(await (await fetch(config.url)).text(), 'otro proceso');
+});
+
+test('local: arranque forzado fallido y runtime no local no se presentan como encendidos', async (t) => {
+  const { controller, root, config } = await fixture(t, {
+    expectedRuntimePassword: 'fictional-missing-key',
+  });
+  controller.launch('start', { force: 'true' }, true);
+  let state = await settle(controller);
+  assert.equal(state.job.status, 'failed');
+  assert.equal(state.application.running, false);
+  assert.equal(state.application.starting, false);
+  assert.ok(state.application.error);
+  assert.equal(state.preparation.status, 'pending');
+  await writeFile(
+    resolve(root, 'packages/config/dist/index.js'),
+    `export function loadConfig() {return ${JSON.stringify({ runtime: { mode: 'node', host: '0.0.0.0', port: config.port }, app: { publicUrl: config.url } })};}`,
+  );
+  controller.launch('start', { force: 'true' }, true);
+  state = await settle(controller);
+  assert.equal(state.job.status, 'failed');
+  assert.equal(state.application.running, false);
+});
+
+test('local: forzar después de un build fallido no compila ni convierte la preparación en armada', async (t) => {
+  const { controller, commands } = await fixture(t, {
+    runner: async () => {
+      throw new Error('fixture build failed');
+    },
+  });
+  controller.select('update');
+  await run(controller, 'prepare');
+  controller.launch('build');
+  let state = await settle(controller);
+  assert.equal(state.job.status, 'failed');
+  assert.match(state.preparation.reason, /comprobación falló/);
+  state = await run(controller, 'start', { force: 'true' }, true);
+  assert.equal(state.application.running, true);
+  assert.equal(state.preparation.status, 'pending');
+  assert.equal(commands.length, 0);
+});
+
+test('asistente HTTP: forzar arranque conserva Origin/CSRF y rechaza opciones arbitrarias', async (t) => {
+  const { controller } = await fixture(t);
+  const assistant = createAssistantServer({ controller });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const url = `http://127.0.0.1:${assistant.server.address().port}`;
+  const { csrf } = await (await fetch(url + '/api/local/state')).json();
+  const send = (body, origin = url) =>
+    fetch(url + '/api/local/control', {
+      method: 'POST',
+      headers: { Origin: origin, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await send({ action: 'start', force: 'true' }, 'http://evil.example')).status, 403);
+  assert.equal((await send({ action: 'start', force: true })).status, 400);
+  assert.equal((await send({ action: 'stop', force: 'true' })).status, 400);
+  assert.equal((await send({ action: 'start', force: 'false' })).status, 400);
+  assert.equal((await send({ action: 'start', force: 'true', pid: '123' })).status, 400);
+  assert.equal((await send({ action: 'start', force: 'true' })).status, 202);
+  assert.equal((await settle(controller)).application.running, true);
+  assert.equal((await send({ action: 'stop' })).status, 202);
+  assert.equal((await settle(controller)).application.running, false);
+});
+
+async function localUI(state) {
+  const source = await readFile(
+    new URL('../utils/deploy-assistant/local.ts', import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  });
+  const controls = { innerHTML: '', contains: () => false, querySelector: () => null };
+  const footer = { textContent: '' };
+  const environment = { state, disconnected: false, editing: false, redraws: 0 };
+  const exports = {};
+  const dependency = {
+    renderRuntimeConfiguration: () => '<form data-runtime-editor>fixture draft</form>',
+    renderDeploymentConfiguration: () => '',
+    deploymentProfile: () => ({ label: 'fixture' }),
+    setupTerminal: () => {},
+    renderLocalVault: () => 'fixture vault',
+  };
+  runInNewContext(outputText, {
+    exports,
+    require: () => dependency,
+    document: {
+      activeElement: null,
+      addEventListener: () => {},
+      querySelector: (selector) =>
+        selector === '[data-local-server-controls]'
+          ? controls
+          : selector === '[data-local-server-status]'
+            ? footer
+            : environment.editing && selector === '[data-deployment-form], [data-runtime-editor]'
+              ? {}
+              : null,
+    },
+    fetch: async () => {
+      if (environment.disconnected) throw new Error('fixture disconnected');
+      return { ok: true, json: async () => structuredClone(environment.state) };
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+  exports.setupLocal({
+    redraw: () => environment.redraws++,
+    escape: (value) => value,
+    icon: () => '',
+    isLocal: () => true,
+  });
+  await exports.refreshLocal();
+  return { ui: exports, controls, footer, environment };
+}
+
+test('UI local: switch y arranque forzado aparecen en todas las pestañas con preparación separada', async (t) => {
+  const { controller } = await fixture(t);
+  const state = await controller.snapshot();
+  state.csrf = 'fixture';
+  const { ui, environment } = await localUI(state);
+  for (const view of ['process', 'config', 'secrets', 'history']) {
+    const html = ui.renderLocal(view);
+    assert.match(html, /role="switch" aria-label="Servidor local" aria-checked="false"/);
+    assert.match(html, /Forzar arranque/);
+    assert.match(html, /Apagado/);
+  }
+  assert.match(ui.renderLocal('process'), /Comprobar la aplicación encendida/);
+  await prepared(controller);
+  environment.state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  await ui.refreshLocal();
+  assert.match(ui.renderLocal('process'), /ARMADO/);
+  assert.doesNotMatch(ui.renderLocal('process'), /Forzar arranque/);
+  assert.match(ui.renderLocal('process'), /Sistema armado/);
+});
+
+test('UI local: consulta estado durante edición sin reemplazar borradores; pérdida de conexión explícita', async (t) => {
+  const { controller } = await fixture(t);
+  const state = await controller.snapshot();
+  state.csrf = 'fixture';
+  const { ui, controls, footer, environment } = await localUI(state);
+  environment.editing = true;
+  const redraws = environment.redraws;
+  environment.state.application.starting = true;
+  await ui.refreshLocal();
+  assert.match(controls.innerHTML, /Arrancando…/);
+  environment.state.application.starting = false;
+  environment.state.application.running = true;
+  await ui.refreshLocal();
+  assert.match(controls.innerHTML, /aria-checked="true"/);
+  assert.equal(footer.textContent, 'Encendido');
+  environment.state.application.stopping = true;
+  await ui.refreshLocal();
+  assert.equal(footer.textContent, 'Apagando…');
+  environment.disconnected = true;
+  await ui.refreshLocal();
+  assert.match(controls.innerHTML, /Sin conexión/);
+  assert.equal(footer.textContent, 'Sin conexión');
+  assert.equal(environment.redraws, redraws);
+  environment.disconnected = false;
+  environment.state.application.running = false;
+  environment.state.application.stopping = false;
+  await ui.refreshLocal();
+  assert.equal(footer.textContent, 'Apagado');
 });

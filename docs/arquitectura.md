@@ -12,6 +12,8 @@ Varios proyectos y ambos entornos conviven en la misma cuenta/región AWS. Cada 
 
 El esquema general acepta nombres de hasta 32 caracteres; AWS limita el prefijo `<proyecto>-<entorno>` a 32, por lo que un proyecto que utilice también `main` debe tener **hasta 27 caracteres**.
 
+En el asistente local, instalación y actualización preparan el sistema y terminan con el servidor apagado. La cabecera controla el proceso propio y muestra su estado independientemente de la preparación. El usuario puede forzar el arranque del build disponible cuando la preparación no está verificada, sin instalar ni compilar y sin acreditar preparación. El runtime sigue limitado a Node en loopback y a un proceso propio; smoke y aceptación son comprobaciones posteriores al encendido. Apagar conserva la preparación; cambios de checkout, build o configuración la invalidan.
+
 ## Componentes y proveedores
 
 Backend Node/TypeScript con Hono, Zod y OpenAPI. Frontend Lit/TypeScript con Vite; Node ejecuta sus herramientas de construcción y el navegador ejecuta la UI. Los esquemas de intercambio viven en [packages/contracts](../packages/contracts/src/index.ts).

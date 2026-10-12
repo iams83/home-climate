@@ -12,6 +12,8 @@ Personaliza el marcador antes de crear recursos. Usa un nombre de hasta 27 carac
 
 El primer destino CloudFront usa la raíz del dominio, con API en `/api`. Main publica `web-template-project.lavandadev.net`; dev publica `web-template-project-dev.lavandadev.net`. La API no tiene un subdominio adicional.
 
+El editor y CDK comparten la validación del dominio, HTTPS/raíz, límite de nombres y cuenta/región comunes. Completa los ajustes de runtime en las capas públicas versionadas antes del build: la imagen Lambda solo contiene esas capas y recibe el catálogo desde CloudFormation. Un YAML privado local seleccionado para una vista previa o para CDK no se incorpora ni se aplica automáticamente a Lambda. Los valores secretos se gestionan en Secrets Manager.
+
 Debe existir el **toolkit CDK estándar compartido** en la región principal y en `us-east-1` (certificado de CloudFront). Su preparación pertenece a la cuenta; los scripts del proyecto no lo aprovisionan automáticamente. Los stacks incluyen comprobación de la versión bootstrap que requiere el sintetizador. La plataforma inicial se despliega con la identidad de preparación de cuenta/proyecto, autorizada para crear sus roles y recursos. Las capas posteriores usan roles de ejecución propios del proyecto/entorno.
 
 Para desplegar manualmente necesitas AWS CLI y credenciales/región configuradas; para construir imágenes también Docker con soporte linux/amd64 y acceso a ECR. La síntesis utiliza CDK instalado por `npm ci`, sin Docker ni recursos reales. No presupone que los marcadores describan la cuenta disponible.

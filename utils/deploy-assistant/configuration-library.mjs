@@ -8,4 +8,4 @@ const source = stripTypeScriptTypes(await readFile(file, 'utf8'))
 const library = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
-export const { loadConfig, loadLayers, mergeLayers } = library;
+export const { loadConfig, loadLayers, mergeLayers, loadAwsDeployment } = library;

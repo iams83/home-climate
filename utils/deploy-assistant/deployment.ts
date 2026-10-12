@@ -395,6 +395,7 @@ export function setupDeployment(options: {
         const destination = form.dataset.deploymentForm as Destination;
         const submitted = Object.fromEntries(new FormData(form)) as Record<string, string>;
         const context = submitted.context;
+        if (!context) throw new Error('Falta el contexto de despliegue. Recarga la configuración.');
         delete submitted.context;
         const values = { ...deploymentProfile(destination), ...submitted };
         await request('profile', {
@@ -407,7 +408,7 @@ export function setupDeployment(options: {
           if (vault.unlocked) {
             if (value) putVault(name, value);
             else if (vault.names().includes(name)) vault.remove(name);
-          } else transient[name] = value;
+          } else if (value !== undefined) transient[name] = value;
         }
         if (destination === 'dinahosting' && submitted['sftp.uri'] !== undefined) {
           for (const key of legacySftpFields) {

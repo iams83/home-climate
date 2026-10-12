@@ -90,7 +90,7 @@ export async function refreshDinahosting() {
     const changed = JSON.stringify(next) !== JSON.stringify(data) || Boolean(error);
     data = next;
     error = '';
-    if (!data.steps.some((s) => s.id === selectedStep)) selectedStep = data.steps[0].id;
+    if (!data.steps.some((s) => s.id === selectedStep)) selectedStep = data.steps[0]?.id || '';
     // Do not replace an open configuration form while the user types credentials.
     if (
       changed &&
@@ -154,6 +154,7 @@ function processView() {
       data.steps.findIndex((s) => s.id === selectedStep),
     ),
     step = data.steps[index];
+  if (!step) return '<div class="notice">No hay pasos disponibles para este proceso.</div>';
   const next = step.completed ? data.steps[index + 1] : undefined;
   const blocked = data.steps.slice(0, index).some((s) => !s.completed),
     count = data.steps.filter((s) => s.completed).length;

@@ -11,6 +11,7 @@ const root = resolve(import.meta.dirname, '../..'),
 import { createHash, randomBytes } from 'node:crypto';
 import { NedbRepository } from '../../apps/backend/dist/nedb-repository.js';
 import { smoke } from '../../scripts/smoke.mjs';
+import { publicConfigurationFiles } from '../../scripts/release-config.mjs';
 test('artefacto sin node_modules/privados; AWS solo API', async () => {
   for (const kind of ['node', 'aws']) {
     const entries = await readdir(resolve(root, 'release', kind));
@@ -19,6 +20,13 @@ test('artefacto sin node_modules/privados; AWS solo API', async () => {
     assert.ok(
       !(await readdir(resolve(root, 'release', kind, 'config'))).includes('private.example.yaml'),
     );
+    const configRoot = resolve(root, 'release', kind, 'config');
+    const configEntries = await readdir(configRoot, { recursive: true, withFileTypes: true });
+    const allowed = new Set(publicConfigurationFiles.map((file) => resolve(configRoot, file)));
+    for (const entry of configEntries) {
+      assert.equal(entry.isSymbolicLink(), false);
+      if (entry.isFile()) assert.ok(allowed.has(resolve(entry.parentPath, entry.name)), entry.name);
+    }
   }
   assert.ok(!(await readdir(resolve(root, 'release/aws'))).includes('apps'));
 });

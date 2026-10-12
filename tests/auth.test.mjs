@@ -110,8 +110,24 @@ test('JSON malformado y tamaño de cuerpo conservan errores de cliente JSON', as
       body: JSON.stringify({ text: 'a'.repeat(65536) }),
     });
     assert.equal(large.status, 413);
+    assert.equal(large.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await large.json(), { error: { code: 'BODY_TOO_LARGE' } });
   }
+});
+test('413 sin caché antes de consultar proveedores o sesión', async () => {
+  const services = doubles();
+  services.repository.get = async () => {
+    throw new Error('No debe consultar la sesión para un cuerpo rechazado');
+  };
+  const { app } = setup(services);
+  const response = await app.request('/api/demo/note', {
+    method: 'PUT',
+    headers: { cookie: 'wts_web-template-project_dev=' + 'a'.repeat(43) },
+    body: 'a'.repeat(65537),
+  });
+  assert.equal(response.status, 413);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), { error: { code: 'BODY_TOO_LARGE' } });
 });
 test('cookie HttpOnly host-only; CSRF; aislamiento de dato, fichero y logout', async () => {
   const { app } = setup(),

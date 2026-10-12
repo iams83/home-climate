@@ -160,9 +160,9 @@ const definitions = {
   },
 };
 const plans = {
-  install: ['prepare', 'dependencies', 'build', 'config', 'private', 'start', 'smoke', 'accept'],
-  update: ['prepare', 'stop', 'build', 'config', 'private', 'start', 'smoke', 'accept'],
-  test: ['prepare', 'stop', 'build', 'config', 'tests', 'start', 'smoke', 'accept'],
+  install: ['prepare', 'dependencies', 'build', 'config', 'private'],
+  update: ['prepare', 'build', 'config', 'private'],
+  test: ['prepare', 'build', 'config', 'tests', 'private', 'smoke', 'accept'],
 };
 
 export function createLocalController({
@@ -191,7 +191,13 @@ export function createLocalController({
   let info = null,
     config = null,
     built = null;
+  let refreshing = null;
   let buildRequired = false;
+  let armed = null,
+    applicationReady = false,
+    applicationUrl = null,
+    applicationError = null,
+    forced = false;
   let completed = new Map(),
     records = [],
     logs = [],
@@ -311,7 +317,7 @@ export function createLocalController({
       }
     }
   }
-  async function identity() {
+  async function identity(verifyRevision = true) {
     const [environment, revision] = await Promise.all([
       readFile(resolve(root, '.generated/ENVIRONMENT'), 'utf8'),
       readFile(resolve(root, '.generated/REVISION'), 'utf8'),
@@ -320,24 +326,18 @@ export function createLocalController({
     });
     if (
       !['dev', 'main'].includes(environment.trim()) ||
-      !/^[a-f0-9]{40,64}(-dirty)?$/.test(revision.trim())
+      !revision.trim() ||
+      (verifyRevision && !/^[a-f0-9]{40,64}(-dirty)?$/.test(revision.trim()))
     )
       throw new LocalError('Identidad compilada inválida. Recompila.');
     return { environment: environment.trim(), revision: revision.trim() };
   }
-  async function refresh() {
+  async function readCheckout() {
+    let next;
     try {
-      const next = { ...(await checkout(root, safeEnv)), error: null };
-      if (info && (next.branch !== info.branch || next.revision !== info.revision)) {
-        completed.clear();
-        built = null;
-        buildRequired = true;
-        if (!application) config = null;
-        log('El checkout ha cambiado. Repite el proceso desde la comprobación inicial.', 'warn');
-      }
-      info = next;
+      next = { ...(await checkout(root, safeEnv)), error: null };
     } catch (error) {
-      info = {
+      next = {
         branch: 'desconocida',
         sha: '',
         dirty: false,
@@ -345,9 +345,24 @@ export function createLocalController({
         error: error instanceof LocalError ? error.message : 'No se pudo consultar el checkout.',
       };
     }
-    info.node = process.versions.node;
-    info.dependencies = await exists(resolve(root, 'node_modules/typescript/bin/tsc'));
-    info.root = root;
+    next.node = process.versions.node;
+    next.dependencies = await exists(resolve(root, 'node_modules/typescript/bin/tsc'));
+    next.root = root;
+    if (!next.error && info && (next.branch !== info.branch || next.revision !== info.revision)) {
+      completed.clear();
+      armed = null;
+      built = null;
+      buildRequired = true;
+      if (!application) config = null;
+      log('El checkout ha cambiado. Repite el proceso desde la comprobación inicial.', 'warn');
+    }
+    // Commit a complete snapshot; parallel requests share the same pending read.
+    info = next;
+  }
+  function refresh() {
+    return (refreshing ??= readCheckout().finally(() => {
+      refreshing = null;
+    }));
   }
   const requireBranch = () => {
     if (info?.error) throw new LocalError(info.error);
@@ -387,6 +402,25 @@ export function createLocalController({
     built = artifact;
     return config;
   }
+  function preparation() {
+    if (!info || info.error || !deploymentEnvironment(info.branch))
+      return {
+        status: 'unknown',
+        reason: 'Preparación sin verificar: no se pudo comprobar la rama.',
+      };
+    if (!info.dependencies)
+      return { status: 'pending', reason: 'Preparación sin verificar: faltan dependencias.' };
+    if (armed && !buildRequired && armed.branch === info.branch && armed.revision === info.revision)
+      return { status: 'armed', reason: 'Sistema armado para lanzar el servidor.' };
+    return {
+      status: 'pending',
+      reason:
+        job?.status === 'failed' &&
+        ['prepare', 'dependencies', 'build', 'config', 'private'].includes(job.step)
+          ? 'La última comprobación falló. Revisa el error o fuerza el arranque.'
+          : 'Preparación sin verificar. Completa instalación o actualización, o fuerza el arranque.',
+    };
+  }
   async function stop() {
     if (!application) {
       log('No hay un proceso propio que detener.');
@@ -406,6 +440,8 @@ export function createLocalController({
       else void terminate(child);
     });
     if (application === child) application = null;
+    applicationReady = false;
+    applicationUrl = null;
     if (resetWhileRunning) {
       config = null;
       resetWhileRunning = false;
@@ -416,79 +452,130 @@ export function createLocalController({
     completed.delete('accept');
     log('Aplicación detenida.');
   }
-  async function start() {
+  async function start(force = false) {
     if (application) throw new LocalError('La aplicación ya está arrancada.');
-    await validate();
-    await new Promise((resolvePort, reject) => {
-      const probe = createServer();
-      probe.once('error', () =>
-        reject(
-          new LocalError(
-            `El puerto ${config.port} está ocupado o no puede abrirse. No se ha detenido ningún proceso.`,
+    applicationError = null;
+    forced = force;
+    let runtimeEnv;
+    if (force) {
+      // Preserve the available build identity, even when Git or preparation checks fail.
+      const artifact = await identity(false).catch(() => null);
+      const environment = artifact?.environment || deploymentEnvironment(info?.branch);
+      runtimeEnv = {
+        ...safeEnv,
+        ...(publicOnly ? {} : localProfileEnvironment(profiles.get(environment) || {}, root)),
+        WEB_TEMPLATE_ROOT: root,
+        WEB_TEMPLATE_DESTINATION: 'local',
+        ...(artifact
+          ? { WEB_TEMPLATE_ENVIRONMENT: artifact.environment, APP_REVISION: artifact.revision }
+          : {}),
+      };
+      log('Arranque forzado: se utiliza el build disponible sin acreditar su preparación.', 'warn');
+    } else {
+      if (preparation().status !== 'armed')
+        throw new LocalError(
+          'Preparación sin verificar. Completa el proceso o usa Forzar arranque.',
+        );
+      try {
+        await validate();
+      } catch (error) {
+        armed = null;
+        throw error;
+      }
+      runtimeEnv = { ...childEnv() };
+    }
+    if (!force)
+      await new Promise((resolvePort, reject) => {
+        const probe = createServer();
+        probe.once('error', () =>
+          reject(
+            new LocalError(
+              `El puerto ${config.port} está ocupado o no puede abrirse. No se ha detenido ningún proceso.`,
+            ),
           ),
-        ),
-      );
-      probe.listen(config.port, config.host, () => probe.close(resolvePort));
-    });
-    const runtimeEnv = { ...childEnv() };
-    if (!publicOnly && profile()['secrets.password']) {
+        );
+        probe.listen(config.port, config.host, () => probe.close(resolvePort));
+      });
+    const runtimeProfile = profiles.get(runtimeEnv.WEB_TEMPLATE_ENVIRONMENT) || profile();
+    if (!publicOnly && runtimeProfile['secrets.password']) {
       // Resolve the key variable privately; custom providers may name it differently.
       const result = JSON.parse(
         await run(process.execPath, [resolve(here, 'config-worker.mjs'), root, 'secret-key'], {
-          env: childEnv(),
+          env: { ...runtimeEnv },
           capture: true,
           timeout: 15000,
         }),
       );
-      if (result.keyEnv) runtimeEnv[result.keyEnv] = profile()['secrets.password'];
+      if (result.keyEnv) runtimeEnv[result.keyEnv] = runtimeProfile['secrets.password'];
     }
     if (closing) throw new LocalError('El asistente se está deteniendo.');
-    const child = spawn(process.execPath, [resolve(here, 'application-worker.mjs'), root], {
-      cwd: root,
-      env: runtimeEnv,
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    });
+    const child = spawn(
+      process.execPath,
+      [resolve(here, 'application-worker.mjs'), root, ...(force ? ['--force'] : [])],
+      {
+        cwd: root,
+        env: runtimeEnv,
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      },
+    );
     application = child;
     child.once('close', () => {
       if (application === child) application = null;
+      applicationReady = false;
+      applicationUrl = null;
       completed.delete('start');
       completed.delete('smoke');
       completed.delete('accept');
-      if (!stopping && !closing)
+      if (!stopping && !closing) {
+        applicationError =
+          'La aplicación se ha detenido. Revisa su configuración desde la terminal privada.';
         log(
           'La aplicación se ha detenido. Revisa su configuración desde la terminal privada.',
           'warn',
         );
+      }
     });
-    await new Promise((resolveReady, reject) => {
-      const timer = setTimeout(() => {
-        void terminate(child);
-        reject(
-          new LocalError(
-            'La aplicación no ha confirmado el arranque. Revisa su configuración privada.',
-          ),
-        );
-      }, 15000);
-      const failed = () => {
-        clearTimeout(timer);
-        reject(
-          new LocalError(
-            'No se pudo arrancar la aplicación. Revisa el perfil y las credenciales desde tu terminal privada.',
-          ),
-        );
-      };
-      child.once('error', failed);
-      child.once('exit', failed);
-      child.on('message', (message) => {
-        if (message?.ready) {
+    try {
+      await new Promise((resolveReady, reject) => {
+        const timer = setTimeout(() => {
+          void terminate(child);
+          reject(
+            new LocalError(
+              'La aplicación no ha confirmado el arranque. Revisa su configuración privada.',
+            ),
+          );
+        }, 15000);
+        const failed = () => {
           clearTimeout(timer);
-          resolveReady();
-        } else if (message?.failed) failed();
+          reject(
+            new LocalError(
+              'No se pudo arrancar la aplicación. Revisa el perfil y las credenciales desde tu terminal privada.',
+            ),
+          );
+        };
+        child.once('error', failed);
+        child.once('exit', failed);
+        child.on('message', (message) => {
+          if (message?.ready) {
+            clearTimeout(timer);
+            applicationReady = true;
+            applicationUrl = force ? message.url : config.url;
+            resolveReady();
+          } else if (message?.failed) {
+            if (message.occupied) {
+              clearTimeout(timer);
+              reject(new LocalError('El puerto está ocupado. No se ha detenido ningún proceso.'));
+            } else failed();
+          }
+        });
       });
-    });
-    log(`Aplicación disponible en ${config.url}.`, 'success');
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+    log(`Aplicación disponible en ${applicationUrl}.`, 'success');
   }
   async function perform(id, body) {
     if (id === 'stop') {
@@ -497,7 +584,7 @@ export function createLocalController({
     }
     await refresh();
     if (closing) throw new LocalError('El asistente se está deteniendo.');
-    requireBranch();
+    if (!(id === 'start' && body.force === 'true')) requireBranch();
     if (['dependencies', 'build', 'tests'].includes(id) && application)
       throw new LocalError('Detén la aplicación propia antes de instalar, compilar o probar.');
     if (id === 'prepare') {
@@ -511,6 +598,7 @@ export function createLocalController({
       if (id === 'build' && !info.dependencies)
         throw new LocalError('Instala las dependencias antes de construir.');
       built = null;
+      armed = null;
       config = null;
       buildRequired = true;
       for (const step of ['config', 'tests', 'start', 'smoke', 'accept']) completed.delete(step);
@@ -548,9 +636,9 @@ export function createLocalController({
         },
         output: true,
       });
-    } else if (id === 'start') await start();
+    } else if (id === 'start') await start(body.force === 'true');
     else if (id === 'smoke') {
-      if (!application)
+      if (!applicationReady)
         throw new LocalError('Arranca la aplicación desde el asistente antes del smoke.');
       await validate();
       const origin = new URL(config.url).origin;
@@ -580,6 +668,8 @@ export function createLocalController({
           : 'Usuario: continuar con la demo pública; login y HMAC quedan pendientes.',
       );
     } else if (id === 'accept') {
+      if (!applicationReady || !completed.has('smoke'))
+        throw new LocalError('Arranca el servidor y completa el smoke antes de aceptar el flujo.');
       if (publicOnly || !config?.authConfigured)
         throw new LocalError(
           'El flujo privado sigue pendiente. Selecciona el YAML de OAuth, prepara los secretos y vuelve a arrancar la aplicación.',
@@ -598,12 +688,26 @@ export function createLocalController({
     const plan = plans[processKind];
     if (
       !control &&
+      !['smoke', 'accept'].includes(id) &&
       (!plan.includes(id) || plan.slice(0, plan.indexOf(id)).some((s) => !completed.has(s)))
     )
       throw new LocalError('Completa los pasos anteriores del proceso.');
     if (control && !['stop', 'start'].includes(id))
       throw new LocalError('Control desconocido.', 400);
-    if (!control) for (const next of plan.slice(plan.indexOf(id))) completed.delete(next);
+    if (body.force !== undefined && (id !== 'start' || !control || body.force !== 'true'))
+      throw new LocalError('Arranque forzado inválido.', 400);
+    if (
+      ['prepare', 'dependencies', 'build', 'config', 'private', 'tests'].includes(id) &&
+      application
+    )
+      throw new LocalError('Apaga el servidor desde la cabecera para continuar.');
+    if (id === 'start' && application) throw new LocalError('La aplicación ya está arrancada.');
+    if (!control) {
+      const following = ['smoke', 'accept'].includes(id)
+        ? ['smoke', 'accept'].slice(id === 'smoke' ? 0 : 1)
+        : [...plan.slice(plan.indexOf(id)), 'smoke', 'accept'];
+      for (const next of following) completed.delete(next);
+    }
     job = {
       id: randomUUID(),
       step: id,
@@ -623,14 +727,23 @@ export function createLocalController({
             manual: Boolean(definitions[id].manual),
             ...(body.confirmation ? { confirmation: body.confirmation } : {}),
           });
+          if (id === 'private' && ['build', 'config'].every((step) => completed.has(step))) {
+            armed = { branch: info.branch, revision: info.revision };
+            log(
+              'Sistema armado para lanzar el servidor. Puedes encenderlo desde la cabecera.',
+              'success',
+            );
+          }
           log(`${definitions[id].title}: completado.`, 'success');
         },
         (error) => {
+          if (['prepare', 'dependencies', 'build', 'config', 'private'].includes(id)) armed = null;
           active.status = 'failed';
           active.error =
             error instanceof LocalError
               ? error.message
               : 'La operación falló. Revisa configuración, permisos y disponibilidad local.';
+          if (id === 'start') applicationError = active.error;
           log(active.error, 'warn');
         },
       )
@@ -651,7 +764,19 @@ export function createLocalController({
         completed: completed.get(id) || null,
       })),
       job: job && { ...job },
-      application: { running: Boolean(application), stopping, url: config?.url || null },
+      application: {
+        running: applicationReady,
+        starting: job?.status === 'running' && job.step === 'start',
+        stopping,
+        forced,
+        error: applicationError,
+        url: applicationUrl,
+      },
+      preparation: preparation(),
+      verification: ['smoke', 'accept'].map((id) => ({
+        ...definitions[id],
+        completed: completed.get(id) || null,
+      })),
       config,
       built,
       logs: [...logs],
@@ -721,6 +846,7 @@ export function createLocalController({
       );
     profiles.set(environment, values);
     completed.clear();
+    armed = null;
     built = null;
     if (activity().running) resetWhileRunning = true;
     else config = null;

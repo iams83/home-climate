@@ -436,8 +436,9 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
     });
     document.addEventListener('change', (event) => {
       const input = event.target as HTMLInputElement;
-      if (active() && !local && input.id === 'vault-file' && input.files?.length === 1)
-        void loadFile(input.files[0]);
+      const file = input.files?.[0];
+      if (active() && !local && input.id === 'vault-file' && input.files?.length === 1 && file)
+        void loadFile(file);
     });
     document.addEventListener('input', (event) => {
       if (!active()) return;
@@ -468,7 +469,8 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
         refresh();
         return;
       }
-      if (!dialog.open) void loadFile(event.dataTransfer.files[0]);
+      const file = event.dataTransfer.files[0];
+      if (!dialog.open && file) void loadFile(file);
     });
     dialog.addEventListener('cancel', (event) => {
       if (dialog.querySelector<HTMLFormElement>('#vault-form')?.dataset.vaultScope !== scope)

@@ -1,37 +1,10 @@
-import { loadInfrastructure, type LoadOptions } from '@web-template-project/config';
+import { loadAwsDeployment, type LoadOptions } from '@web-template-project/config';
 export function infrastructureConfig(options: LoadOptions = {}) {
-  const c = loadInfrastructure(options),
+  const c = loadAwsDeployment(options),
     aws = c.infrastructure.aws,
     stem = `${c.project.name}-${c.environment}`;
-  const other = loadInfrastructure({
-    ...options,
-    environment: c.environment === 'dev' ? 'main' : 'dev',
-    catalog: undefined,
-    env: {
-      ...(options.env ?? process.env),
-      WEB_TEMPLATE_RESOURCES: undefined,
-      WEB_TEMPLATE_RESOURCES_FILE: undefined,
-    },
-  });
-  if (
-    other.project.name !== c.project.name ||
-    other.infrastructure.aws.accountId !== aws.accountId ||
-    other.infrastructure.aws.region !== aws.region
-  )
-    throw new Error('dev y main deben compartir proyecto, cuenta AWS y región');
-  if (stem.length > 32)
-    throw new Error(
-      'El prefijo proyecto-entorno supera 32 caracteres: elige un nombre Unix más corto.',
-    );
   const rawApp = c.raw.app as { publicUrl: string; basePath: string };
   const publicUrl = new URL(rawApp.publicUrl);
-  if (rawApp.basePath !== '/' || publicUrl.pathname !== '/' || publicUrl.protocol !== 'https:')
-    throw new Error('El despliegue CloudFront inicial requiere HTTPS en la raíz del dominio.');
-  if (
-    publicUrl.hostname !==
-    `${c.project.name}${c.environment === 'dev' ? '-dev' : ''}.${aws.dns.zoneName}`
-  )
-    throw new Error('publicUrl no coincide con el subdominio de proyecto y entorno configurado');
   const names = {
     stem,
     platform: `${stem}-platform`,

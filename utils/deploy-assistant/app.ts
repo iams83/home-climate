@@ -294,6 +294,7 @@ function renderProcess() {
   const plan = steps();
   state.step = Math.min(state.step, plan.length - 1);
   const current = plan[state.step];
+  if (!current) return '<div class="notice">No hay pasos disponibles para este proceso.</div>';
   const completedSteps = done();
   const mismatch = state.destination === 'dinahosting' && t.branch !== state.branch;
   const earlierPending = plan.some((_, index) => index < state.step && !completedSteps.has(index));
@@ -421,7 +422,7 @@ function render() {
   app.innerHTML = `<div class="workbench">
     ${renderActivity()}${renderSidebar()}
     <main class="main"><div class="editor">${local ? renderLocal(state.view) : remote ? renderDinahosting(state.view) : renderHeading() + { process: renderProcess, config: renderConfig, secrets: renderSecrets, history: renderHistory }[state.view]()}</div>${renderTerminal()}</main>
-    <footer class="statusbar"><span>${icon('deploy')}</span>${real ? `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context.branch)} → ${context.branch === 'main' ? 'main' : 'dev'}</button>` : `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(state.branch)} → ${escapeHtml(t.branch)}</button>`}<span>${icon('check')}${real && context.failed ? 'Operación fallida' : real ? (context.busy ? 'Operación en curso' : local && localContext().running ? 'En marcha' : 'Listo') : '0 errores demo'}</span><span class="hide-small">${labels[state.destination]}${remote ? ' · ' + escapeHtml(dinahostingContext().name) : local ? '' : ' · ' + escapeHtml(t.name)}</span><span class="status-right">${icon('lock')}${real ? 'Ejecución real' : 'Maqueta'}</span><span class="hide-small">TypeScript</span></footer></div>`;
+    <footer class="statusbar"><span>${icon('deploy')}</span>${real ? `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context.branch)} → ${context.branch === 'main' ? 'main' : 'dev'}</button>` : `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(state.branch)} → ${escapeHtml(t.branch)}</button>`}<span ${local ? 'data-local-server-status' : ''}>${icon('check')}${local ? escapeHtml(localContext().status) : real && context.failed ? 'Operación fallida' : real ? (context.busy ? 'Operación en curso' : local && localContext().running ? 'En marcha' : 'Listo') : '0 errores demo'}</span><span class="hide-small">${labels[state.destination]}${remote ? ' · ' + escapeHtml(dinahostingContext().name) : local ? '' : ' · ' + escapeHtml(t.name)}</span><span class="status-right">${icon('lock')}${real ? 'Ejecución real' : 'Maqueta'}</span><span class="hide-small">TypeScript</span></footer></div>`;
   mountConfiguration();
   const output = document.querySelector<HTMLElement>('.terminal-output');
   if (output) output.scrollTop = followOutput ? output.scrollHeight : previousScroll;
@@ -525,6 +526,7 @@ function simulate() {
   if (state.destination === 'local') return;
   const plan = steps();
   const current = plan[state.step];
+  if (!current) return;
   const index = state.step;
   const completedSteps = done();
   if (

@@ -4,6 +4,24 @@ import { pathToFileURL } from 'node:url';
 
 try {
   const root = process.argv[2];
+  let url;
+  if (process.argv[3] === '--force') {
+    // Preparation can be bypassed; the runtime still has to be a local Node server.
+    const { loadConfig } = await import(
+      pathToFileURL(resolve(root, 'packages/config/dist/index.js')).href
+    );
+    const config = loadConfig({ rootDir: root, destination: 'local' });
+    const publicUrl = new URL(config.app.publicUrl);
+    if (
+      config.runtime.mode !== 'node' ||
+      !['localhost', '127.0.0.1', '::1'].includes(config.runtime.host) ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(publicUrl.hostname) ||
+      publicUrl.protocol !== 'http:' ||
+      Number(publicUrl.port || 80) !== config.runtime.port
+    )
+      throw new Error('Invalid local runtime');
+    url = config.app.publicUrl;
+  }
   const { startServer } = await import(
     pathToFileURL(resolve(root, 'apps/backend/dist/server.js')).href
   );
@@ -15,9 +33,9 @@ try {
     if (message === 'stop') stop();
   });
   process.on('disconnect', stop);
-  process.send?.({ ready: true });
-} catch {
-  process.send?.({ failed: true });
+  process.send?.({ ready: true, ...(url ? { url } : {}) });
+} catch (error) {
+  process.send?.({ failed: true, occupied: error?.code === 'EADDRINUSE' });
   process.exitCode = 1;
   process.disconnect?.();
 }

@@ -323,6 +323,50 @@ export function loadInfrastructure(options: LoadOptions = {}) {
   const loaded = loadLayers({ ...options, destination: 'aws' });
   return { ...loaded, infrastructure: infrastructureSchema.parse(loaded.raw.infrastructure) };
 }
+/** Deployment constraints shared by CDK and the configuration editor. No AWS calls. */
+export function loadAwsDeployment(options: LoadOptions = {}) {
+  const c = loadInfrastructure(options),
+    aws = c.infrastructure.aws;
+  const other = loadInfrastructure({
+    ...options,
+    environment: c.environment === 'dev' ? 'main' : 'dev',
+    catalog: undefined,
+    env: {
+      ...(options.env ?? process.env),
+      WEB_TEMPLATE_RESOURCES: undefined,
+      WEB_TEMPLATE_RESOURCES_FILE: undefined,
+    },
+  });
+  if (
+    other.project.name !== c.project.name ||
+    other.infrastructure.aws.accountId !== aws.accountId ||
+    other.infrastructure.aws.region !== aws.region
+  )
+    throw new Error('dev y main deben compartir proyecto, cuenta AWS y región');
+  if (`${c.project.name}-${c.environment}`.length > 32)
+    throw new Error(
+      'El prefijo proyecto-entorno supera 32 caracteres: elige un nombre Unix más corto.',
+    );
+  const rawApp = z.object({ publicUrl: z.url(), basePath: z.string() }).parse(c.raw.app);
+  const publicUrl = new URL(rawApp.publicUrl);
+  if (
+    rawApp.basePath !== '/' ||
+    publicUrl.pathname !== '/' ||
+    publicUrl.protocol !== 'https:' ||
+    publicUrl.port ||
+    publicUrl.username ||
+    publicUrl.password ||
+    publicUrl.search ||
+    publicUrl.hash
+  )
+    throw new Error('El despliegue CloudFront inicial requiere HTTPS en la raíz del dominio.');
+  if (
+    publicUrl.hostname !==
+    `${c.project.name}${c.environment === 'dev' ? '-dev' : ''}.${aws.dns.zoneName}`
+  )
+    throw new Error('publicUrl no coincide con el subdominio de proyecto y entorno configurado');
+  return c;
+}
 export function publicConfig(c: Config) {
   return {
     project: c.project.name,

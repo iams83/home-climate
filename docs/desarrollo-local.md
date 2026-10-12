@@ -10,6 +10,8 @@ El entorno se infiere de Git al compilar: `main` utiliza main y cualquier otra r
 
 Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ignorados. El backend lee `.generated/REVISION` al arrancar y el frontend incorpora la misma revisión. Si defines `APP_REVISION`, debe coincidir con el valor compilado. `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API y descarga los assets. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`. El [checklist local](deployment/local.md) reúne los pasos de instalación y aceptación.
 
+El [asistente](../utils/deploy-assistant/README.md#servidor-local) separa preparación y ejecución: instalar/actualizar deja el sistema armado y apagado; la cabecera permite encender, apagar o forzar un arranque sin preparación verificada.
+
 ## Base propia por proyecto y entorno
 
 El YAML local define `services.database.provider: nedb` y `file: '${paths.privateDir}/${project.name}-${environment}.db'`. Con la configuración inicial se crean, al primer acceso a datos:

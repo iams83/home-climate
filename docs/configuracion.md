@@ -6,7 +6,7 @@ El contrato ejecutable está en [packages/config/src/index.ts](../packages/confi
 
 El destino predeterminado es `local`; selecciona `WEB_TEMPLATE_DESTINATION=local|dinahosting|aws` cuando corresponda. En local/Dinahosting el build infiere `main` de la rama `main` y `dev` de cualquier otra rama con nombre. HEAD separado requiere seleccionar una rama. Guarda el entorno en `.generated/ENVIRONMENT` y `ENVIRONMENT` del paquete; Passenger lo carga sin Git. Si el entorno del checkout contradice el del build, recompila. La selección explícita sigue disponible para CI/pruebas.
 
-`WEB_TEMPLATE_ENVIRONMENT=dev|main` sigue disponible para CI/pruebas y archivos de origen sin Git; el pipeline AWS ya la fija a su rama. En un paquete publicado debe coincidir con `ENVIRONMENT`, si se define. Las opciones explícitas del cargador permiten las pruebas por perfil.
+`WEB_TEMPLATE_ENVIRONMENT=dev|main` permite seleccionar el entorno en CI/pruebas y fuentes sin Git; el pipeline AWS la fija a su rama. Si se define al arrancar un paquete, debe coincidir con `ENVIRONMENT`.
 
 Orden de menor a mayor prioridad:
 
@@ -33,6 +33,12 @@ Las URL de Dinahosting dev/main son ejemplos distintos que hay que completar. AW
 Los mapas se combinan; las listas y escalares se sustituyen. Si cambia `provider`, se reemplaza todo ese bloque: hay que aportar los campos del nuevo proveedor. Se resuelven referencias y se valida el resultado compuesto con un esquema estricto. Los campos desconocidos producen errores con ruta/código, sin imprimir su valor. CDK valida la parte de infraestructura por separado antes de disponer del catálogo.
 
 El [asistente](../utils/deploy-assistant/README.md#configuración-yaml) edita estas capas y valida borradores con el mismo cargador del servicio. La mezcla es de solo lectura. En Dinahosting, las capas versionadas son locales y el YAML privado/catálogo seleccionados se transfieren por SFTP; en Local/AWS todos son locales. La vista AWS sin catálogo es explícitamente tentativa, solo en memoria.
+
+En AWS, el editor comprueba además las restricciones de despliegue compartidas con CDK: HTTPS en la raíz, dominio de proyecto/entorno, longitud de nombres y cuenta/región comunes a dev/main. No acredita permisos ni recursos reales.
+
+El empaquetado copia exclusivamente `base.yaml`, los dos entornos, los tres destinos y sus seis montajes opcionales. Omite `private.example.yaml`, catálogos y cualquier entrada adicional; rechaza enlaces en las rutas permitidas. El contexto Docker limita también las entradas de `config/` a esas capas públicas. Mantén sus contenidos sin valores secretos.
+
+La Lambda publicada obtiene su configuración del YAML público versionado de la imagen y del catálogo entregado por CloudFormation. Un YAML privado seleccionado localmente puede participar en una vista previa o en la ejecución de CDK, pero no se transfiere a Lambda. Guarda los ajustes de runtime AWS en las capas públicas antes del build y los valores secretos en Secrets Manager. Local y Passenger sí pueden seleccionar un YAML privado externo al paquete al arrancar.
 
 Se distinguen tres responsabilidades:
 
@@ -68,9 +74,7 @@ Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo.
 
 `services.files.directory` del proveedor `local` admite rutas relativas y absolutas. Las relativas se resuelven desde `rootDir` (`WEB_TEMPLATE_ROOT`, fijado por `start.cjs` a la raíz de la aplicación), no desde el cwd ni desde el directorio del YAML privado. Por ejemplo, `../private/${environment}/files` coloca los ficheros en un directorio hermano; `/home/USUARIO/private/dev/files` en Linux o `C:/datos/proyecto/dev/files` en Windows son rutas absolutas. Un directorio absoluto compartido por dos instalaciones comparte también sus ficheros: configura uno distinto por entorno y mantén los datos fuera del paquete/público.
 
-Compila desde una rama del proyecto (`main` → main; otras → dev); no necesitas seleccionar el entorno manualmente en local/Dinahosting. Sin `APP_REVISION`, `npm run build` captura el SHA Git con `-dirty` si hay cambios no ignorados; guarda la identidad en `.generated/REVISION`, `.generated/ENVIRONMENT` y en el HTML. `release` copia revisión/entorno en cada paquete; el backend los carga al arrancar, incluso sin Git. Puedes omitir ambas variables en el runtime; si las defines, deben coincidir. CI/pruebas pueden aportarlas explícitamente antes del build. Consulta el [contrato de revisión](deployment/README.md#revisión-que-se-publica).
-
-El HTML incorpora solo proyecto, entorno y revisión públicos; no incluye secretos ni catálogo. Cambiar entorno/revisión después del build requiere recompilar. `npm run smoke -- URL` contrasta la identidad con hello/health; con `URL proyecto entorno revisión` exige además los valores de la publicación.
+El build conserva entorno/revisión para frontend y backend; cambiarlos exige recompilar. El HTML solo incorpora identidad pública, sin secretos ni catálogo. Consulta el [contrato de revisión y smoke](deployment/README.md#revisión-que-se-publica) para selección Git, CI y paquetes sin Git.
 
 Las variables específicas de CDK/publicación, como `WEB_TEMPLATE_BUILD_ARTIFACT`, se explican en [AWS](aws.md). Región/credenciales de los SDK AWS proceden de la cadena estándar de AWS. `infrastructure.aws.region` configura el aprovisionamiento, pero no configura por sí sola los clientes SDK de un proceso local/Dinahosting.
 

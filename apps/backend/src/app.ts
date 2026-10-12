@@ -84,6 +84,10 @@ export function createApp(
       "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     );
   });
+  app.use(`${api}/*`, async (c, next) => {
+    c.header('Cache-Control', 'no-store');
+    await next();
+  });
   app.use(
     `${api}/*`,
     bodyLimit({
@@ -92,7 +96,6 @@ export function createApp(
     }),
   );
   app.use(`${api}/*`, async (c, next) => {
-    c.header('Cache-Control', 'no-store');
     const usesSession =
       [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
       c.req.path.startsWith(`${api}/demo/`);

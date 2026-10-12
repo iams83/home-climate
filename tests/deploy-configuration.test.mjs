@@ -199,6 +199,27 @@ test('AWS: configuración por Git, acceso separado, preview tentativo y catálog
     assert.equal(loaded.valid, true);
     assert.equal(loaded.tentative, true);
     assert.match(loaded.yaml, /tentative-web-template-project/);
+    const hostname = `web-template-project${environment === 'dev' ? '-dev' : ''}.lavandadev.net`;
+    for (const [content, expected] of [
+      [`app:\n  publicUrl: https://${hostname}/demo\n  basePath: /demo\n`, /CloudFront/],
+      ['app:\n  publicUrl: https://other.example.invalid\n  basePath: /\n', /subdominio/],
+      [`app:\n  publicUrl: https://${hostname}:8443\n  basePath: /\n`, /CloudFront/],
+      [
+        `app:\n  publicUrl: https://${hostname}\n  basePath: /\ninfrastructure:\n  aws:\n    accountId: '111122223333'\n`,
+        /compartir proyecto/,
+      ],
+    ]) {
+      const rejected = await post('/api/configuration/save', {
+        environment,
+        reference: loaded.reference,
+        id: 'deployment',
+        version: loaded.files[3].version,
+        content,
+      });
+      assert.equal(rejected.status, 400);
+      assert.match(JSON.stringify(await rejected.json()), expected);
+      assert.equal(await readFile(loaded.files[3].path, 'utf8'), loaded.files[3].content);
+    }
     const version = loaded.files[3].version;
     const saved = await (
       await post('/api/configuration/save', {
@@ -206,7 +227,7 @@ test('AWS: configuración por Git, acceso separado, preview tentativo y catálog
         reference: loaded.reference,
         id: 'deployment',
         version,
-        content: `app:\n  publicUrl: https://${environment}.example.invalid\n  basePath: /\n`,
+        content: `app:\n  publicUrl: https://${hostname}\n  basePath: /\n`,
       })
     ).json();
     assert.equal(saved.saved.length, 1);

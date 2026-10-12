@@ -78,7 +78,16 @@ type LocalState = {
     paths?: ConfigurationPaths;
   };
   built: null | { environment: string; revision: string };
-  application: { running: boolean; stopping: boolean; url: string | null };
+  application: {
+    running: boolean;
+    starting: boolean;
+    stopping: boolean;
+    forced: boolean;
+    error: string | null;
+    url: string | null;
+  };
+  preparation: { status: 'armed' | 'pending' | 'unknown'; reason: string };
+  verification: LocalStep[];
   steps: LocalStep[];
   job: LocalJob | null;
   logs: { time: string; text: string; kind: string }[];
@@ -88,6 +97,8 @@ type LocalState = {
 let data: LocalState | null = null;
 let error = '',
   pending = false,
+  pendingControl = '',
+  disconnected = true,
   selected = 'prepare',
   poll: ReturnType<typeof setTimeout>;
 let redraw: () => void = () => {};
@@ -106,6 +117,7 @@ export function localContext() {
     running: Boolean(data?.application.running),
     busy: pending || data?.job?.status === 'running',
     failed: data?.job?.status === 'failed',
+    status: serverStatus(),
   };
 }
 export function setupLocal(options: {
@@ -149,25 +161,31 @@ export async function refreshLocal() {
     const next: LocalState = await response.json();
     const changed = JSON.stringify(next) !== JSON.stringify(data) || Boolean(error);
     data = next;
+    disconnected = false;
     error = '';
     if (!data.steps.some((s) => s.id === selected))
-      selected = data.steps.find((s) => !s.completed)?.id || data.steps[0].id;
+      selected = data.steps.find((s) => !s.completed)?.id || data.steps[0]?.id || '';
     if (
       changed &&
       isLocal() &&
       !document.querySelector('[data-deployment-form], [data-runtime-editor]')
     )
       redraw();
+    updateServerControls();
   } catch {
+    disconnected = true;
     error = 'No se puede conectar con el asistente. Arráncalo o comprueba su terminal.';
-    if (isLocal()) redraw();
+    if (isLocal() && !document.querySelector('[data-deployment-form], [data-runtime-editor]'))
+      redraw();
+    updateServerControls();
   } finally {
-    poll = setTimeout(() => void refreshLocal(), data?.job?.status === 'running' ? 1000 : 5000);
+    poll = setTimeout(() => void refreshLocal(), data?.job?.status === 'running' ? 1000 : 2000);
   }
 }
 async function post(path: string, body: Record<string, string>) {
   if (pending || !data) return;
   pending = true;
+  pendingControl = path === 'control' ? body.action || '' : '';
   error = '';
   redraw();
   try {
@@ -183,28 +201,68 @@ async function post(path: string, body: Record<string, string>) {
     error = cause instanceof Error ? cause.message : 'Error de conexión.';
   } finally {
     pending = false;
+    pendingControl = '';
     if (isLocal()) redraw();
   }
 }
 const busy = () => pending || data?.job?.status === 'running';
 function applicationLink() {
-  return data?.config
-    ? `<a class="button quiet" href="${escape(data.config.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>`
+  return !disconnected && data?.application.running && data.application.url
+    ? `<a class="button quiet" href="${escape(data.application.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>`
     : '';
 }
+function serverStatus() {
+  if (disconnected) return data ? 'Sin conexión' : 'Consultando…';
+  if (data?.application.stopping || pendingControl === 'stop') return 'Apagando…';
+  if (data?.application.starting || pendingControl === 'start') return 'Arrancando…';
+  return data?.application.running ? 'Encendido' : 'Apagado';
+}
+function serverControls() {
+  const running = Boolean(data?.application.running);
+  const armed = data?.preparation.status === 'armed';
+  const disabled = Boolean(busy()) || disconnected;
+  return `<div class="local-controls"><button class="button quiet" data-local-refresh ${busy() ? 'disabled' : ''}>${icon('refresh')}Refrescar</button><button class="button quiet server-switch" role="switch" aria-label="Servidor local" aria-checked="${running}" data-local-control="${running ? 'stop' : 'start'}" ${disabled || (!running && !armed) ? 'disabled' : ''}><span class="switch-track" aria-hidden="true"></span>Servidor local</button><span class="badge ${running && !disconnected ? 'ok' : ''}" role="status">${serverStatus()}</span>${!running && !armed ? `<button class="button quiet" data-local-control="start" data-local-force="true" ${disabled ? 'disabled' : ''}>${icon('play')}Forzar arranque</button>` : ''}${applicationLink()}</div><div class="server-preparation"><span class="badge ${armed ? 'ok' : 'warn'}">${armed ? 'ARMADO' : 'SIN VERIFICAR'}</span><span>${escape(disconnected ? 'No se puede confirmar el estado del servidor.' : data?.preparation.reason || 'Consultando preparación…')}</span>${running && data?.application.forced ? '<span>Arranque forzado.</span>' : ''}${data?.application.error ? `<span class="server-error" role="alert">${escape(data.application.error)}</span>` : ''}</div>`;
+}
+function updateServerControls() {
+  if (!isLocal()) return;
+  const controls = document.querySelector<HTMLElement>('[data-local-server-controls]');
+  const html = serverControls();
+  if (controls && controls.innerHTML !== html) {
+    const focused = controls.contains(document.activeElement)
+      ? (document.activeElement as HTMLButtonElement)
+      : null;
+    const selector =
+      focused?.getAttribute('role') === 'switch'
+        ? '[role="switch"]'
+        : focused?.dataset.localForce
+          ? '[data-local-force]'
+          : focused?.dataset.localRefresh !== undefined
+            ? '[data-local-refresh]'
+            : '';
+    controls.innerHTML = html;
+    if (selector)
+      controls.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
+  }
+  const status = document.querySelector<HTMLElement>('[data-local-server-status]');
+  if (status) status.textContent = serverStatus();
+}
 function heading() {
-  if (!data) return `<div class="notice">${error || 'Consultando el checkout local…'}</div>`;
+  if (!data)
+    return `<header class="workspace-heading local-heading"><div data-local-server-controls>${serverControls()}</div></header><div class="notice">${error || 'Consultando el checkout local…'}</div>`;
   const c = data.checkout;
-  return `<header class="workspace-heading"><span class="field-label">CHECKOUT ACTUAL</span><div class="local-controls"><button class="button quiet" data-local-refresh ${busy() ? 'disabled' : ''}>${icon('refresh')}Refrescar</button>${data.config ? `<button class="button quiet" data-local-control="${data.application.running ? 'stop' : 'start'}" ${busy() ? 'disabled' : ''}>${icon(data.application.running ? 'stop' : 'play')}${data.application.running ? 'Detener aplicación' : 'Arrancar aplicación'}</button>` : ''}${applicationLink()}<span class="badge ${data.application.running ? 'ok' : ''}">${data.application.running ? 'EN MARCHA' : 'LOCAL'}</span></div></header>
+  return `<header class="workspace-heading local-heading"><span class="field-label">CHECKOUT ACTUAL</span><div data-local-server-controls>${serverControls()}</div></header>
   <div class="target-strip"><div class="target-identity">${icon('monitor')}<div><strong>${escape(deploymentProfile('local').label || data.config?.project || 'Repositorio local')} <span class="badge accent">${escape(c.branch)}</span></strong><code>${escape(c.root)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(c.branch)}</button></div>
   ${error ? `<div class="notice production" role="alert">${escape(error)}</div>` : ''}${c.error ? `<div class="notice production">${escape(c.error)}</div>` : c.branch === '(HEAD separado)' ? '<div class="notice production">Selecciona una rama Git antes de desplegar.</div>' : ''}`;
 }
 function processView() {
   if (!data) return '';
   const s = data.steps.find((s) => s.id === selected) || data.steps[0];
+  if (!s) return '<div class="notice">No hay pasos disponibles para este proceso.</div>';
   const index = data.steps.indexOf(s);
   const next = s.completed ? data.steps[index + 1] : undefined;
-  const blocked = data.steps.slice(0, index).some((s) => !s.completed);
+  const blocked =
+    data.steps.slice(0, index).some((s) => !s.completed) ||
+    (['smoke', 'accept'].includes(s.id) ? !data.application.running : data.application.running);
   const publicChoice = s.id === 'private' && s.completed?.confirmation === 'public';
   const privatePending = s.id === 'accept' && (data.publicOnly || !data.config?.authConfigured);
   const count = data.steps.filter((s) => s.completed).length;
@@ -221,7 +279,7 @@ function processView() {
   <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[data.process]}</span><span>EJECUCIÓN LOCAL</span></div><div class="step-list">${data.steps.map((step, i) => `<button class="step ${step.id === s.id ? 'selected' : ''} ${step.completed ? 'done' : ''}" data-local-step="${step.id}" aria-current="${step.id === s.id ? 'step' : 'false'}"><span class="step-number">${step.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(step.title)}</strong><small>${step.completed ? (step.completed.confirmation === 'public' ? 'Solo saludo público' : step.completed.manual ? 'Confirmado por el usuario' : 'Completado') : step.manual ? 'Confirmación del usuario' : data!.job?.status === 'running' && data!.job.step === step.id ? 'En ejecución…' : 'Comando / comprobación'}</small></span>${icon(step.id === s.id ? 'chevron' : step.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso local"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
   <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${s.manual ? 'warn' : 'accent'}">${s.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${String(data.steps.length).padStart(2, '0')}</div><h2>${escape(s.title)}</h2><p class="detail-description">${escape(s.description)}</p>${s.checks.map((check) => `<div class="check-row">${icon(s.completed && !publicChoice ? 'check' : 'info')}${escape(check)}<span class="badge">${publicChoice ? 'pendiente' : s.completed ? (s.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}
   <div class="command-block"><div class="command-label"><span>Operación del asistente</span><span>${s.manual ? 'MANUAL' : 'REAL'}</span></div><code><span class="prompt">${s.manual ? '↗' : '$'}</span>${escape(s.command)}</code></div>
-  ${activeJob?.status === 'failed' ? `<div class="notice production" role="alert">${escape(activeJob.error || 'El paso ha fallado.')}</div>` : blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}
+  ${activeJob?.status === 'failed' ? `<div class="notice production" role="alert">${escape(activeJob.error || 'El paso ha fallado.')}</div>` : blocked ? `<div class="notice">${data.application.running && !['smoke', 'accept'].includes(s.id) ? 'Apaga el servidor desde la cabecera para continuar.' : ['smoke', 'accept'].includes(s.id) && !data.application.running ? 'Enciende el servidor desde la cabecera para comprobarlo.' : 'Completa los pasos anteriores para habilitar este paso.'}</div>` : ''}
   ${privatePending ? '<div class="notice">El saludo público está disponible. Para aceptar el flujo privado, configura OAuth y los secretos y vuelve a arrancar la aplicación.</div>' : ''}<div class="detail-actions">${next ? `<button class="button primary" data-local-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}<button class="button ${s.completed ? 'quiet' : 'primary'} ${busy() ? 'running' : ''}" data-local-run="${s.id}" ${busy() || blocked || privatePending || Boolean(data.checkout.error) || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' ? 'disabled' : ''}>${icon(busy() ? 'refresh' : s.manual ? 'check' : 'play')}${busy() ? 'Operación en curso…' : s.completed ? 'Repetir paso' : s.manual ? 'Revisar y confirmar' : 'Ejecutar este paso'}</button>${applicationLink()}</div><div class="workflow-note">${icon('lock')}${data.publicOnly ? 'Modo público: sin configuración privada ni credenciales heredadas.' : 'Edita el fichero configurado en Local → Secretos.'}</div></div></section></div>`;
 }
 function configView() {
@@ -233,6 +291,11 @@ function configView() {
       Boolean(busy()) || Boolean(data?.application.running),
     )
   );
+}
+function verificationView() {
+  if (!data) return '';
+  const state = data;
+  return `<section class="panel local-verification"><div class="panel-heading"><span>Comprobar la aplicación encendida</span><span>DESPUÉS DEL ARRANQUE</span></div><div class="detail-body"><p>Smoke y aceptación se realizan después de encender el servidor; no forman parte de la preparación.</p>${state.verification.map((step) => `<div class="check-row"><span>${escape(step.title)}</span><span class="badge ${step.completed ? 'ok' : ''}">${step.completed ? 'Completado' : 'Pendiente'}</span><button class="button quiet" data-local-run="${step.id}" ${busy() || !state.application.running || (step.id === 'accept' && (!state.verification[0]?.completed || state.publicOnly || !state.config?.authConfigured)) ? 'disabled' : ''}>${icon(step.manual ? 'check' : 'play')}${step.manual ? 'Revisar y confirmar' : 'Ejecutar smoke'}</button></div>`).join('')}${state.job?.status === 'failed' && ['smoke', 'accept'].includes(state.job.step) ? `<div class="notice production" role="alert">${escape(state.job.error || 'La comprobación falló.')}</div>` : ''}</div></section>`;
 }
 function secretsView() {
   return renderLocalVault();
@@ -259,7 +322,8 @@ export function renderLocal(view: string) {
       { process: processView, config: configView, secrets: secretsView, history: historyView }[
         view
       ] || processView
-    )()
+    )() +
+    (view === 'process' && data?.process !== 'test' ? verificationView() : '')
   );
 }
 export function localConsole(tab: string) {
@@ -314,7 +378,7 @@ export async function localClick(button: HTMLButtonElement): Promise<boolean> {
     return true;
   }
   if (d.localControl) {
-    await post('control', { action: d.localControl });
+    await post('control', { action: d.localControl, ...(d.localForce ? { force: 'true' } : {}) });
     return true;
   }
   if (d.localRun) {
