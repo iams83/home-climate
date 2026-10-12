@@ -1,0 +1,281 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, writeFile, rm, mkdir, copyFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { resolve, sep } from 'node:path';
+import {
+  createGitManager,
+  deploymentEnvironment,
+} from '../utils/deploy-assistant/deployment-runtime.mjs';
+import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
+import { publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
+import { loadConfig } from '../packages/config/dist/index.js';
+import { encryptSecrets, decryptSecrets } from '../apps/backend/dist/secrets.js';
+import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
+
+async function fixture(t) {
+  const root = await mkdtemp(resolve(tmpdir(), 'deployment-context-'));
+  t.after(async () => {
+    assert.ok(
+      resolve(root).startsWith(resolve(tmpdir()) + sep) && root.includes('deployment-context-'),
+    );
+    await rm(root, { recursive: true, force: true });
+  });
+  const git = (...args) =>
+    execFileSync('git', args, {
+      cwd: root,
+      env: publicEnvironment(),
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+      .toString()
+      .trim();
+  git('init', '-b', 'dev');
+  await writeFile(resolve(root, '.gitignore'), '.local/\n');
+  await writeFile(resolve(root, 'tracked.txt'), 'original');
+  await writeFile(resolve(root, 'other.txt'), 'original');
+  git('add', '.');
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '-m',
+    'fixture',
+  );
+  git('branch', 'main');
+  git('branch', 'feature/test');
+  return { root, git };
+}
+test('Dinahosting: ramas auxiliares comparten dev, main selecciona su destino y omitir configuración borra credenciales', async (t) => {
+  const { root } = await fixture(t);
+  let branch = 'dev';
+  const controller = createDinahostingController({
+    root,
+    env: publicEnvironment(),
+    branchManaged: true,
+    checkout: async () => ({ branch, sha: 'a'.repeat(40), revision: 'a'.repeat(40), dirty: false }),
+  });
+  t.after(() => controller.close());
+  for (const environment of ['dev', 'main'])
+    controller.configure({
+      id: environment,
+      name: environment,
+      branch: environment,
+      environment,
+      host: 'sftp.example.invalid',
+      port: '22',
+      remoteDir: '/app/' + environment,
+      url: 'https://' + environment + '.example.invalid',
+      fingerprint: 'SHA256:' + 'a'.repeat(43),
+      username: 'fixture',
+      password: 'fictional-sftp-key',
+    });
+  assert.equal((await controller.snapshot()).selected, 'dev');
+  branch = 'feature/test';
+  assert.equal((await controller.snapshot()).selected, 'dev');
+  branch = 'main';
+  const main = await controller.snapshot();
+  assert.equal(main.selected, 'main');
+  assert.equal(main.targets.find((t) => t.id === 'main').remoteDir, '/app/main');
+  controller.clear('main');
+  assert.equal((await controller.snapshot()).selected, '');
+  assert.equal(JSON.stringify(await controller.snapshot()).includes('fictional-sftp-key'), false);
+  branch = 'dev';
+  assert.equal((await controller.snapshot()).selected, 'dev');
+});
+test('Git: entorno inferido, confirmación vigente, cambios locales y bloqueo por actividad', async (t) => {
+  const { root, git } = await fixture(t);
+  let running = false;
+  const manager = createGitManager({
+    root,
+    env: publicEnvironment(),
+    guard: () => {
+      if (running) throw new Error('running');
+    },
+  });
+  assert.equal(deploymentEnvironment('feature/test'), 'dev');
+  assert.equal(deploymentEnvironment('desconocida'), 'dev');
+  assert.equal(deploymentEnvironment('main'), 'main');
+  assert.equal(deploymentEnvironment('(HEAD separado)'), null);
+  await writeFile(resolve(root, 'tracked.txt'), 'staged');
+  git('add', 'tracked.txt');
+  await writeFile(resolve(root, 'other.txt'), 'unstaged');
+  await writeFile(resolve(root, 'new.txt'), 'untracked');
+  const state = await manager.state();
+  assert.deepEqual(state.changes, { staged: 1, unstaged: 1, untracked: 1 });
+  await assert.rejects(
+    manager.switchBranch({ branch: 'main', context: state.context }),
+    /Confirma/,
+  );
+  await assert.rejects(
+    manager.switchBranch({ branch: '-bad', context: state.context, confirmation: 'confirmed' }),
+    /rama local/,
+  );
+  running = true;
+  await assert.rejects(
+    manager.switchBranch({ branch: 'main', context: state.context, confirmation: 'confirmed' }),
+    /running/,
+  );
+  running = false;
+  const changed = await manager.switchBranch({
+    branch: 'feature/test',
+    context: state.context,
+    confirmation: 'confirmed',
+  });
+  assert.equal(changed.environment, 'dev');
+  assert.equal(changed.dirty, true);
+  await assert.rejects(manager.check(state.context), /checkout cambió/);
+  const main = await manager.switchBranch({
+    branch: 'main',
+    context: changed.context,
+    confirmation: 'confirmed',
+  });
+  assert.equal(main.environment, 'main');
+  assert.equal(git('status', '--porcelain').split('\n').length, 3);
+});
+test('despliegue: fichero fijo cifrado, CSRF, perfiles ligados a Git y ausencia de credenciales públicas', async (t) => {
+  const { root } = await fixture(t);
+  const profiles = [];
+  const remoteProfiles = [];
+  const controller = {
+    snapshot: async () => ({}),
+    configure: (env, values) => profiles.push({ env, values }),
+    activity: () => ({ busy: false, running: false }),
+    close: async () => {},
+  };
+  const remote = {
+    snapshot: async () => ({}),
+    configure: (values) => remoteProfiles.push(values),
+    activity: () => ({ busy: false }),
+    close: async () => {},
+  };
+  const assistant = createAssistantServer({
+    root,
+    env: publicEnvironment(),
+    controller,
+    remoteController: remote,
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const state = await (await fetch(origin + '/api/deployment/state')).json();
+  const headers = {
+    Origin: origin,
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': state.csrf,
+  };
+  const post = (path, body) =>
+    fetch(origin + '/api/deployment/' + path, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+  assert.equal((await fetch(origin + '/api/deployment/secrets')).status, 403);
+  const backing = await (await fetch(origin + '/api/deployment/secrets', { headers })).json();
+  assert.equal(backing.exists, false);
+  const password = 'fictional-deployment-master-key';
+  const encoded = encryptSecrets(
+    { 'deployment.local.dev.secrets.password': 'fictional-runtime-key' },
+    password,
+  );
+  const saved = await post('secrets', {
+    encoded,
+    version: backing.version,
+    reference: backing.reference,
+  });
+  assert.equal(saved.status, 200);
+  const loaded = await (await fetch(origin + '/api/deployment/secrets', { headers })).json();
+  assert.deepEqual(decryptSecrets(loaded.encoded, password), {
+    'deployment.local.dev.secrets.password': 'fictional-runtime-key',
+  });
+  assert.equal(
+    (await post('secrets', { encoded, version: backing.version, reference: backing.reference }))
+      .status,
+    409,
+  );
+  assert.equal((await post('profile', { destination: 'aws', context: state.context })).status, 200);
+  assert.equal(
+    (await post('profile', { destination: 'local', context: state.context, label: 'Obsoleto' }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (
+      await post('profile', {
+        destination: 'local',
+        context: state.context,
+        'secrets.password': 'fictional-runtime-key',
+      })
+    ).status,
+    200,
+  );
+  assert.equal(profiles[0].env, 'dev');
+  assert.equal(
+    (
+      await post('profile', {
+        destination: 'dinahosting',
+        context: state.context,
+        'sftp.uri': 'sftp://fixture:fictional-sftp-key@sftp.example.invalid/app/dev',
+      })
+    ).status,
+    200,
+  );
+  assert.equal(remoteProfiles[0].id, 'dev');
+  assert.equal(remoteProfiles[0].branch, 'dev');
+  assert.equal(
+    (await post('branch', { branch: 'main', context: state.context, confirmation: 'confirmed' }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await post('profile', { destination: 'local', context: state.context })).status,
+    409,
+  );
+  const main = await (await fetch(origin + '/api/deployment/state')).json();
+  assert.equal(main.file, state.file);
+  assert.equal(main.environment, 'main');
+  assert.equal(JSON.stringify(main).includes('fictional-runtime-key'), false);
+});
+test('configuración: borradores YAML validados sin escribir ni cambiar otros destinos', async (t) => {
+  const { root } = await fixture(t);
+  const source = resolve(import.meta.dirname, '..');
+  for (const directory of [
+    'config',
+    'config/environments',
+    'config/destinations',
+    'config/deployments/dev',
+  ])
+    await mkdir(resolve(root, directory), { recursive: true });
+  for (const file of [
+    'base.yaml',
+    'environments/dev.yaml',
+    'destinations/local.yaml',
+    'destinations/dinahosting.yaml',
+    'deployments/dev/local.yaml',
+    'deployments/dev/dinahosting.yaml',
+  ])
+    await copyFile(resolve(source, 'config', file), resolve(root, 'config', file));
+  const env = { WEB_TEMPLATE_ENVIRONMENT: 'dev' };
+  const path = resolve(root, 'config/deployments/dev/local.yaml');
+  const layerContents = {
+    [path]:
+      'runtime:\n  port: 4111\napp:\n  publicUrl: http://127.0.0.1:4111/demo\n  basePath: /demo\nservices:\n  database:\n    file: fixture.db\n  secrets:\n    file: fixture.enc.json\n  files:\n    directory: work\n',
+  };
+  const c = loadConfig({ rootDir: root, env, layerContents });
+  assert.equal(c.runtime.port, 4111);
+  assert.equal(c.app.basePath, '/demo');
+  assert.equal(c.services.database.file, 'fixture.db');
+  assert.equal(c.services.secrets.file, 'fixture.enc.json');
+  assert.equal(c.services.files.directory, resolve(root, 'work'));
+  const remote = loadConfig({ rootDir: root, destination: 'dinahosting', env, layerContents });
+  assert.equal(remote.runtime.mode, 'passenger');
+  assert.notEqual(remote.app.publicUrl, c.app.publicUrl);
+  assert.throws(() =>
+    loadConfig({ rootDir: root, env, layerContents: { [path]: 'runtime:\n  unknown: 1\n' } }),
+  );
+});

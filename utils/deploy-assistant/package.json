@@ -1,0 +1,21 @@
+{
+  "name": "web-template-deploy-assistant",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test ../../tests/deploy-assistant.test.mjs ../../tests/deploy-terminal.test.mjs ../../tests/deploy-vault.test.mjs ../../tests/deploy-dinahosting.test.mjs ../../tests/deploy-local-secrets.test.mjs ../../tests/deploy-config-paths.test.mjs ../../tests/deploy-deployment.test.mjs ../../tests/deploy-configuration.test.mjs ../../tests/deploy-sftp-uri.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "node-pty": "1.1.0",
+    "scrypt-js": "3.0.1",
+    "ssh2-sftp-client": "12.1.1",
+    "yaml": "2.9.1",
+    "zod": "4.6.5"
+  }
+}

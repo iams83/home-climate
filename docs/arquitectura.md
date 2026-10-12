@@ -6,7 +6,7 @@ La plantilla debe permitir iniciar cualquier proyecto web mediante un fork y lle
 
 El nombre Unix del proyecto es el prefijo de recursos. El fork comienza sustituyendo `web-template-project` con [scripts/fork-name.mjs](../scripts/fork-name.mjs), antes de instalar o desplegar. No hay un generador adicional de proyectos.
 
-Solo existen `dev` y `main`; `main` siempre representa producción. En AWS cada rama homónima dispara su pipeline. En local y Dinahosting el build infiere el entorno de la rama Git y lo guarda en `ENVIRONMENT`; el paquete copiado conserva ese entorno sin necesitar Git en el servidor. La selección explícita se mantiene para CI/pruebas y ramas auxiliares. Un paquete rechaza una variable de entorno contradictoria; tras cambiar de rama local hay que recompilar.
+Solo existen `dev` y `main`; `main` siempre representa producción. En AWS cada rama homónima dispara su pipeline. En local y Dinahosting, la rama `main` selecciona `main` y cualquier otra rama con nombre selecciona `dev`; HEAD separado exige elegir una rama. El build guarda ese entorno en `ENVIRONMENT` y el paquete lo conserva sin Git en el servidor. La selección explícita se mantiene para CI/pruebas. El asistente permite cambiar a una rama local existente con confirmación y aviso de cambios; Git conserva los compatibles y rechaza conflictos, sin forzar, descartar ni hacer stash. Las ramas auxiliares comparten la configuración y destino dev, sin instalaciones preview ni pipelines de PR. El cambio invalida el progreso y requiere reconstruir. AWS no cambia.
 
 Varios proyectos y ambos entornos conviven en la misma cuenta/región AWS. Cada pareja proyecto/entorno tiene base de datos, archivos, secretos, User Pool Cognito, ECR de herramientas/backend, imágenes y pipeline propios. La zona Route 53 existente y el toolkit CDK estándar se comparten. Las imágenes de diferentes proyectos pueden contener versiones distintas.
 
@@ -36,6 +36,10 @@ Local y Dinahosting pueden tener todas las funciones de la demo sin cuenta AWS u
 ## Configuración y secretos
 
 [Configuración](configuracion.md) define el contrato completo: YAML base → entorno → destino → montaje → archivo privado seleccionado explícitamente. El catálogo de recursos resuelve los IDs generados por AWS y comprueba a qué proyecto/entorno/destino pertenecen.
+
+En local la raíz privada predeterminada es `.local/local/`: el sobre cifrado y los ficheros se comparten entre ramas, mientras NeDB conserva nombres por proyecto/entorno. Las rutas privadas explícitas prevalecen. Dinahosting y AWS conservan raíces por entorno/destino.
+
+El asistente separa la configuración del runtime, definida por las capas YAML y el catálogo, de su fichero cifrado de despliegue. Este último guarda acceso SFTP, referencias a YAML/catálogo y claves de apertura, sin sobrescribir URL, puerto, proveedores o rutas de datos del runtime. El editor valida borradores con el mismo cargador/esquema que el servicio y muestra la mezcla en solo lectura. Los YAML privados del hosting se editan por SFTP; Passenger sigue seleccionando rutas/clave en su panel. AWS comparte el editor con ficheros locales y campos complementarios de acceso tentativos; una mezcla sin catálogo muestra identificadores ilustrativos solo en memoria. El proceso AWS del asistente sigue simulado y no modifica su pipeline.
 
 El YAML versionado guarda selección y nombres lógicos, nunca valores secretos. El proveedor de fichero utiliza un sobre JSON versionado con AES-256-GCM y scrypt; su clave llega mediante una variable de entorno. Secrets Manager contiene el mismo diccionario de claves lógicas. No se incorpora la clave de cifrado en una URI ni en el sobre.
 

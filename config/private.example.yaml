@@ -1,6 +1,8 @@
 # Copiar fuera del paquete/Git y seleccionar con WEB_TEMPLATE_PRIVATE_CONFIG.
 # Las URI de conexión y clientSecret pertenecen al sobre cifrado, no a este YAML.
 # Ejemplo para local; cambia URL/basePath según docs/dinahosting.md al publicar.
+# Esta capa solo concreta los valores particulares de una instalación.
+# No copiar SFTP ni variables deployment.*: el runtime no las conoce.
 app:
   publicUrl: http://localhost:3000
   basePath: /
@@ -9,6 +11,17 @@ services:
     provider: google
     clientId: CLIENT_ID_GOOGLE
     clientSecret: google.clientSecret
+# Si la instalación usa otras rutas, añadir dentro de services:
+#  secrets:
+#    provider: file
+#    file: /ruta/privada/secrets.enc.json
+#    keyEnv: WEB_TEMPLATE_SECRETS_KEY
+#  files:
+#    provider: local
+#    directory: /ruta/privada/files
+#  database:
+#    provider: nedb
+#    file: /ruta/privada/proyecto-dev.db
 # Para MySQL/MariaDB, añade dentro de services (al mismo nivel que auth):
 #  database:
 #    provider: mysql

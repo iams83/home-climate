@@ -1,1 +1,4 @@
-{}
+# Política de producción, independiente del destino.
+# Mantiene la duración actual de sesión (8 horas); ajustar aquí si procede.
+app:
+  sessionSeconds: 28800

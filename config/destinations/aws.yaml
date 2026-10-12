@@ -1,5 +1,9 @@
+# Proveedores AWS y cuenta/región/zona/repositorio compartidos por dev/main.
+# Los marcadores requieren datos reales antes de publicar.
 runtime:
   mode: lambda
+  host: 127.0.0.1
+  port: 3000
 services:
   secrets:
     provider: aws-secrets-manager
@@ -25,4 +29,3 @@ infrastructure:
       owner: REPLACE_GITHUB_OWNER
       name: web-template-project
     toolsVersion: v1
-    cognitoCallbacks: []

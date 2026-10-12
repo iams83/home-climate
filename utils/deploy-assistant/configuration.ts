@@ -1,0 +1,346 @@
+import {
+  deploymentContext,
+  deploymentProfile,
+  updateDeploymentProfile,
+  legacyRuntimeValues,
+  runtimeKeys,
+  refreshDeployment,
+} from './deployment.js';
+
+type Destination = 'local' | 'dinahosting' | 'aws';
+type Source = {
+  id: string;
+  label: string;
+  path: string;
+  optional: boolean;
+  selected: boolean;
+  exists: boolean;
+  available: boolean;
+  location: string;
+  content: string;
+  version: string;
+  error?: string;
+};
+type Result = {
+  valid: boolean;
+  yaml: string;
+  origins: Record<string, string>;
+  errors: string[];
+  tentative?: boolean;
+  tentativeCatalog?: string;
+};
+type Editor = {
+  destination: Destination;
+  environment: string;
+  branch: string;
+  reference: string;
+  files: Source[];
+  drafts: Record<string, string>;
+  selected: string;
+  result: Result;
+  loading: boolean;
+  saving: boolean;
+  validating: boolean;
+  error: string;
+  notice: string;
+  migrating: boolean;
+  generation: number;
+};
+const editors = new Map<string, Editor>();
+let redraw = () => {},
+  escape = (value: string) => value,
+  started = false;
+const key = (destination: Destination) =>
+  destination + '.' + (deploymentContext()?.environment || 'dev');
+const dirty = (editor: Editor) => Object.keys(editor.drafts).length > 0;
+const current = (destination: Destination) => editors.get(key(destination));
+export const hasUnsavedConfiguration = () =>
+  [...editors.values()].some((editor) => dirty(editor) || editor.saving);
+export function invalidateConfiguration() {
+  for (const editor of editors.values()) {
+    editor.generation++;
+    if (dirty(editor))
+      editor.error = 'Cambió el contexto. Conserva el borrador y recarga antes de guardar.';
+    else {
+      editor.reference = '';
+      editor.error = '';
+      editor.branch = deploymentContext()?.branch || '';
+    }
+  }
+}
+async function api(editor: Editor, action: string, body: Record<string, string> = {}) {
+  const context = deploymentContext();
+  if (context?.configurationVersion !== 2)
+    throw new Error(
+      'El servidor del launcher sigue usando una versión anterior. Reinícialo y recarga la web para cargar las capas de los tres destinos.',
+    );
+  if (editor.environment !== context?.environment || editor.branch !== context.branch)
+    throw new Error('La rama cambió. Descarga el borrador y recarga.');
+  const response = await fetch('/api/configuration/' + action, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
+    body: JSON.stringify({
+      destination: editor.destination,
+      context: context.context,
+      environment: editor.environment,
+      reference: editor.reference,
+      ...body,
+    }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'No se pudo completar la operación.');
+  return result;
+}
+function make(destination: Destination): Editor {
+  return {
+    destination,
+    environment: deploymentContext()?.environment || 'dev',
+    branch: deploymentContext()?.branch || '',
+    reference: '',
+    files: [],
+    drafts: {},
+    selected: 'base',
+    result: { valid: false, yaml: '', origins: {}, errors: [] },
+    loading: false,
+    saving: false,
+    validating: false,
+    error: '',
+    notice: '',
+    migrating: false,
+    generation: 0,
+  };
+}
+async function load(editor: Editor) {
+  if (editor.loading) return;
+  editor.loading = true;
+  editor.error = '';
+  const generation = ++editor.generation;
+  try {
+    await refreshDeployment();
+    editor.branch = deploymentContext()?.branch || '';
+    editor.environment = deploymentContext()?.environment || 'dev';
+    const result = await api(editor, 'load');
+    if (!Array.isArray(result.files) || !result.reference)
+      throw new Error(
+        'La respuesta de configuración está incompleta. Reinicia el launcher y recarga la web.',
+      );
+    if (generation !== editor.generation) return;
+    editor.files = result.files;
+    editor.reference = result.reference;
+    editor.result = result;
+    editor.drafts = {};
+    editor.migrating = false;
+  } catch (cause) {
+    editor.error = (cause as Error).message;
+  } finally {
+    editor.loading = false;
+    redraw();
+  }
+}
+function resultHTML(editor: Editor) {
+  return `<div class="panel-heading"><span>Resultado efectivo · solo lectura</span><span class="badge ${editor.result.valid && !editor.validating ? 'accent' : ''}">${editor.validating ? 'VALIDANDO…' : editor.result.valid ? (editor.result.tentative ? 'VÁLIDO · TENTATIVO' : 'VÁLIDO') : 'POR CORREGIR'}</span></div>${editor.result.tentative ? '<p class="notice">Sin catálogo AWS seleccionado: los identificadores de recursos son tentativos, solo para esta vista previa. No se guardan ni acreditan recursos existentes.</p>' : ''}${editor.result.errors.map((error) => `<p class="notice production" role="alert">${escape(error)}</p>`).join('')}<textarea class="yaml-editor yaml-result" aria-label="Resultado efectivo YAML" readonly spellcheck="false">${escape(editor.result.yaml)}</textarea>${editor.result.tentativeCatalog ? `<details><summary>Catálogo tentativo utilizado · solo lectura</summary><pre>${escape(editor.result.tentativeCatalog)}</pre></details>` : ''}<details class="yaml-origins"><summary>Origen de los campos</summary><table class="history-table"><thead><tr><th>Campo</th><th>Capa que prevalece</th></tr></thead><tbody>${Object.entries(
+    editor.result.origins,
+  )
+    .map(
+      ([field, id]) =>
+        `<tr><td><code>${escape(field)}</code></td><td>${escape(editor.files.find((file) => file.id === id)?.label || id)}</td></tr>`,
+    )
+    .join('')}</tbody></table></details>`;
+}
+function paintResult(editor: Editor) {
+  const panel = document.querySelector('[data-runtime-result]');
+  if (panel) panel.innerHTML = resultHTML(editor);
+  const save = document.querySelector<HTMLButtonElement>('[data-configuration-action="save"]');
+  if (save)
+    save.disabled = editor.saving || editor.validating || !editor.result.valid || !dirty(editor);
+  const badge = document.querySelector('[data-runtime-dirty]');
+  if (badge) badge.textContent = dirty(editor) ? 'Borrador sin guardar' : 'Guardado';
+}
+async function validate(editor: Editor) {
+  const generation = ++editor.generation;
+  editor.validating = true;
+  paintResult(editor);
+  try {
+    // Send all loaded remote layers as drafts: live validation never opens a new SFTP connection.
+    const drafts = Object.fromEntries(
+      editor.files
+        .filter((file) => file.selected && file.available)
+        .map((file) => [file.id, editor.drafts[file.id] ?? (file.exists ? file.content : '{}\n')]),
+    );
+    const result = await api(editor, 'preview', { drafts: JSON.stringify(drafts) });
+    if (generation === editor.generation) editor.result = result;
+  } catch (cause) {
+    if (generation === editor.generation)
+      editor.result = { valid: false, yaml: '', origins: {}, errors: [(cause as Error).message] };
+  } finally {
+    if (generation === editor.generation) {
+      editor.validating = false;
+      paintResult(editor);
+    }
+  }
+}
+export function renderRuntimeConfiguration(destination: Destination, disabled = false) {
+  let editor = current(destination);
+  if (!editor) {
+    editor = make(destination);
+    editors.set(key(destination), editor);
+  }
+  const values = deploymentProfile(destination),
+    file = editor.files.find((file) => file.id === editor.selected);
+  const legacy = legacyRuntimeValues(destination);
+  return `<section class="runtime-configuration" data-runtime-editor="${destination}" data-runtime-disabled="${disabled}"><div class="process-toolbar"><h2 class="section-title">Configuración del runtime</h2><span class="badge">${escape(editor.environment)} · ${escape(editor.branch)}</span></div><p class="workflow-note">La aplicación carga estas capas en este orden. El resultado incluye los borradores y las referencias resueltas. Guardar aplica todos los borradores, con reemplazo por fichero y detección de conflictos. Validar no comprueba conexiones ni reinicia servicios.</p><form data-runtime-references="${destination}" autocomplete="off"><div class="form-grid"><div class="form-field"><label for="runtime-private">YAML privado ${destination === 'dinahosting' ? 'del hosting (SFTP)' : 'local'}</label><input id="runtime-private" name="config.privatefile" value="${escape(values['config.privatefile'] || '')}" placeholder="${destination === 'dinahosting' ? '/ruta/privada/private.yaml' : escape((deploymentContext()?.root || '') + (destination === 'local' ? '/.local/local/private.yaml' : `/.local/${editor.environment}/aws/private.yaml`))}" /></div><div class="form-field"><label for="runtime-catalog">Catálogo de recursos opcional ${destination === 'dinahosting' ? '(SFTP)' : ''}</label><input id="runtime-catalog" name="config.resourcesfile" value="${escape(values['config.resourcesfile'] || '')}" placeholder="Sin catálogo" /></div></div><button class="button quiet" type="submit" ${disabled ? 'disabled' : ''}>Aplicar selección de ficheros</button><p class="vault-form-error" role="status"></p></form>${Object.keys(legacy).length ? `<div class="notice">Hay ajustes antiguos de runtime en el fichero de despliegue. Ya no se aplican como sobrescrituras. <button class="button quiet" data-configuration-action="migrate" ${disabled ? 'disabled' : ''}>Preparar traslado al YAML privado</button><details><summary>Campos pendientes</summary><code>${Object.keys(legacy).map(escape).join(', ')}</code></details></div>` : ''}${editor.error ? `<div class="notice production" role="alert">${escape(editor.error)}</div>` : ''}${editor.notice ? `<p class="notice" role="status">${escape(editor.notice)}</p>` : ''}<div class="yaml-file-list" aria-label="Capas de configuración">${editor.files.length ? editor.files.map((source, index) => `<button class="yaml-file ${source.id === editor!.selected ? 'active' : ''}" data-configuration-file="${escape(source.id)}"><span class="yaml-order">${index + 1}</span><span><strong>${escape(source.label)}</strong><code>${escape(source.path || 'Sin seleccionar')}</code></span><span class="badge">${source.location === 'sftp' ? 'SFTP' : 'LOCAL'} · ${!source.selected ? 'SIN SELECCIONAR' : !source.available ? 'NO DISPONIBLE' : source.exists ? 'EXISTE' : source.optional ? 'OPCIONAL AUSENTE' : 'FALTA'}</span></button>`).join('') : '<p class="notice">' + (editor.loading ? 'Leyendo las capas…' : 'Carga las capas para editar y validar.') + '</p>'}</div><div class="detail-actions"><button class="button quiet" data-configuration-action="reload" ${editor.loading || editor.saving ? 'disabled' : ''}>Recargar capas</button><button class="button quiet" data-configuration-action="download" ${!file ? 'disabled' : ''}>Descargar borrador</button><span data-runtime-dirty>${dirty(editor) ? 'Borrador sin guardar' : 'Guardado'}</span></div><div class="yaml-panels"><section class="panel"><div class="panel-heading"><span>${escape(file?.label || 'Editor YAML')} · ${file?.location === 'sftp' ? 'hosting' : 'checkout'}</span><span>Lectura / escritura</span></div>${file ? `<code class="yaml-path">${escape(file.path || 'Selecciona la ruta del YAML privado arriba')}</code>${file.error ? `<p class="notice">${escape(file.error)}</p>` : ''}<textarea class="yaml-editor" data-configuration-content aria-label="Contenido YAML ${escape(file.label)}" spellcheck="false" ${disabled || !file.selected || !file.available ? 'readonly' : ''}>${escape(editor.drafts[file.id] ?? (file.exists ? file.content : '{}\n'))}</textarea><div class="detail-actions"><button class="button primary" data-configuration-action="save" ${disabled || editor.saving || editor.validating || !editor.result.valid || !dirty(editor) ? 'disabled' : ''}>Guardar borradores</button></div>` : '<div class="empty-state">Selecciona una capa.</div>'}</section><section class="panel" data-runtime-result>${resultHTML(editor)}</section></div><p class="workflow-note">${destination === 'dinahosting' ? 'Los YAML versionados se publican con el paquete. Guardar el YAML privado por SFTP cambia el hosting; Passenger debe seleccionar esa ruta con WEB_TEMPLATE_PRIVATE_CONFIG y reiniciarse para cargar los cambios.' : destination === 'aws' ? 'Estas capas se editan en el checkout. Selecciona un catálogo local real para resolver los recursos existentes. Los valores tentativos solo sirven para revisar la mezcla; guardar YAML no publica cambios en AWS.' : 'Después de guardar, reconstruye y valida antes de iniciar la aplicación.'}</p></section>`;
+}
+export function mountConfiguration() {
+  const destination = document.querySelector<HTMLElement>('[data-runtime-editor]')?.dataset
+    .runtimeEditor as Destination | undefined;
+  if (!destination) return;
+  const editor = current(destination)!;
+  if (!editor.reference && !editor.loading && !editor.error && !dirty(editor)) void load(editor);
+}
+export async function configurationClick(button: HTMLButtonElement) {
+  const region = document.querySelector<HTMLElement>('[data-runtime-editor]'),
+    destination = region?.dataset.runtimeEditor as Destination | undefined;
+  if (!destination || (!button.dataset.configurationAction && !button.dataset.configurationFile))
+    return false;
+  const editor = current(destination)!;
+  if (editor.saving || editor.loading) return true;
+  if (button.dataset.configurationFile) {
+    editor.selected = button.dataset.configurationFile;
+    redraw();
+    return true;
+  }
+  const action = button.dataset.configurationAction;
+  try {
+    if (action === 'reload') {
+      if (
+        dirty(editor) &&
+        !confirm('Hay borradores sin guardar. ¿Quieres descartarlos y recargar las capas?')
+      )
+        return true;
+      editor.drafts = {};
+      editor.branch = deploymentContext()?.branch || '';
+      editor.environment = deploymentContext()?.environment || 'dev';
+      await load(editor);
+    } else if (action === 'download') {
+      const file = editor.files.find((file) => file.id === editor.selected)!;
+      const blob = new Blob([editor.drafts[file.id] ?? file.content], { type: 'text/yaml' }),
+        url = URL.createObjectURL(blob),
+        link = document.createElement('a');
+      link.href = url;
+      link.download = file.path.split(/[\\/]/).pop() || 'borrador.yaml';
+      link.click();
+      URL.revokeObjectURL(url);
+    } else if (action === 'migrate') {
+      if (dirty(editor))
+        throw new Error('Guarda o descarga tus borradores antes de preparar el traslado.');
+      if (!deploymentProfile(destination)['config.privatefile']) {
+        if (destination === 'dinahosting')
+          throw new Error('Selecciona primero la ruta del YAML privado del hosting.');
+        await updateDeploymentProfile(destination, {
+          'config.privatefile':
+            (deploymentContext()?.root || '') +
+            (destination === 'local'
+              ? '/.local/local/private.yaml'
+              : `/.local/${editor.environment}/aws/private.yaml`),
+        });
+        await load(editor);
+      }
+      const migrated = await api(editor, 'migrate', {
+        legacy: JSON.stringify(legacyRuntimeValues(destination)),
+      });
+      editor.drafts.private = migrated.content;
+      editor.selected = 'private';
+      editor.migrating = true;
+      editor.notice =
+        'Revisa el borrador del YAML privado. Los ajustes antiguos se retirarán únicamente después de guardar este fichero.';
+      await validate(editor);
+      redraw();
+    } else if (action === 'save') {
+      editor.saving = true;
+      const result = await api(editor, 'save', {
+        drafts: JSON.stringify(editor.drafts),
+        versions: JSON.stringify(
+          Object.fromEntries(editor.files.map((file) => [file.id, file.version])),
+        ),
+      });
+      for (const saved of result.saved) {
+        Object.assign(
+          editor.files.find((file) => file.id === saved.id)!,
+          saved,
+        );
+        delete editor.drafts[saved.id];
+      }
+      if (editor.migrating && result.saved.some((file: Source) => file.id === 'private')) {
+        await updateDeploymentProfile(destination, {}, runtimeKeys);
+        editor.migrating = false;
+        editor.reference = '';
+      }
+      if (result.error)
+        throw new Error(
+          'Guardado parcial: ' + result.error + ' Los borradores pendientes se conservan.',
+        );
+      await refreshDeployment();
+      editor.notice =
+        'Fichero guardado. Repite el proceso desde la comprobación inicial; reinicia el runtime para aplicar cambios.';
+      if (!dirty(editor)) await load(editor);
+      else await validate(editor);
+    }
+  } catch (cause) {
+    editor.error = (cause as Error).message;
+  } finally {
+    editor.saving = false;
+    redraw();
+  }
+  return true;
+}
+export function setupConfiguration(options: {
+  redraw: () => void;
+  escape: (value: string) => string;
+}) {
+  ({ redraw, escape } = options);
+  if (started) return;
+  started = true;
+  let timer: ReturnType<typeof setTimeout>;
+  document.addEventListener('input', (event) => {
+    const area = event.target as HTMLTextAreaElement;
+    if (!area.matches('[data-configuration-content]')) return;
+    const destination = document.querySelector<HTMLElement>('[data-runtime-editor]')!.dataset
+        .runtimeEditor as Destination,
+      editor = current(destination)!,
+      file = editor.files.find((file) => file.id === editor.selected)!;
+    if (file.exists && area.value === file.content) delete editor.drafts[file.id];
+    else editor.drafts[file.id] = area.value;
+    editor.error = '';
+    editor.validating = true;
+    editor.generation++;
+    paintResult(editor);
+    clearTimeout(timer);
+    timer = setTimeout(() => void validate(editor), 350);
+  });
+  document.addEventListener('submit', async (event) => {
+    const form = event.target as HTMLFormElement;
+    if (!form.dataset.runtimeReferences) return;
+    event.preventDefault();
+    const destination = form.dataset.runtimeReferences as Destination,
+      editor = current(destination)!;
+    try {
+      if (hasUnsavedConfiguration())
+        throw new Error('Guarda o descarga los borradores antes de cambiar las rutas.');
+      await updateDeploymentProfile(
+        destination,
+        Object.fromEntries(new FormData(form)) as Record<string, string>,
+      );
+      editor.reference = '';
+      editor.error = '';
+      await load(editor);
+    } catch (cause) {
+      form.querySelector('.vault-form-error')!.textContent = (cause as Error).message;
+    }
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (hasUnsavedConfiguration()) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+}

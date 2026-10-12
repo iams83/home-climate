@@ -1,0 +1,714 @@
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { resolve } from 'node:path';
+import { access } from 'node:fs/promises';
+import { LocalError, publicEnvironment, gitCheckout, npmCli } from './local-runtime.mjs';
+import { createTerminalJournal, runPtyCommand, terminalDimensions } from './terminal-runtime.mjs';
+import {
+  validateTarget,
+  packageManifest,
+  defaultSftp,
+  connectOptions,
+  comparePackage,
+  uploadPackage,
+  probeFingerprint,
+} from './sftp-runtime.mjs';
+import { smoke } from '../../scripts/smoke.mjs';
+import { downloadSecrets, uploadSecrets, remoteSecretReference } from './sftp-secrets.mjs';
+import { remoteConfigurationPaths } from './config-paths.mjs';
+import { deploymentEnvironment } from './deployment-runtime.mjs';
+import { readRemoteYaml, saveRemoteYaml } from './yaml-files.mjs';
+const exec = promisify(execFile);
+const definitions = {
+  prepare: {
+    title: 'Comprobar checkout y destino',
+    description:
+      'Usa el checkout actual: main selecciona producción y cualquier otra rama selecciona dev. Comprueba las rutas y la conexión del entorno inferido.',
+    checks: ['Node ≥ 22.16', 'Entorno inferido de Git', 'Carpeta absoluta y URL HTTPS'],
+    command: 'Git · configuración de instalación',
+  },
+  dependencies: {
+    title: 'Instalar dependencias locales',
+    description:
+      'Instala las dependencias de la aplicación con npm ci; el hosting no necesita npm install.',
+    checks: ['Lockfile versionado', 'Sin procesos locales activos'],
+    command: 'npm ci',
+  },
+  build: {
+    title: 'Construir y verificar el paquete',
+    description:
+      'Construye release/node con su entorno y revisión y ejecuta las pruebas de empaquetado. Excluye las credenciales y configuración privada del proceso.',
+    checks: ['Perfil Dinahosting', 'Pruebas de release', 'Bundle completo'],
+    command: 'npm run test:release',
+  },
+  config: {
+    title: 'Validar el perfil público',
+    description:
+      'Revisa el YAML versionado del paquete y sus proveedores. Los valores privados se configuran en el hosting y no se incluyen en el paquete.',
+    checks: ['Passenger', 'Proyecto y entorno del paquete'],
+    command: 'loadConfig · paquete Node/Passenger',
+  },
+  hosting: {
+    title: 'Preparar el hosting y las copias',
+    description:
+      'Confirma Node compatible y Passenger, HTTPS, base propia, InnoDB, OAuth, rutas y variables privadas. En actualizaciones conserva una copia completa del paquete anterior y de los datos antes de continuar.',
+    checks: [
+      'Node y Passenger verificados en el panel',
+      'Base/secretos/rutas privados preparados',
+      'Copias y recuperación preparadas',
+    ],
+    command: 'Panel Dinahosting · docs/deployment/dinahosting.md',
+    manual: true,
+  },
+  connect: {
+    title: 'Comprobar conexión SFTP',
+    description:
+      'Autentica con la conexión de esta sesión y verifica la huella SSH indicada. Comprueba la carpeta de destino sin cambiar archivos.',
+    checks: ['Huella SSH verificada', 'Credenciales de esta sesión'],
+    command: 'SFTP · conectar y comprobar ruta',
+  },
+  compare: {
+    title: 'Comparar el paquete con el servidor',
+    description:
+      'Compara SHA-256 por contenido. Solo se consideran los archivos del bundle; los adicionales del servidor se conservan.',
+    checks: ['Paquete de la revisión actual', 'Sin enlaces en el destino'],
+    command: 'SFTP · comparar contenido',
+  },
+  maintenance: {
+    title: 'Activar mantenimiento',
+    description:
+      'Detén Passenger o activa mantenimiento desde el panel. La copia del paquete completo no es atómica. Mantén el sitio detenido si hay errores hasta completar o recuperar la versión anterior.',
+    checks: ['Sitio detenido o en mantenimiento', 'Plan de archivos revisado'],
+    command: 'Panel → detener aplicación / mantenimiento',
+    manual: true,
+  },
+  upload: {
+    title: 'Subir el paquete por SFTP',
+    description:
+      'Envía el contenido de release/node a la carpeta de aplicación. Crea o reemplaza archivos del plan y verifica sus hashes. No borra archivos remotos ni sube datos/secretos.',
+    checks: ['Mantenimiento confirmado', 'Plan vigente', 'Copia verificada'],
+    command: 'ssh2-sftp-client · put · verificación SHA-256',
+  },
+  restart: {
+    title: 'Configurar y reiniciar Passenger',
+    description:
+      'En primera instalación configura la raíz y start.cjs. Conserva variables, .htaccess y directorios privados. Reinicia desde el panel después de completar la copia y comprueba que Apache no expone fuentes/configuración.',
+    checks: [
+      'start.cjs y raíz correctos',
+      'Variables privadas persistentes',
+      'Reinicio del paquete completo',
+    ],
+    command: 'Panel → Ruby & Node → reiniciar',
+    manual: true,
+  },
+  smoke: {
+    title: 'Comprobar la publicación',
+    description:
+      'Comprueba la URL, la revisión exacta de frontend/backend y sus assets. Rechaza redirecciones y archivos de código/configuración públicamente accesibles.',
+    checks: ['HTTPS', 'Identidad del paquete', 'Fuentes/configuración no públicas'],
+    command: 'smoke · URL y revisión seleccionadas',
+  },
+  accept: {
+    title: 'Aceptar el flujo funcional',
+    description:
+      'Comprueba Google, nota, fichero y HMAC; reinicia desde el panel y verifica sesión/datos, logout/nuevo login y separación entre instalaciones. Esta evidencia se registra como manual.',
+    checks: ['Flujo autenticado real', 'Persistencia tras reiniciar', 'Instalaciones aisladas'],
+    command: 'Navegador · login → datos → reinicio',
+    manual: true,
+  },
+};
+const plans = {
+  install: [
+    'prepare',
+    'dependencies',
+    'build',
+    'config',
+    'hosting',
+    'connect',
+    'compare',
+    'maintenance',
+    'upload',
+    'restart',
+    'smoke',
+    'accept',
+  ],
+  update: [
+    'prepare',
+    'build',
+    'config',
+    'hosting',
+    'connect',
+    'compare',
+    'maintenance',
+    'upload',
+    'restart',
+    'smoke',
+    'accept',
+  ],
+  test: ['prepare', 'build', 'config', 'connect', 'compare', 'smoke', 'accept'],
+};
+export function createDinahostingController({
+  root,
+  env = process.env,
+  checkout = gitCheckout,
+  runner,
+  sftpFactory = defaultSftp,
+  manifestReader = packageManifest,
+  configReader,
+  smokeCheck = smoke,
+  guard = () => {},
+  allowHttp = false,
+  branchManaged = false,
+} = {}) {
+  const safeEnv = publicEnvironment(env),
+    targets = new Map(),
+    terminal = createTerminalJournal();
+  let selected = '',
+    secretsBusy = false,
+    processKind = 'install',
+    job = null,
+    completed = new Map(),
+    info = null,
+    artifact = null,
+    config = null,
+    comparison = null;
+  let logs = [],
+    history = [],
+    closing = false,
+    currentChild = null,
+    currentSftp = null,
+    size = { cols: 120, rows: 24 },
+    progress = null;
+  const log = (text, kind = '') => {
+    logs.push({ time: new Date().toLocaleTimeString('es-ES'), text, kind });
+    if (logs.length > 300) logs.shift();
+    terminal.append(
+      `\r\n\x1b[${kind === 'warn' ? '33' : kind === 'success' ? '32' : '36'}m${text}\x1b[0m\r\n`,
+    );
+  };
+  const active = () => secretsBusy || job?.status === 'running';
+  const requireIdle = () => {
+    if (closing || active()) throw new LocalError('Espera a que termine la operación.');
+  };
+  const target = () => {
+    const t = targets.get(selected);
+    if (!t) throw new LocalError('Configura y selecciona una instalación Dinahosting.');
+    return t;
+  };
+  const reset = () => {
+    completed.clear();
+    artifact = config = comparison = job = progress = null;
+  };
+  async function refresh() {
+    try {
+      const next = await checkout(root, safeEnv);
+      if (info && (next.branch !== info.branch || next.revision !== info.revision)) {
+        const runningJob = active() ? job : null;
+        reset();
+        job = runningJob;
+        log('El checkout ha cambiado. Repite el proceso desde el inicio.', 'warn');
+      }
+      info = { ...next, error: null, root, node: process.versions.node };
+      if (branchManaged && !active())
+        selected = targets.has(deploymentEnvironment(info.branch))
+          ? deploymentEnvironment(info.branch)
+          : '';
+    } catch {
+      info = {
+        branch: 'desconocida',
+        revision: '',
+        error: 'No se pudo consultar Git. Comprueba el checkout y Git en PATH.',
+        root,
+        node: process.versions.node,
+      };
+    }
+  }
+  function configure(body) {
+    requireIdle();
+    const { configurationReady, fileSecrets, ...connection } = body;
+    const publicTarget = validateTarget(connection, { allowHttp });
+    const old = targets.get(publicTarget.id);
+    if (!old && targets.size >= 20)
+      throw new LocalError('El máximo es de 20 instalaciones por sesión.');
+    const username = body.username || (branchManaged ? '' : old?.credentials?.username) || '',
+      password = body.password || (branchManaged ? '' : old?.credentials?.password) || '';
+    if (
+      typeof username !== 'string' ||
+      typeof password !== 'string' ||
+      username.length > 128 ||
+      /[\x00-\x1f\x7f]/.test(username) ||
+      Buffer.byteLength(password) > 1024
+    )
+      throw new LocalError('Credenciales SFTP inválidas.');
+    // Credentials are never returned by snapshots. A changed host/user invalidates the old password.
+    const changedHost =
+      old && (old.public.host !== publicTarget.host || old.public.port !== publicTarget.port);
+    const changedUser = old && body.username && body.username !== old.credentials?.username;
+    const credentials =
+      username && password && ((!changedHost && !changedUser) || body.password)
+        ? { username, password, expires: Date.now() + 30 * 60 * 1000 }
+        : null;
+    targets.set(publicTarget.id, { public: publicTarget, credentials });
+    targets.get(publicTarget.id).configurationReady = body.configurationReady !== false;
+    targets.get(publicTarget.id).fileSecrets = body.fileSecrets !== false;
+    selected = publicTarget.id;
+    reset();
+  }
+  function select(body) {
+    requireIdle();
+    if (body.process !== undefined && !Object.hasOwn(plans, body.process))
+      throw new LocalError('Proceso desconocido.', 400);
+    if (body.id !== undefined && !targets.has(body.id))
+      throw new LocalError('Instalación desconocida.', 400);
+    if (
+      (body.process !== undefined && body.process !== processKind) ||
+      (body.id !== undefined && body.id !== selected)
+    ) {
+      processKind = body.process || processKind;
+      selected = body.id || selected;
+      reset();
+    }
+  }
+  function forget() {
+    requireIdle();
+    target().credentials = null;
+    for (const id of ['connect', 'compare', 'maintenance', 'upload', 'restart', 'smoke', 'accept'])
+      completed.delete(id);
+    comparison = null;
+  }
+  function clear(environment) {
+    requireIdle();
+    targets.delete(environment);
+    if (selected === environment) {
+      selected = '';
+      reset();
+    }
+  }
+  async function killChild() {
+    if (!currentChild) return;
+    if (process.platform === 'win32')
+      await exec('taskkill', ['/pid', String(currentChild.pid), '/T', '/F'], {
+        env: safeEnv,
+        windowsHide: true,
+      }).catch(() => {});
+    else if (currentChild.connected) currentChild.send({ type: 'stop' }, () => {});
+    else currentChild.kill();
+  }
+  async function run(file, args, options) {
+    if (runner) return runner(file, args, options);
+    try {
+      await runPtyCommand(file, args, {
+        cwd: root,
+        env: options.env,
+        size,
+        output: (t) => terminal.append(t),
+        started: (child) => {
+          currentChild = child;
+          if (closing) void killChild();
+        },
+      });
+    } catch {
+      throw new LocalError(
+        'El comando local falló. Revisa su salida, corrige el problema y repite el paso.',
+      );
+    } finally {
+      currentChild = null;
+    }
+  }
+  async function withSftp(operation) {
+    const t = target();
+    if (!t.credentials || Date.now() >= t.credentials.expires) {
+      t.credentials = null;
+      throw new LocalError(
+        'Introduce de nuevo las credenciales SFTP; la sesión caduca tras 30 minutos.',
+      );
+    }
+    const client = await sftpFactory();
+    currentSftp = client;
+    const timeout = setTimeout(
+      () => {
+        client.client?.destroy?.();
+        void client.end().catch(() => {});
+      },
+      30 * 60 * 1000,
+    );
+    try {
+      await client.connect(connectOptions(t.public, t.credentials));
+      return await operation(client, t.public);
+    } catch (error) {
+      if (error instanceof LocalError) throw error;
+      throw new LocalError(
+        'La operación SFTP falló. Comprueba huella SSH, acceso, ruta, permisos y conexión. Mantén el sitio detenido si la copia no terminó.',
+      );
+    } finally {
+      clearTimeout(timeout);
+      await client.end().catch(() => {});
+      if (currentSftp === client) currentSftp = null;
+    }
+  }
+  async function manifest() {
+    return manifestReader(root, {
+      environment: target().public.environment,
+      revision: info.revision,
+    });
+  }
+  async function perform(id, body) {
+    await refresh();
+    const t = target().public;
+    if (id !== 'probe' && !target().configurationReady)
+      throw new LocalError(
+        'Carga y valida todas las capas en Configuración antes de ejecutar el proceso.',
+      );
+    if (branchManaged && (info.error || deploymentEnvironment(info.branch) !== t.environment))
+      throw new LocalError('El checkout cambió. Aplica la configuración del entorno actual.');
+    if (id === 'probe') {
+      const value = await probeFingerprint(t, sftpFactory);
+      log(
+        `Huella presentada por el servidor: ${value}. Compárala por un canal de confianza antes de guardarla.`,
+      );
+      return;
+    }
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    if (
+      major < 22 ||
+      (major === 22 && minor < 16) ||
+      info.error ||
+      (branchManaged
+        ? deploymentEnvironment(info.branch) !== t.environment
+        : info.branch !== t.branch)
+    )
+      throw new LocalError(
+        'Comprueba Node y Git: la rama del checkout debe coincidir con la instalación seleccionada.',
+      );
+    if (id === 'prepare') return;
+    const childEnv = {
+      ...safeEnv,
+      WEB_TEMPLATE_ROOT: root,
+      WEB_TEMPLATE_DESTINATION: 'dinahosting',
+      WEB_TEMPLATE_ENVIRONMENT: t.environment,
+      APP_REVISION: info.revision,
+    };
+    if (id === 'dependencies') {
+      await run(process.execPath, [await npmCli(safeEnv), 'ci'], { env: childEnv });
+      return;
+    }
+    if (id === 'build') {
+      await access(resolve(root, 'node_modules/typescript/bin/tsc'));
+      await run(process.execPath, [await npmCli(safeEnv), 'run', 'test:release'], {
+        env: childEnv,
+      });
+      artifact = await manifest();
+      log(
+        `Paquete: ${artifact.project} · ${artifact.environment} · ${artifact.revision} · ${artifact.files.length} ficheros.`,
+      );
+      return;
+    }
+    const current = await manifest();
+    if (!artifact || current.digest !== artifact.digest)
+      throw new LocalError(
+        'El paquete local cambió. Repite construcción, validación y comparación.',
+      );
+    if (definitions[id]?.manual) {
+      if (body.confirmation !== 'confirmed')
+        throw new LocalError('Revisa las tareas manuales y confirma antes de continuar.');
+      return;
+    }
+    if (id === 'config') {
+      config = configReader
+        ? await configReader()
+        : JSON.parse(
+            (
+              await exec(
+                process.execPath,
+                [resolve(import.meta.dirname, 'dinahosting-config-worker.mjs'), root],
+                { env: safeEnv, timeout: 15000, maxBuffer: 65536 },
+              )
+            ).stdout,
+          );
+      if (
+        config.error ||
+        config.project !== artifact.project ||
+        config.environment !== artifact.environment
+      )
+        throw new LocalError(
+          'El perfil público Passenger no corresponde al paquete. Revisa la configuración versionada.',
+        );
+      return;
+    }
+    if (id === 'connect') {
+      await withSftp(async (client, profile) => {
+        const result = await client.exists(profile.remoteDir);
+        if (result && result !== 'd')
+          throw new LocalError('La carpeta de aplicación debe ser un directorio y no un enlace.');
+      });
+      return;
+    }
+    if (id === 'compare') {
+      comparison = {
+        id: randomUUID(),
+        digest: current.digest,
+        entries: await withSftp((client, profile) =>
+          comparePackage(client, profile, current, (done, total) => {
+            progress = { done, total };
+          }),
+        ),
+      };
+      return;
+    }
+    if (id === 'upload') {
+      if (
+        !comparison ||
+        comparison.id !== body.plan ||
+        comparison.digest !== current.digest ||
+        body.confirmation !== 'confirmed'
+      )
+        throw new LocalError('Revisa y confirma el plan de subida vigente.');
+      const count = await withSftp((client, profile) =>
+        uploadPackage(client, profile, current, comparison.entries, (done, total, path) => {
+          progress = { done, total };
+          log(`Copiado y verificado ${done}/${total}: ${path}`);
+        }),
+      );
+      log(
+        `Subida completa: ${count} ficheros copiados/verificados. Los archivos adicionales se conservan.`,
+        'success',
+      );
+      return;
+    }
+    if (id === 'smoke') {
+      const origin = new URL(t.url).origin;
+      const checkedFetch = async (url, options) => {
+        if (new URL(url).origin !== origin)
+          throw new LocalError('Smoke fuera del origen seleccionado.');
+        return fetch(url, { ...options, redirect: 'error' });
+      };
+      await smokeCheck(
+        t.url,
+        {
+          project: artifact.project,
+          environment: artifact.environment,
+          revision: artifact.revision,
+        },
+        checkedFetch,
+      );
+      if (smokeCheck === smoke)
+        for (const path of ['config/base.yaml', 'apps/backend/dist/server.js', 'start.cjs']) {
+          const response = await checkedFetch(`${t.url}/${path}`, {
+            signal: AbortSignal.timeout(15000),
+          });
+          if (![403, 404].includes(response.status))
+            throw new LocalError(
+              'El hosting expone código o configuración del paquete. Revisa las directivas de Apache/Passenger.',
+            );
+        }
+      log(
+        'Smoke de la revisión publicada correcto. El flujo autenticado requiere aceptación manual.',
+        'success',
+      );
+      return;
+    }
+    throw new LocalError('Paso desconocido.', 400);
+  }
+  function launch(id, body = {}) {
+    requireIdle();
+    guard(id);
+    target();
+    const plan = plans[processKind];
+    if (id !== 'probe' && !plan.includes(id)) throw new LocalError('Paso desconocido.', 400);
+    if (id !== 'probe' && plan.slice(0, plan.indexOf(id)).some((step) => !completed.has(step)))
+      throw new LocalError('Completa primero los pasos anteriores.');
+    if (id !== 'probe') for (const step of plan.slice(plan.indexOf(id))) completed.delete(step);
+    if (['prepare', 'dependencies', 'build'].includes(id)) {
+      artifact = config = comparison = null;
+    } else if (['config', 'connect', 'compare'].includes(id)) comparison = null;
+    job = {
+      id: randomUUID(),
+      step: id,
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      error: null,
+    };
+    const currentJob = job;
+    progress = null;
+    log(id === 'probe' ? 'Consultando huella SSH sin autenticar…' : `${definitions[id].title}…`);
+    void perform(id, body)
+      .then(
+        () => {
+          if (closing) return;
+          currentJob.status = 'passed';
+          if (id !== 'probe')
+            completed.set(id, {
+              time: new Date().toLocaleTimeString('es-ES'),
+              manual: Boolean(definitions[id].manual),
+            });
+          log('Operación completada.', 'success');
+        },
+        (error) => {
+          currentJob.status = 'failed';
+          currentJob.error =
+            error instanceof LocalError
+              ? error.message
+              : 'La operación falló. Revisa el paquete, configuración y disponibilidad del destino.';
+          log(currentJob.error, 'warn');
+        },
+      )
+      .finally(() => {
+        currentJob.finishedAt = new Date().toISOString();
+        history.push({ ...currentJob, process: processKind, target: selected });
+        if (history.length > 100) history.shift();
+      });
+    return currentJob.id;
+  }
+  async function snapshot() {
+    if (!active()) await refresh();
+    for (const t of targets.values())
+      if (t.credentials && Date.now() >= t.credentials.expires) t.credentials = null;
+    const list = [...targets.values()].map((t) => ({
+      ...t.public,
+      hasCredentials: Boolean(t.credentials),
+      configurationReady: t.configurationReady,
+      fileSecrets: t.fileSecrets,
+    }));
+    return {
+      checkout: info,
+      process: processKind,
+      targets: list,
+      selected,
+      config: config
+        ? {
+            ...config,
+            paths: config.paths
+              ? remoteConfigurationPaths(config.paths, target().public.remoteDir)
+              : undefined,
+          }
+        : null,
+      built: artifact
+        ? {
+            project: artifact.project,
+            environment: artifact.environment,
+            revision: artifact.revision,
+            files: artifact.files.length,
+          }
+        : null,
+      comparison: comparison
+        ? { id: comparison.id, entries: comparison.entries.map(({ previous, ...entry }) => entry) }
+        : null,
+      progress,
+      job: job && { ...job },
+      secretsBusy,
+      steps: plans[processKind].map((id) => ({
+        id,
+        ...definitions[id],
+        completed: completed.get(id) || null,
+      })),
+      logs: [...logs],
+      history: [...history],
+      terminal: terminal.snapshot(),
+    };
+  }
+  const resize = (cols, rows) => {
+    const dimensions = terminalDimensions(cols, rows);
+    if (!dimensions) throw new LocalError('Tamaño de terminal inválido.', 400);
+    size = dimensions;
+    currentChild?.resize?.(size.cols, size.rows);
+  };
+  async function close() {
+    closing = true;
+    for (const t of targets.values()) t.credentials = null;
+    await killChild();
+    currentSftp?.client?.destroy?.();
+    await currentSftp?.end().catch(() => {});
+  }
+  async function secrets(body, write = false) {
+    requireIdle();
+    guard('secrets');
+    if (branchManaged) await refresh();
+    const profile = target().public;
+    if (!target().configurationReady)
+      throw new LocalError(
+        'Carga y valida las capas en Configuración antes de abrir los secretos.',
+        409,
+      );
+    if (target().fileSecrets === false)
+      throw new LocalError(
+        'El runtime no utiliza secretos en fichero. Usa el proveedor configurado.',
+        409,
+      );
+    if (body.target !== profile.id)
+      throw new LocalError('La instalación seleccionada ha cambiado. Vuelve a abrir sus secretos.');
+    secretsBusy = true;
+    try {
+      return await withSftp(async (client) => {
+        if (write) {
+          const saved = await uploadSecrets(client, profile, body);
+          for (const step of ['restart', 'smoke', 'accept']) completed.delete(step);
+          log(
+            'Sobre cifrado remoto guardado por SFTP. Revisa la clave del runtime y reinicia Passenger si cambió la contraseña.',
+            'success',
+          );
+          return saved;
+        }
+        return {
+          ...(await downloadSecrets(client, profile)),
+          target: profile.id,
+          reference: remoteSecretReference(profile),
+        };
+      });
+    } finally {
+      secretsBusy = false;
+    }
+  }
+  async function configurationFiles({ target: id, files }) {
+    requireIdle();
+    guard('configuration');
+    if (branchManaged) await refresh();
+    if (target().public.id !== id)
+      throw new LocalError('El destino cambió. Recarga la configuración.');
+    secretsBusy = true;
+    try {
+      return await withSftp(async (client) => {
+        const result = [];
+        for (const file of files)
+          result.push(
+            file.content === undefined
+              ? await readRemoteYaml(client, file.path)
+              : await saveRemoteYaml(client, file.path, file.content, file.version),
+          );
+        return result;
+      });
+    } finally {
+      secretsBusy = false;
+    }
+  }
+  function runtimeConfiguration({ url, secretFile, fileSecrets = true }) {
+    // Public YAML can be inspected before any SFTP installation is configured.
+    if (!targets.has(selected)) return;
+    requireIdle();
+    const t = target();
+    const next = validateTarget({ ...t.public, url, secretFile }, { allowHttp });
+    if (next.url !== t.public.url || next.secretFile !== t.public.secretFile) reset();
+    t.public = next;
+    t.configurationReady = true;
+    t.fileSecrets = fileSecrets;
+  }
+  function configurationPending() {
+    requireIdle();
+    if (targets.has(selected)) targets.get(selected).configurationReady = false;
+  }
+  return {
+    configurationFiles,
+    runtimeConfiguration,
+    configurationPending,
+    secrets,
+    configure,
+    select,
+    forget,
+    clear,
+    launch,
+    snapshot,
+    resize,
+    close,
+    activity: () => ({ busy: active() }),
+  };
+}

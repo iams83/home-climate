@@ -1,0 +1,335 @@
+import { renderRuntimeConfiguration } from './configuration.js';
+import { renderDeploymentConfiguration, deploymentProfile } from './deployment.js';
+import { setupTerminal, mountTerminal, clearTerminal, type TerminalStream } from './terminal.js';
+import { renderLocalVault } from './vault.js';
+export type ConfigurationPaths = {
+  root: string;
+  configurationFiles: { label: string; path: string }[];
+  privateDirectory: string;
+  secretFile: string | null;
+  databaseFile: string | null;
+  filesDirectory: string | null;
+};
+
+export function renderConfigurationPaths(
+  paths: ConfigurationPaths,
+  escape: (value: string) => string,
+) {
+  const fields: [string, string | null][] = [
+    ['Raíz de la aplicación', paths.root],
+    ...paths.configurationFiles.map(({ label, path }): [string, string] => [label, path]),
+    ['Directorio privado', paths.privateDirectory],
+    ['Fichero de secretos', paths.secretFile],
+    ['Fichero NeDB', paths.databaseFile],
+    ['Directorio de archivos de trabajo', paths.filesDirectory],
+  ];
+  return `<div class="form-grid">${fields
+    .filter((field): field is [string, string] => field[1] !== null)
+    .map(
+      ([label, path]) =>
+        `<div class="form-field"><label>${escape(label)}</label><code>${escape(path)}</code></div>`,
+    )
+    .join('')}</div>`;
+}
+
+type LocalStep = {
+  id: string;
+  title: string;
+  description: string;
+  command: string;
+  checks: string[];
+  manual?: boolean;
+  completed: { time: string; manual: boolean; confirmation?: string } | null;
+};
+type LocalJob = {
+  id: string;
+  step: string;
+  status: 'running' | 'passed' | 'failed';
+  error: string | null;
+  startedAt: string;
+  finishedAt?: string;
+  process?: string;
+};
+type LocalState = {
+  csrf: string;
+  publicOnly: boolean;
+  process: string;
+  checkout: {
+    root: string;
+    branch: string;
+    sha: string;
+    revision: string;
+    dirty: boolean;
+    dependencies: boolean;
+    node: string;
+    error: string | null;
+  };
+  config: null | {
+    project: string;
+    environment: string;
+    url: string;
+    host: string;
+    port: number;
+    basePath: string;
+    apiBase: string;
+    authConfigured: boolean;
+    requiredSecrets: string[];
+    providers: Record<string, string>;
+    paths?: ConfigurationPaths;
+  };
+  built: null | { environment: string; revision: string };
+  application: { running: boolean; stopping: boolean; url: string | null };
+  steps: LocalStep[];
+  job: LocalJob | null;
+  logs: { time: string; text: string; kind: string }[];
+  terminal: TerminalStream;
+  history: LocalJob[];
+};
+let data: LocalState | null = null;
+let error = '',
+  pending = false,
+  selected = 'prepare',
+  poll: ReturnType<typeof setTimeout>;
+let redraw: () => void = () => {};
+let icon: (name: string) => string = () => '';
+let escape: (value: string) => string = (value) => value;
+let isLocal: () => boolean = () => false;
+const cleared = new Set<string>();
+const processLabels: Record<string, string> = {
+  test: 'Test',
+  install: 'Primera instalación',
+  update: 'Actualización',
+};
+export function localContext() {
+  return {
+    branch: data?.checkout.branch || 'desconocida',
+    running: Boolean(data?.application.running),
+    busy: pending || data?.job?.status === 'running',
+    failed: data?.job?.status === 'failed',
+  };
+}
+export function setupLocal(options: {
+  redraw: () => void;
+  icon: (name: string) => string;
+  escape: (value: string) => string;
+  isLocal: () => boolean;
+}) {
+  ({ redraw, icon, escape, isLocal } = options);
+  let size = '',
+    timer: ReturnType<typeof setTimeout>;
+  setupTerminal((cols, rows) => {
+    const next = `${cols}/${rows}`;
+    if (next === size) return;
+    size = next;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!data) return;
+      void fetch('/api/local/resize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': data.csrf },
+        body: JSON.stringify({
+          cols: String(Math.max(20, Math.min(300, cols))),
+          rows: String(Math.max(2, Math.min(120, rows))),
+        }),
+      }).catch(() => {
+        size = '';
+      });
+    }, 150);
+  }, isLocal);
+  void refreshLocal();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshLocal();
+  });
+}
+export async function refreshLocal() {
+  clearTimeout(poll);
+  try {
+    const response = await fetch('/api/local/state', { cache: 'no-store' });
+    if (!response.ok) throw new Error('No se pudo consultar el asistente local.');
+    const next: LocalState = await response.json();
+    const changed = JSON.stringify(next) !== JSON.stringify(data) || Boolean(error);
+    data = next;
+    error = '';
+    if (!data.steps.some((s) => s.id === selected))
+      selected = data.steps.find((s) => !s.completed)?.id || data.steps[0].id;
+    if (
+      changed &&
+      isLocal() &&
+      !document.querySelector('[data-deployment-form], [data-runtime-editor]')
+    )
+      redraw();
+  } catch {
+    error = 'No se puede conectar con el asistente. Arráncalo o comprueba su terminal.';
+    if (isLocal()) redraw();
+  } finally {
+    poll = setTimeout(() => void refreshLocal(), data?.job?.status === 'running' ? 1000 : 5000);
+  }
+}
+async function post(path: string, body: Record<string, string>) {
+  if (pending || !data) return;
+  pending = true;
+  error = '';
+  redraw();
+  try {
+    const response = await fetch(`/api/local/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': data.csrf },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo completar la solicitud.');
+    await refreshLocal();
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : 'Error de conexión.';
+  } finally {
+    pending = false;
+    if (isLocal()) redraw();
+  }
+}
+const busy = () => pending || data?.job?.status === 'running';
+function applicationLink() {
+  return data?.config
+    ? `<a class="button quiet" href="${escape(data.config.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>`
+    : '';
+}
+function heading() {
+  if (!data) return `<div class="notice">${error || 'Consultando el checkout local…'}</div>`;
+  const c = data.checkout;
+  return `<header class="workspace-heading"><span class="field-label">CHECKOUT ACTUAL</span><div class="local-controls"><button class="button quiet" data-local-refresh ${busy() ? 'disabled' : ''}>${icon('refresh')}Refrescar</button>${data.config ? `<button class="button quiet" data-local-control="${data.application.running ? 'stop' : 'start'}" ${busy() ? 'disabled' : ''}>${icon(data.application.running ? 'stop' : 'play')}${data.application.running ? 'Detener aplicación' : 'Arrancar aplicación'}</button>` : ''}${applicationLink()}<span class="badge ${data.application.running ? 'ok' : ''}">${data.application.running ? 'EN MARCHA' : 'LOCAL'}</span></div></header>
+  <div class="target-strip"><div class="target-identity">${icon('monitor')}<div><strong>${escape(deploymentProfile('local').label || data.config?.project || 'Repositorio local')} <span class="badge accent">${escape(c.branch)}</span></strong><code>${escape(c.root)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(c.branch)}</button></div>
+  ${error ? `<div class="notice production" role="alert">${escape(error)}</div>` : ''}${c.error ? `<div class="notice production">${escape(c.error)}</div>` : c.branch === '(HEAD separado)' ? '<div class="notice production">Selecciona una rama Git antes de desplegar.</div>' : ''}`;
+}
+function processView() {
+  if (!data) return '';
+  const s = data.steps.find((s) => s.id === selected) || data.steps[0];
+  const index = data.steps.indexOf(s);
+  const next = s.completed ? data.steps[index + 1] : undefined;
+  const blocked = data.steps.slice(0, index).some((s) => !s.completed);
+  const publicChoice = s.id === 'private' && s.completed?.confirmation === 'public';
+  const privatePending = s.id === 'accept' && (data.publicOnly || !data.config?.authConfigured);
+  const count = data.steps.filter((s) => s.completed).length;
+  const activeJob = data.job?.step === s.id ? data.job : null;
+  return `<div class="overview"><div class="overview-cell"><div class="meta-label">${icon('branch')}Origen local</div><div class="meta-value">${escape(data.checkout.branch)} <span class="badge">${data.checkout.dirty ? 'Con cambios' : 'Limpio'}</span></div></div><div class="overview-cell"><div class="meta-label">${icon('file')}Revisión del checkout</div><div class="meta-value" title="${escape(data.checkout.revision)}"><code>${escape(data.checkout.sha.slice(0, 12))}${data.checkout.dirty ? '-dirty' : ''}</code></div></div><div class="overview-cell"><div class="meta-label">${icon('check')}Build verificado</div><div class="meta-value"><code>${data.built ? escape(data.built.revision.slice(0, 12)) + (data.built.revision.endsWith('-dirty') ? '-dirty' : '') : 'Pendiente'}</code></div></div></div>
+  <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${data.steps.length} pasos</span></h2><div class="segmented" aria-label="Proceso local">${Object.entries(
+    processLabels,
+  )
+    .map(
+      ([key, label]) =>
+        `<button data-local-process="${key}" aria-pressed="${data!.process === key}" class="${data!.process === key ? 'active' : ''}" ${busy() ? 'disabled' : ''}>${label}</button>`,
+    )
+    .join('')}</div></div>
+  <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[data.process]}</span><span>EJECUCIÓN LOCAL</span></div><div class="step-list">${data.steps.map((step, i) => `<button class="step ${step.id === s.id ? 'selected' : ''} ${step.completed ? 'done' : ''}" data-local-step="${step.id}" aria-current="${step.id === s.id ? 'step' : 'false'}"><span class="step-number">${step.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(step.title)}</strong><small>${step.completed ? (step.completed.confirmation === 'public' ? 'Solo saludo público' : step.completed.manual ? 'Confirmado por el usuario' : 'Completado') : step.manual ? 'Confirmación del usuario' : data!.job?.status === 'running' && data!.job.step === step.id ? 'En ejecución…' : 'Comando / comprobación'}</small></span>${icon(step.id === s.id ? 'chevron' : step.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso local"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
+  <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${s.manual ? 'warn' : 'accent'}">${s.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${String(data.steps.length).padStart(2, '0')}</div><h2>${escape(s.title)}</h2><p class="detail-description">${escape(s.description)}</p>${s.checks.map((check) => `<div class="check-row">${icon(s.completed && !publicChoice ? 'check' : 'info')}${escape(check)}<span class="badge">${publicChoice ? 'pendiente' : s.completed ? (s.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}
+  <div class="command-block"><div class="command-label"><span>Operación del asistente</span><span>${s.manual ? 'MANUAL' : 'REAL'}</span></div><code><span class="prompt">${s.manual ? '↗' : '$'}</span>${escape(s.command)}</code></div>
+  ${activeJob?.status === 'failed' ? `<div class="notice production" role="alert">${escape(activeJob.error || 'El paso ha fallado.')}</div>` : blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}
+  ${privatePending ? '<div class="notice">El saludo público está disponible. Para aceptar el flujo privado, configura OAuth y los secretos y vuelve a arrancar la aplicación.</div>' : ''}<div class="detail-actions">${next ? `<button class="button primary" data-local-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}<button class="button ${s.completed ? 'quiet' : 'primary'} ${busy() ? 'running' : ''}" data-local-run="${s.id}" ${busy() || blocked || privatePending || Boolean(data.checkout.error) || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' ? 'disabled' : ''}>${icon(busy() ? 'refresh' : s.manual ? 'check' : 'play')}${busy() ? 'Operación en curso…' : s.completed ? 'Repetir paso' : s.manual ? 'Revisar y confirmar' : 'Ejecutar este paso'}</button>${applicationLink()}</div><div class="workflow-note">${icon('lock')}${data.publicOnly ? 'Modo público: sin configuración privada ni credenciales heredadas.' : 'Edita el fichero configurado en Local → Secretos.'}</div></div></section></div>`;
+}
+function configView() {
+  return (
+    renderRuntimeConfiguration('local', Boolean(busy()) || Boolean(data?.application.running)) +
+    renderDeploymentConfiguration(
+      'local',
+      {},
+      Boolean(busy()) || Boolean(data?.application.running),
+    )
+  );
+}
+function secretsView() {
+  return renderLocalVault();
+}
+function historyView() {
+  return `<h2 class="section-title">Historial local</h2><section class="panel">${
+    data?.history.length
+      ? `<table class="history-table"><thead><tr><th>Hora</th><th>Proceso / paso</th><th>Resultado</th></tr></thead><tbody>${[
+          ...data.history,
+        ]
+          .reverse()
+          .map(
+            (job) =>
+              `<tr><td>${escape(new Date(job.startedAt).toLocaleTimeString('es-ES'))}</td><td>${escape(processLabels[job.process!] || 'Control')} / ${escape(job.step)}</td><td><span class="badge ${job.status === 'passed' ? 'ok' : 'warn'}">${job.status === 'passed' ? 'Completado' : 'Falló'}</span>${job.error ? `<small>${escape(job.error)}</small>` : ''}</td></tr>`,
+          )
+          .join('')}</tbody></table>`
+      : '<div class="empty-state">Todavía no has ejecutado pasos locales.</div>'
+  }</section>`;
+}
+export function renderLocal(view: string) {
+  return (
+    heading() +
+    (
+      { process: processView, config: configView, secrets: secretsView, history: historyView }[
+        view
+      ] || processView
+    )()
+  );
+}
+export function localConsole(tab: string) {
+  if (tab === 'output')
+    return '<div id="local-terminal" aria-label="Terminal de salida local"></div>';
+  const logs =
+    tab === 'checks'
+      ? data?.steps.map((s) => ({
+          time: '',
+          text: `${s.completed ? '✓' : '·'} ${s.title}: ${s.completed ? (s.completed.manual ? 'confirmación del usuario' : 'completado') : 'pendiente'}`,
+          kind: s.completed ? 'success' : '',
+        }))
+      : tab === 'activity'
+        ? data?.history.map((job) => ({
+            time: new Date(job.startedAt).toLocaleTimeString('es-ES'),
+            text: `${job.step}: ${job.status}${job.error ? ' · ' + job.error : ''}`,
+            kind: job.status === 'failed' ? 'warn' : '',
+          }))
+        : data?.logs;
+  return (
+    (logs || [])
+      .filter((l) => !cleared.has(l.time + l.text))
+      .map(
+        (l) =>
+          `<div class="log-line"><span class="log-time">${escape(l.time)}</span><span class="log-text ${escape(l.kind)}">${escape(l.text)}</span></div>`,
+      )
+      .join('') ||
+    '<div class="log-line"><span class="log-text">Sin salida. Ejecuta un paso para ver su resultado.</span></div>'
+  );
+}
+export function clearLocalConsole() {
+  for (const l of data?.logs || []) cleared.add(l.time + l.text);
+  clearTerminal(data?.terminal);
+}
+export function mountLocalTerminal() {
+  mountTerminal(data?.terminal);
+}
+export async function localClick(button: HTMLButtonElement): Promise<boolean> {
+  const d = button.dataset;
+  if (d.localRefresh !== undefined) {
+    await refreshLocal();
+    return true;
+  }
+  if (d.localStep) {
+    selected = d.localStep;
+    redraw();
+    return true;
+  }
+  if (d.localProcess) {
+    selected = 'prepare';
+    await post('process', { process: d.localProcess });
+    return true;
+  }
+  if (d.localControl) {
+    await post('control', { action: d.localControl });
+    return true;
+  }
+  if (d.localRun) {
+    if (['private', 'accept'].includes(d.localRun)) {
+      const modal = document.querySelector<HTMLDialogElement>('#modal')!;
+      const isPrivate = d.localRun === 'private';
+      modal.innerHTML = `<h2 id="modal-title">${isPrivate ? 'Acceso privado' : 'Aceptación funcional'}</h2>${isPrivate ? '<p>Prepara el sobre en Local → Secretos o con la CLI. Selecciona el YAML privado y las rutas en Configuración. La contraseña validada en Secretos se recuerda en el fichero cifrado de despliegue; vuelve a arrancar la aplicación si cambia.</p>' : '<p>Comprueba en la aplicación login, nota, fichero y HMAC. Detén y arranca el proceso propio desde el asistente y comprueba persistencia, logout y nuevo login antes de confirmar.</p>'}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button>${isPrivate ? '<button class="button quiet" data-local-confirm="public" data-local-confirm-step="private">Continuar solo con el saludo público</button><button class="button primary" data-local-confirm="prepared" data-local-confirm-step="private">Acceso privado preparado</button>' : '<button class="button primary" data-local-confirm="verified" data-local-confirm-step="accept">He comprobado el flujo y la persistencia</button>'}</div>`;
+      modal.showModal();
+    } else await post('run', { step: d.localRun });
+    return true;
+  }
+  if (d.localConfirm && d.localConfirmStep) {
+    document.querySelector<HTMLDialogElement>('#modal')!.close();
+    await post('run', { step: d.localConfirmStep, confirmation: d.localConfirm });
+    return true;
+  }
+  return false;
+}

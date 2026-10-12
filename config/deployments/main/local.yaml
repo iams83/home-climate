@@ -1,0 +1,4 @@
+# Se ejecuta el checkout actual. Los nombres NeDB siguen separados por entorno.
+app:
+  publicUrl: http://localhost:3000
+  basePath: /

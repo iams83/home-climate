@@ -1,0 +1,4 @@
+# URL ilustrativa de producción; usar una instalación y datos distintos de dev.
+app:
+  publicUrl: https://web-template-project.example.com
+  basePath: /

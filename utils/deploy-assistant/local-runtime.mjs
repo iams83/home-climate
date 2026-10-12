@@ -1,0 +1,746 @@
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readFile, access, realpath } from 'node:fs/promises';
+import { resolve, dirname, delimiter } from 'node:path';
+import { createServer } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import { smoke } from '../../scripts/smoke.mjs';
+import { createTerminalJournal, terminalDimensions, runPtyCommand } from './terminal-runtime.mjs';
+import { deploymentEnvironment, localProfileEnvironment } from './deployment-runtime.mjs';
+
+const exec = promisify(execFile);
+const here = import.meta.dirname;
+const exists = async (path) => {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+export class LocalError extends Error {
+  constructor(message, status = 409) {
+    super(message);
+    this.status = status;
+  }
+}
+// Build/test children have no ambient credentials, private catalogs or integration DB switches.
+export function publicEnvironment(source = process.env) {
+  const allowed =
+    /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|programfiles|programfiles\(x86\)|lang|lc_all|term|ci)$/i;
+  return Object.fromEntries(Object.entries(source).filter(([key]) => allowed.test(key)));
+}
+export async function npmCli(env) {
+  const bases = [dirname(process.execPath), ...(env.PATH || env.Path || '').split(delimiter)];
+  const candidates = bases.flatMap((base) => [
+    resolve(base, 'node_modules/npm/bin/npm-cli.js'),
+    resolve(base, '../lib/node_modules/npm/bin/npm-cli.js'),
+  ]);
+  for (const base of bases) {
+    try {
+      const executable = await realpath(
+        resolve(base, process.platform === 'win32' ? 'npm.cmd' : 'npm'),
+      );
+      candidates.push(resolve(dirname(executable), 'npm-cli.js'));
+    } catch {
+      /* try the next known npm layout */
+    }
+  }
+  for (const path of candidates) if (await exists(path)) return path;
+  throw new LocalError('No se encuentra npm. Instala Node con npm y reinicia el asistente.');
+}
+export async function gitCheckout(root, env) {
+  const git = async (...args) =>
+    (
+      await exec('git', args, {
+        cwd: root,
+        env,
+        encoding: 'utf8',
+        timeout: 10000,
+        maxBuffer: 2 ** 20,
+      })
+    ).stdout.trim();
+  try {
+    const branch = await git('branch', '--show-current');
+    const sha = await git('rev-parse', '--verify', 'HEAD');
+    const dirty = Boolean(await git('status', '--porcelain', '--untracked-files=normal'));
+    if (!/^[a-f0-9]{40,64}$/.test(sha)) throw new Error();
+    return {
+      branch: branch || '(HEAD separado)',
+      sha,
+      dirty,
+      revision: sha + (dirty ? '-dirty' : ''),
+    };
+  } catch {
+    throw new LocalError('No se pudo consultar Git. Usa un checkout con commits y Git en PATH.');
+  }
+}
+const definitions = {
+  prepare: {
+    id: 'prepare',
+    title: 'Comprobar el checkout',
+    description:
+      'Comprueba Node, Git, rama y dependencias. Se trabaja con el contenido actual, incluidos cambios sin commit.',
+    command: 'node --version · git branch --show-current',
+    checks: ['Node ≥ 22.16', 'Rama Git: main → main; otras → dev', 'Raíz del repositorio fija'],
+  },
+  dependencies: {
+    id: 'dependencies',
+    title: 'Instalar dependencias',
+    description:
+      'Ejecuta npm ci con el lockfile. Reinstala node_modules; no modifica los datos privados.',
+    command: 'npm ci',
+    checks: ['Lockfile disponible', 'Aplicación detenida'],
+  },
+  build: {
+    id: 'build',
+    title: 'Construir la aplicación',
+    description:
+      'Compila frontend y backend desde este checkout y guarda el entorno y la revisión Git.',
+    command: 'npm run build',
+    checks: ['Dependencias disponibles', 'Aplicación detenida'],
+  },
+  config: {
+    id: 'config',
+    title: 'Validar configuración local',
+    description:
+      'Valida el perfil compuesto y muestra solo su proyección pública. No abre el sobre de secretos.',
+    command: 'loadConfig · destino local',
+    checks: ['Build de la rama actual', 'URL y puerto de loopback'],
+  },
+  private: {
+    id: 'private',
+    title: 'Preparar acceso privado',
+    description:
+      'Para login y HMAC, configura OAuth en el YAML privado y selecciona sus rutas en Configuración. Abre o crea el sobre en Secretos; su contraseña se recordará para el runtime. Puedes continuar solo con el saludo público.',
+    command: 'Consulta docs/desarrollo-local.md',
+    manual: true,
+    checks: ['Configuración OAuth', 'Fichero cifrado y variables del runtime preparados'],
+  },
+  tests: {
+    id: 'tests',
+    title: 'Ejecutar las pruebas',
+    description:
+      'Ejecuta las pruebas de aplicación y proveedores con sus datos de prueba; la integración SQL externa queda desactivada.',
+    command: 'node scripts/test.mjs app',
+    checks: ['Build verificado', 'Sin credenciales heredadas'],
+  },
+  start: {
+    id: 'start',
+    title: 'Arrancar la aplicación',
+    description:
+      'Inicia Node con el perfil local. Se comprueba el puerto antes de arrancar; solo se controla el proceso creado por este asistente.',
+    command: 'startServer · runtime Node',
+    checks: ['Puerto libre', 'Identidad del build vigente'],
+  },
+  smoke: {
+    id: 'smoke',
+    title: 'Comprobar frontend y API',
+    description:
+      'Comprueba hello, health, sesión pública, errores, identidad de frontend/backend y assets. No valida login ni persistencia.',
+    command: 'smoke(URL, proyecto, entorno, revisión)',
+    checks: ['Proceso propio disponible', 'Identidad esperada del build'],
+  },
+  accept: {
+    id: 'accept',
+    title: 'Aceptar el flujo funcional',
+    description:
+      'Abre la aplicación. Comprueba login, nota, fichero y HMAC; detén y arranca con los controles del asistente y confirma persistencia, logout y nuevo login. La confirmación se registra como evidencia manual.',
+    command: 'Login → nota → fichero → HMAC → reinicio',
+    manual: true,
+    checks: ['Smoke público correcto', 'Comprobación manual del usuario'],
+  },
+  stop: {
+    id: 'stop',
+    title: 'Detener la aplicación',
+    description:
+      'Detiene exclusivamente el proceso creado por el asistente antes de recompilar. Si otro proceso ocupa el puerto, debes detenerlo desde su terminal.',
+    command: 'Parada del proceso propio',
+    checks: ['No se detienen procesos ajenos'],
+  },
+};
+const plans = {
+  install: ['prepare', 'dependencies', 'build', 'config', 'private', 'start', 'smoke', 'accept'],
+  update: ['prepare', 'stop', 'build', 'config', 'private', 'start', 'smoke', 'accept'],
+  test: ['prepare', 'stop', 'build', 'config', 'tests', 'start', 'smoke', 'accept'],
+};
+
+export function createLocalController({
+  root,
+  env = process.env,
+  publicOnly = false,
+  runner,
+  checkout = gitCheckout,
+  configReader,
+  smokeCheck = smoke,
+} = {}) {
+  const safeEnv = publicEnvironment(env);
+  // Values stay in child-process memory; they are never included in API snapshots or logs.
+  const profiles = new Map();
+  let resetWhileRunning = false;
+  const profile = () => profiles.get(deploymentEnvironment(info?.branch)) || {};
+  const profileEnv = () => ({
+    ...safeEnv,
+    ...(publicOnly ? {} : localProfileEnvironment(profile(), root)),
+  });
+  let processKind = 'install',
+    job = null,
+    application = null,
+    stopping = false,
+    closing = false;
+  let info = null,
+    config = null,
+    built = null;
+  let buildRequired = false;
+  let completed = new Map(),
+    records = [],
+    logs = [],
+    currentChild = null;
+  const terminal = createTerminalJournal();
+  let terminalSize = { cols: 120, rows: 24 };
+  const log = (text, kind = '') => {
+    logs.push({
+      time: new Date().toLocaleTimeString('es-ES'),
+      text: String(text).slice(0, 4000),
+      kind,
+    });
+    if (logs.length > 300) logs.shift();
+    const color = { accent: '36', success: '32', warn: '33' }[kind] || '0';
+    terminal.append(`\x1b[0m\r\n\x1b[${color}m${String(text).slice(0, 4000)}\x1b[0m\r\n`);
+  };
+  const run =
+    runner ||
+    (async (file, args, options = {}) => {
+      if (options.output && !options.capture) {
+        if (closing) throw new LocalError('El asistente se está deteniendo.');
+        let owned;
+        try {
+          return await runPtyCommand(file, args, {
+            cwd: root,
+            env: options.env || safeEnv,
+            size: terminalSize,
+            output: (text) => terminal.append(text),
+            started: (child) => {
+              owned = child;
+              currentChild = child;
+              if (closing) void terminate(child);
+            },
+            timeout: options.timeout,
+          });
+        } catch (error) {
+          throw new LocalError(
+            error.message === 'timeout'
+              ? 'El comando agotó su tiempo de ejecución.'
+              : /^exit:\d+$/.test(error.message)
+                ? `El comando terminó con código ${error.message.slice(5)}. Revisa la salida y vuelve a intentarlo.`
+                : 'No se pudo iniciar la terminal. Ejecuta npm ci --prefix utils/deploy-assistant y comprueba Node y permisos.',
+          );
+        } finally {
+          if (currentChild === owned) currentChild = null;
+        }
+      }
+      return await new Promise((resolveRun, reject) => {
+        if (closing) {
+          reject(new LocalError('El asistente se está deteniendo.'));
+          return;
+        }
+        const child = spawn(file, args, {
+          cwd: root,
+          env: options.env || safeEnv,
+          shell: false,
+          windowsHide: true,
+          detached: process.platform !== 'win32',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        currentChild = child;
+        let stdout = '';
+        let timedOut = false;
+        const timer = setTimeout(
+          () => {
+            timedOut = true;
+            void terminate(child);
+          },
+          options.timeout || 30 * 60 * 1000,
+        );
+        const consume = (chunk) => {
+          if (options.capture) {
+            stdout += chunk;
+            if (stdout.length > 65536) void terminate(child);
+            return;
+          }
+        };
+        child.stdout.on('data', consume);
+        child.stderr.on('data', options.capture ? () => {} : consume);
+        child.once('error', () => {
+          clearTimeout(timer);
+          currentChild = null;
+          reject(new LocalError('No se pudo iniciar el comando. Comprueba Node, npm y permisos.'));
+        });
+        child.once('close', (code) => {
+          clearTimeout(timer);
+          if (currentChild === child) currentChild = null;
+          if (code !== 0 || timedOut)
+            reject(
+              new LocalError(
+                timedOut
+                  ? 'El comando agotó su tiempo de ejecución.'
+                  : `El comando terminó con código ${code ?? 'interrumpido'}. Revisa la salida y vuelve a intentarlo.`,
+              ),
+            );
+          else resolveRun(stdout);
+        });
+      });
+    });
+  async function terminate(child) {
+    if (!child || child.exitCode !== null || child.signalCode) return;
+    if (process.platform === 'win32') {
+      // PID is obtained from our own child, never from an HTTP argument or port scan.
+      await exec('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        env: safeEnv,
+        windowsHide: true,
+      }).catch(() => {});
+    } else {
+      if (child.resize && child.connected) {
+        child.send({ type: 'stop' }, () => {});
+        return;
+      }
+      try {
+        process.kill(-child.pid, 'SIGTERM');
+      } catch {
+        child.kill('SIGTERM');
+      }
+    }
+  }
+  async function identity() {
+    const [environment, revision] = await Promise.all([
+      readFile(resolve(root, '.generated/ENVIRONMENT'), 'utf8'),
+      readFile(resolve(root, '.generated/REVISION'), 'utf8'),
+    ]).catch(() => {
+      throw new LocalError('Falta un build completo. Ejecuta Construir la aplicación.');
+    });
+    if (
+      !['dev', 'main'].includes(environment.trim()) ||
+      !/^[a-f0-9]{40,64}(-dirty)?$/.test(revision.trim())
+    )
+      throw new LocalError('Identidad compilada inválida. Recompila.');
+    return { environment: environment.trim(), revision: revision.trim() };
+  }
+  async function refresh() {
+    try {
+      const next = { ...(await checkout(root, safeEnv)), error: null };
+      if (info && (next.branch !== info.branch || next.revision !== info.revision)) {
+        completed.clear();
+        built = null;
+        buildRequired = true;
+        if (!application) config = null;
+        log('El checkout ha cambiado. Repite el proceso desde la comprobación inicial.', 'warn');
+      }
+      info = next;
+    } catch (error) {
+      info = {
+        branch: 'desconocida',
+        sha: '',
+        dirty: false,
+        revision: '',
+        error: error instanceof LocalError ? error.message : 'No se pudo consultar el checkout.',
+      };
+    }
+    info.node = process.versions.node;
+    info.dependencies = await exists(resolve(root, 'node_modules/typescript/bin/tsc'));
+    info.root = root;
+  }
+  const requireBranch = () => {
+    if (info?.error) throw new LocalError(info.error);
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    if (major < 22 || (major === 22 && minor < 16))
+      throw new LocalError('Necesitas Node 22.16 o superior.');
+    if (!deploymentEnvironment(info.branch))
+      throw new LocalError('Selecciona una rama Git antes de desplegar.');
+  };
+  const childEnv = () => ({
+    ...profileEnv(),
+    WEB_TEMPLATE_ROOT: root,
+    WEB_TEMPLATE_DESTINATION: 'local',
+    WEB_TEMPLATE_ENVIRONMENT: deploymentEnvironment(info.branch),
+    APP_REVISION: info.revision,
+  });
+  async function validate() {
+    if (buildRequired)
+      throw new LocalError('Debes completar un build correcto antes de continuar.');
+    const artifact = await identity();
+    if (
+      artifact.environment !== deploymentEnvironment(info.branch) ||
+      artifact.revision !== info.revision
+    )
+      throw new LocalError('El build no corresponde al checkout. Vuelve a construir.');
+    const publicConfig = configReader
+      ? await configReader()
+      : JSON.parse(
+          await run(process.execPath, [resolve(here, 'config-worker.mjs'), root], {
+            env: childEnv(),
+            capture: true,
+            timeout: 15000,
+          }),
+        );
+    if (publicConfig.error) throw new LocalError(publicConfig.error);
+    config = publicConfig;
+    built = artifact;
+    return config;
+  }
+  async function stop() {
+    if (!application) {
+      log('No hay un proceso propio que detener.');
+      return;
+    }
+    stopping = true;
+    const child = application;
+    await new Promise((resolveStop) => {
+      const timer = setTimeout(() => {
+        void terminate(child);
+      }, 5000);
+      child.once('close', () => {
+        clearTimeout(timer);
+        resolveStop();
+      });
+      if (child.connected) child.send('stop', () => {});
+      else void terminate(child);
+    });
+    if (application === child) application = null;
+    if (resetWhileRunning) {
+      config = null;
+      resetWhileRunning = false;
+    }
+    stopping = false;
+    completed.delete('start');
+    completed.delete('smoke');
+    completed.delete('accept');
+    log('Aplicación detenida.');
+  }
+  async function start() {
+    if (application) throw new LocalError('La aplicación ya está arrancada.');
+    await validate();
+    await new Promise((resolvePort, reject) => {
+      const probe = createServer();
+      probe.once('error', () =>
+        reject(
+          new LocalError(
+            `El puerto ${config.port} está ocupado o no puede abrirse. No se ha detenido ningún proceso.`,
+          ),
+        ),
+      );
+      probe.listen(config.port, config.host, () => probe.close(resolvePort));
+    });
+    const runtimeEnv = { ...childEnv() };
+    if (!publicOnly && profile()['secrets.password']) {
+      // Resolve the key variable privately; custom providers may name it differently.
+      const result = JSON.parse(
+        await run(process.execPath, [resolve(here, 'config-worker.mjs'), root, 'secret-key'], {
+          env: childEnv(),
+          capture: true,
+          timeout: 15000,
+        }),
+      );
+      if (result.keyEnv) runtimeEnv[result.keyEnv] = profile()['secrets.password'];
+    }
+    if (closing) throw new LocalError('El asistente se está deteniendo.');
+    const child = spawn(process.execPath, [resolve(here, 'application-worker.mjs'), root], {
+      cwd: root,
+      env: runtimeEnv,
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    application = child;
+    child.once('close', () => {
+      if (application === child) application = null;
+      completed.delete('start');
+      completed.delete('smoke');
+      completed.delete('accept');
+      if (!stopping && !closing)
+        log(
+          'La aplicación se ha detenido. Revisa su configuración desde la terminal privada.',
+          'warn',
+        );
+    });
+    await new Promise((resolveReady, reject) => {
+      const timer = setTimeout(() => {
+        void terminate(child);
+        reject(
+          new LocalError(
+            'La aplicación no ha confirmado el arranque. Revisa su configuración privada.',
+          ),
+        );
+      }, 15000);
+      const failed = () => {
+        clearTimeout(timer);
+        reject(
+          new LocalError(
+            'No se pudo arrancar la aplicación. Revisa el perfil y las credenciales desde tu terminal privada.',
+          ),
+        );
+      };
+      child.once('error', failed);
+      child.once('exit', failed);
+      child.on('message', (message) => {
+        if (message?.ready) {
+          clearTimeout(timer);
+          resolveReady();
+        } else if (message?.failed) failed();
+      });
+    });
+    log(`Aplicación disponible en ${config.url}.`, 'success');
+  }
+  async function perform(id, body) {
+    if (id === 'stop') {
+      await stop();
+      return;
+    }
+    await refresh();
+    if (closing) throw new LocalError('El asistente se está deteniendo.');
+    requireBranch();
+    if (['dependencies', 'build', 'tests'].includes(id) && application)
+      throw new LocalError('Detén la aplicación propia antes de instalar, compilar o probar.');
+    if (id === 'prepare') {
+      log(`Node ${info.node} · ${info.branch} · ${info.revision}`);
+      if (!(await exists(resolve(root, 'package-lock.json'))))
+        throw new LocalError('Falta package-lock.json.');
+      if (processKind !== 'install' && !info.dependencies)
+        throw new LocalError('Faltan dependencias. Usa Primera instalación para ejecutar npm ci.');
+    } else if (id === 'dependencies' || id === 'build') {
+      const cli = await npmCli(safeEnv);
+      if (id === 'build' && !info.dependencies)
+        throw new LocalError('Instala las dependencias antes de construir.');
+      built = null;
+      config = null;
+      buildRequired = true;
+      for (const step of ['config', 'tests', 'start', 'smoke', 'accept']) completed.delete(step);
+      if (profileEnv().WEB_TEMPLATE_PRIVATE_CONFIG)
+        log(
+          'La salida del build privado se omite; se mostrará el resultado y su código de salida.',
+        );
+      await run(process.execPath, [cli, ...(id === 'dependencies' ? ['ci'] : ['run', 'build'])], {
+        env: { ...childEnv(), npm_execpath: cli },
+        output: !profileEnv().WEB_TEMPLATE_PRIVATE_CONFIG,
+      });
+      if (id === 'build') {
+        await refresh();
+        const artifact = await identity();
+        if (
+          artifact.environment !== deploymentEnvironment(info.branch) ||
+          artifact.revision !== info.revision
+        )
+          throw new LocalError('El checkout cambió durante el build. Vuelve a construir.');
+        built = artifact;
+        buildRequired = false;
+        log(`Build verificado: ${built.environment} · ${built.revision}`, 'success');
+      }
+    } else if (id === 'config') {
+      await validate();
+      log(`Perfil ${config.project} / ${config.environment} / local válido.`, 'success');
+    } else if (id === 'tests') {
+      await validate();
+      await run(process.execPath, [resolve(root, 'scripts/test.mjs'), 'app'], {
+        env: {
+          ...safeEnv,
+          WEB_TEMPLATE_DESTINATION: 'local',
+          WEB_TEMPLATE_ENVIRONMENT: deploymentEnvironment(info.branch),
+          APP_REVISION: built.revision,
+        },
+        output: true,
+      });
+    } else if (id === 'start') await start();
+    else if (id === 'smoke') {
+      if (!application)
+        throw new LocalError('Arranca la aplicación desde el asistente antes del smoke.');
+      await validate();
+      const origin = new URL(config.url).origin;
+      const fetcher = (url, options) => {
+        if (new URL(url).origin !== origin)
+          throw new LocalError('El smoke solo consulta el origen local.');
+        return fetch(url, { ...options, redirect: 'error' });
+      };
+      await smokeCheck(
+        config.url,
+        { project: config.project, environment: built.environment, revision: built.revision },
+        fetcher,
+      );
+      log(
+        'Smoke público correcto: identidad y assets coherentes. El flujo privado queda pendiente.',
+        'success',
+      );
+    } else if (id === 'private') {
+      if (!['public', 'prepared'].includes(body.confirmation))
+        throw new LocalError(
+          'Selecciona acceso privado preparado o continuar solo con el saludo público.',
+          400,
+        );
+      log(
+        body.confirmation === 'prepared'
+          ? 'Usuario: acceso privado preparado (pendiente de verificar en la aplicación).'
+          : 'Usuario: continuar con la demo pública; login y HMAC quedan pendientes.',
+      );
+    } else if (id === 'accept') {
+      if (publicOnly || !config?.authConfigured)
+        throw new LocalError(
+          'El flujo privado sigue pendiente. Selecciona el YAML de OAuth, prepara los secretos y vuelve a arrancar la aplicación.',
+        );
+      if (body.confirmation !== 'verified')
+        throw new LocalError(
+          'Confirma el flujo privado y la persistencia después del reinicio.',
+          400,
+        );
+      log('Usuario: flujo privado y persistencia confirmados. Evidencia manual.', 'success');
+    }
+  }
+  function launch(id, body = {}, control = false) {
+    if (closing || job?.status === 'running')
+      throw new LocalError('Hay una operación en curso. Espera a que termine.');
+    const plan = plans[processKind];
+    if (
+      !control &&
+      (!plan.includes(id) || plan.slice(0, plan.indexOf(id)).some((s) => !completed.has(s)))
+    )
+      throw new LocalError('Completa los pasos anteriores del proceso.');
+    if (control && !['stop', 'start'].includes(id))
+      throw new LocalError('Control desconocido.', 400);
+    if (!control) for (const next of plan.slice(plan.indexOf(id))) completed.delete(next);
+    job = {
+      id: randomUUID(),
+      step: id,
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      error: null,
+    };
+    const active = job;
+    log(`${definitions[id].title}…`, 'accent');
+    void perform(id, body)
+      .then(
+        () => {
+          if (closing) return;
+          active.status = 'passed';
+          completed.set(id, {
+            time: new Date().toLocaleTimeString('es-ES'),
+            manual: Boolean(definitions[id].manual),
+            ...(body.confirmation ? { confirmation: body.confirmation } : {}),
+          });
+          log(`${definitions[id].title}: completado.`, 'success');
+        },
+        (error) => {
+          active.status = 'failed';
+          active.error =
+            error instanceof LocalError
+              ? error.message
+              : 'La operación falló. Revisa configuración, permisos y disponibilidad local.';
+          log(active.error, 'warn');
+        },
+      )
+      .finally(() => {
+        active.finishedAt = new Date().toISOString();
+        records.push({ ...active, process: processKind });
+        if (records.length > 100) records.shift();
+      });
+    return active.id;
+  }
+  async function snapshot() {
+    if (!info || !job || job.status !== 'running') await refresh();
+    return {
+      checkout: info,
+      process: processKind,
+      steps: plans[processKind].map((id) => ({
+        ...definitions[id],
+        completed: completed.get(id) || null,
+      })),
+      job: job && { ...job },
+      application: { running: Boolean(application), stopping, url: config?.url || null },
+      config,
+      built,
+      logs: [...logs],
+      terminal: terminal.snapshot(),
+      history: [...records],
+      publicOnly,
+    };
+  }
+  function select(process) {
+    if (!Object.hasOwn(plans, process)) throw new LocalError('Proceso desconocido.', 400);
+    if (job?.status === 'running') throw new LocalError('Espera a que termine la operación.');
+    if (process === processKind) return;
+    processKind = process;
+    completed = new Map();
+    job = null;
+  }
+  async function close() {
+    closing = true;
+    await terminate(currentChild);
+    await stop();
+  }
+  function resize(cols, rows) {
+    const size = terminalDimensions(cols, rows);
+    if (!size) throw new LocalError('Tamaño de terminal inválido.', 400);
+    terminalSize = size;
+    try {
+      currentChild?.resize?.(size.cols, size.rows);
+    } catch {
+      /* command exited */
+    }
+  }
+  const activity = () => ({ busy: job?.status === 'running', running: Boolean(application) });
+  async function secretFile() {
+    if (publicOnly)
+      throw new LocalError(
+        'El editor del fichero del runtime está desactivado en modo público.',
+        403,
+      );
+    await refresh();
+    requireBranch();
+    // Resolve from the same profile as the application, independently of build identity.
+    // No password or inherited runtime credentials enter this worker.
+    try {
+      const result = await exec(
+        process.execPath,
+        [resolve(here, 'config-worker.mjs'), root, 'secret-file'],
+        {
+          cwd: root,
+          env: childEnv(),
+          windowsHide: true,
+          timeout: 15000,
+          maxBuffer: 65536,
+        },
+      );
+      return JSON.parse(result.stdout).path;
+    } catch {
+      throw new LocalError(
+        'No se pudo resolver el fichero configurado. Compila la aplicación y revisa el perfil local desde tu terminal privada.',
+      );
+    }
+  }
+  function configure(environment, values) {
+    const resetting = !Object.values(values).some(Boolean);
+    if (activity().busy || (activity().running && !resetting))
+      throw new LocalError(
+        'Detén la aplicación y espera a que termine la operación antes de aplicar la configuración.',
+      );
+    profiles.set(environment, values);
+    completed.clear();
+    built = null;
+    if (activity().running) resetWhileRunning = true;
+    else config = null;
+    buildRequired = true;
+  }
+  function setSecretPassword(environment, password) {
+    profiles.set(environment, {
+      ...(profiles.get(environment) || {}),
+      'secrets.password': password,
+    });
+  }
+  return {
+    snapshot,
+    select,
+    launch,
+    resize,
+    close,
+    activity,
+    secretFile,
+    configure,
+    setSecretPassword,
+  };
+}

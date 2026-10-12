@@ -1,0 +1,639 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, symlink } from 'node:fs/promises';
+import { resolve, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  validateTarget,
+  packageManifest,
+  comparePackage,
+  uploadPackage,
+  connectOptions,
+  defaultSftp,
+  probeFingerprint,
+} from '../utils/deploy-assistant/sftp-runtime.mjs';
+import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
+import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
+import {
+  downloadSecrets,
+  uploadSecrets,
+  remoteSecretReference,
+} from '../utils/deploy-assistant/sftp-secrets.mjs';
+import { encryptSecrets, decryptSecrets } from '../apps/backend/dist/secrets.js';
+
+const revision = 'a'.repeat(40);
+const fingerprint = 'SHA256:' + Buffer.alloc(32, 1).toString('base64').replace(/=$/, '');
+const settings = {
+  id: 'dev',
+  name: 'Desarrollo',
+  branch: 'dev',
+  environment: 'dev',
+  host: '127.0.0.1',
+  port: '22',
+  remoteDir: '/app/dev',
+  url: 'https://fixture.example/dev',
+  fingerprint,
+  username: 'fixture-user',
+  password: 'fixture-SFTP-password',
+};
+async function bundle() {
+  const root = await mkdtemp(resolve(tmpdir(), 'dina-fixture-'));
+  const values = {
+    'start.cjs': 'fixture-entry',
+    'package.json': JSON.stringify({ name: 'fixture-project' }),
+    REVISION: revision,
+    ENVIRONMENT: 'dev',
+    'config/base.yaml': 'schemaVersion: 1',
+    'apps/backend/dist/server.js': 'fixture-backend',
+    'apps/frontend/dist/index.html': 'fixture-frontend',
+    'apps/frontend/dist/assets/main.js': 'fixture-asset',
+    'swagger-ui/swagger-ui.css': 'fixture-style',
+  };
+  for (const [path, value] of Object.entries(values)) {
+    const dest = resolve(root, 'release/node', path);
+    await mkdir(dirname(dest), { recursive: true });
+    await writeFile(dest, value);
+  }
+  await mkdir(resolve(root, 'node_modules/typescript/bin'), { recursive: true });
+  await writeFile(resolve(root, 'node_modules/typescript/bin/tsc'), 'fixture');
+  return { root, manifest: await packageManifest(root, { environment: 'dev', revision }) };
+}
+function memorySftp() {
+  const files = new Map(),
+    dirs = new Set(['/', '/app', '/app/dev']),
+    links = new Set(),
+    writes = [],
+    reads = [];
+  const client = {
+    async connect() {},
+    async end() {},
+    async exists(p) {
+      return links.has(p) ? 'l' : dirs.has(p) ? 'd' : files.has(p) ? '-' : false;
+    },
+    async stat(p) {
+      return { size: files.get(p).length };
+    },
+    async get(p, stream) {
+      reads.push(p);
+      stream.end(files.get(p));
+      await new Promise((ok, bad) => {
+        stream.once('finish', ok);
+        stream.once('error', bad);
+      });
+    },
+    async mkdir(p) {
+      let path = '';
+      for (const part of p.split('/').filter(Boolean)) {
+        path += '/' + part;
+        dirs.add(path);
+      }
+    },
+    async put(source, dest) {
+      writes.push(dest);
+      files.set(dest, Buffer.isBuffer(source) ? Buffer.from(source) : await readFile(source));
+    },
+    async rename(source, dest) {
+      if (files.has(dest)) throw new Error('Destination exists');
+      files.set(dest, files.get(source));
+      files.delete(source);
+    },
+    async posixRename(source, dest) {
+      files.set(dest, files.get(source));
+      files.delete(source);
+    },
+    async delete(path) {
+      files.delete(path);
+    },
+  };
+  return { client, files, dirs, links, writes, reads };
+}
+async function settle(controller) {
+  for (let i = 0; i < 500; i++) {
+    const s = await controller.snapshot();
+    if (s.job?.status !== 'running') return s;
+    await delay(10);
+  }
+  throw new Error('fixture timeout');
+}
+async function run(controller, step, body = {}) {
+  controller.launch(step, body);
+  const s = await settle(controller);
+  assert.equal(s.job.status, 'passed', s.job.error);
+  return s;
+}
+async function controllerFixture(t, extras = {}) {
+  const { root, manifest } = await bundle(),
+    memory = memorySftp(),
+    calls = [];
+  const controller = createDinahostingController({
+    root,
+    env: {
+      PATH: process.env.PATH,
+      WEB_TEMPLATE_SECRETS_KEY: 'fixture-private-key',
+      WEB_TEMPLATE_PRIVATE_CONFIG: 'fixture-private-path',
+    },
+    checkout: async () => ({ branch: 'dev', revision, sha: revision, dirty: false }),
+    runner: async (file, args, options) => {
+      calls.push({ file, args, env: options.env });
+    },
+    sftpFactory: async () => memory.client,
+    configReader: async () => ({
+      project: 'fixture-project',
+      environment: 'dev',
+      providers: { database: 'mysql' },
+      requiredSecrets: ['mysql.connection'],
+    }),
+    smokeCheck: async () => {},
+    ...extras,
+  });
+  t.after(() => controller.close());
+  controller.configure(settings);
+  await controller.snapshot();
+  return { controller, memory, root, manifest, calls };
+}
+
+test('Dinahosting: valida destinos separados, producción y rutas sin traversal', () => {
+  assert.equal(validateTarget(settings).remoteDir, '/app/dev');
+  assert.equal(validateTarget({ ...settings, branch: 'feature/preview' }).environment, 'dev');
+  for (const change of [
+    { remoteDir: '/' },
+    { remoteDir: '/app/../data' },
+    { remoteDir: '/app//dev' },
+    { remoteDir: 'app/dev' },
+    { host: 'sftp://fixture' },
+    { port: '0' },
+    { environment: 'main' },
+    { url: 'http://fixture.example' },
+    { url: 'https://user:password@fixture.example' },
+    { fingerprint: 'unknown' },
+    { secretFile: '/app/dev/start.cjs' },
+    { secretFile: '/app/dev/config/secrets.enc.json' },
+    { secretFile: '/private/../secrets.enc.json' },
+    { secretFile: '/private//secrets.enc.json' },
+  ])
+    assert.throws(() => validateTarget({ ...settings, ...change }));
+  assert.equal(
+    validateTarget(settings).secretFile,
+    '/app/dev/.local/dev/dinahosting/secrets.enc.json',
+  );
+  assert.equal(
+    validateTarget({ ...settings, secretFile: '/private/dev/custom.enc.json' }).secretFile,
+    '/private/dev/custom.enc.json',
+  );
+});
+test('Dinahosting: manifest del bundle, identidad, contenido privado y enlaces rechazados', async () => {
+  const { root, manifest } = await bundle();
+  assert.equal(manifest.files.length, 9);
+  await assert.rejects(packageManifest(root, { environment: 'main', revision }), /no corresponde/);
+  await writeFile(resolve(root, 'release/node/config/private.yaml'), 'fixture-private-value');
+  await assert.rejects(packageManifest(root, { environment: 'dev', revision }), /privada/);
+  const second = await bundle();
+  try {
+    await symlink(
+      resolve(second.root, 'release/node/config'),
+      resolve(second.root, 'release/node/config/linked'),
+      'junction',
+    );
+  } catch (error) {
+    if (error.code === 'EPERM') return;
+    throw error;
+  }
+  await assert.rejects(packageManifest(second.root, { environment: 'dev', revision }), /enlazada/);
+});
+test('Dinahosting: comparación por hash, copia verificada, sin borrar extras ni leer privados remotos', async () => {
+  const { manifest } = await bundle(),
+    memory = memorySftp();
+  memory.files.set('/app/dev/start.cjs', Buffer.from('fixture-entry'));
+  memory.files.set('/app/dev/apps/backend/dist/server.js', Buffer.from('fixture-changed'));
+  memory.files.set('/app/dev/.htaccess', Buffer.from('fixture-directives'));
+  memory.files.set('/app/dev/tmp/restart.txt', Buffer.from('fixture-restart'));
+  memory.files.set('/app/dev/secret-fixture.json', Buffer.from('fixture-private'));
+  const plan = await comparePackage(memory.client, settings, manifest);
+  assert.equal(plan.find((f) => f.path === 'start.cjs').action, 'same');
+  assert.equal(plan.find((f) => f.path === 'apps/backend/dist/server.js').action, 'replace');
+  assert.equal(await uploadPackage(memory.client, settings, manifest, plan), 8);
+  assert.equal(memory.writes.at(-1), '/app/dev/REVISION');
+  for (const file of manifest.files)
+    assert.equal(
+      createHash('sha256')
+        .update(memory.files.get('/app/dev/' + file.path))
+        .digest('hex'),
+      file.hash,
+    );
+  assert.equal(memory.files.get('/app/dev/.htaccess').toString(), 'fixture-directives');
+  assert.ok(
+    !memory.reads.some(
+      (p) => p.includes('secret-fixture') || p.includes('.htaccess') || p.includes('/tmp/'),
+    ),
+  );
+});
+test('Dinahosting: invalida plan con cambios remotos del mismo tamaño y bloquea enlaces sin escribir', async () => {
+  const { manifest } = await bundle(),
+    memory = memorySftp();
+  memory.files.set('/app/dev/start.cjs', Buffer.from('fixture-aaaaa'));
+  const plan = await comparePackage(memory.client, settings, manifest);
+  memory.files.set('/app/dev/start.cjs', Buffer.from('fixture-bbbbb'));
+  await assert.rejects(uploadPackage(memory.client, settings, manifest, plan), /ha cambiado/);
+  assert.equal(memory.writes.length, 0);
+  memory.links.add('/app/dev/config');
+  await assert.rejects(comparePackage(memory.client, settings, manifest), /enlace/);
+});
+test('Dinahosting: pasos reales, orden, confirmaciones, exclusión mutua y credenciales fuera de snapshots/comandos', async (t) => {
+  const { controller, memory, calls } = await controllerFixture(t);
+  assert.throws(() => controller.launch('upload'), /anteriores/);
+  await run(controller, 'prepare');
+  await run(controller, 'dependencies');
+  await run(controller, 'build');
+  await run(controller, 'config');
+  controller.launch('hosting');
+  let state = await settle(controller);
+  assert.equal(state.job.status, 'failed');
+  await run(controller, 'hosting', { confirmation: 'confirmed' });
+  await run(controller, 'connect');
+  state = await run(controller, 'compare');
+  const plan = state.comparison.id;
+  await run(controller, 'maintenance', { confirmation: 'confirmed' });
+  controller.launch('upload', { plan: 'wrong', confirmation: 'confirmed' });
+  state = await settle(controller);
+  assert.equal(state.job.status, 'failed');
+  assert.equal(memory.writes.length, 0);
+  state = await run(controller, 'upload', { plan, confirmation: 'confirmed' });
+  await run(controller, 'restart', { confirmation: 'confirmed' });
+  await run(controller, 'smoke');
+  await run(controller, 'accept', { confirmation: 'confirmed' });
+  assert.equal(JSON.stringify(state).includes(settings.password), false);
+  assert.equal(JSON.stringify(calls).includes('fixture-private'), false);
+  controller.forget();
+  state = await controller.snapshot();
+  assert.equal(state.targets[0].hasCredentials, false);
+  assert.equal(state.comparison, null);
+  assert.equal(calls[1].env.WEB_TEMPLATE_DESTINATION, 'dinahosting');
+  assert.equal(calls[1].env.WEB_TEMPLATE_ENVIRONMENT, 'dev');
+});
+test('Dinahosting: test no contiene subida y bloqueo de trabajo o checkout no acredita pasos', async (t) => {
+  let release, started;
+  const running = new Promise((resolve) => (started = resolve));
+  const { controller } = await controllerFixture(t, {
+    runner: async () =>
+      new Promise((ok) => {
+        release = ok;
+        started();
+      }),
+  });
+  controller.select({ process: 'test' });
+  const state = await controller.snapshot();
+  assert.ok(!state.steps.some((s) => ['maintenance', 'upload', 'restart'].includes(s.id)));
+  await run(controller, 'prepare');
+  controller.launch('build');
+  await running;
+  assert.throws(() => controller.configure(settings), /termine/);
+  assert.throws(() => controller.select({ process: 'install' }), /termine/);
+  release();
+  await settle(controller);
+});
+test('Dinahosting HTTP: mismas defensas CSRF, body acotado y credenciales nunca recuperables', async (t) => {
+  const { controller } = await controllerFixture(t);
+  const local = {
+    snapshot: async () => ({}),
+    activity: () => ({ busy: false, running: false }),
+    close: async () => {},
+  };
+  const assistant = createAssistantServer({ controller: local, remoteController: controller });
+  await new Promise((ok) => assistant.server.listen(0, '127.0.0.1', ok));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const state = await (await fetch(origin + '/api/dinahosting/state')).json();
+  assert.ok(!JSON.stringify(state).includes(settings.password));
+  const send = (body, token = state.csrf, url = origin) =>
+    fetch(origin + '/api/dinahosting/configure', {
+      method: 'POST',
+      headers: { Origin: url, 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await send(settings, 'invalid')).status, 403);
+  assert.equal((await send(settings, state.csrf, 'https://evil.example')).status, 403);
+  assert.equal((await send({ ...settings, command: 'arbitrary' })).status, 400);
+  assert.equal((await send({ ...settings, password: 'x'.repeat(5000) })).status, 413);
+  assert.equal((await send(settings)).status, 400);
+  for (const path of ['/dinahosting.js', '/vault.js'])
+    assert.equal((await fetch(origin + path)).status, 200);
+  assert.equal((await fetch(origin + '/sftp-runtime.mjs')).status, 404);
+});
+
+const vaultPassword = 'fictional-remote-password-16';
+const cipher = (value = 'fictional-HMAC-value') =>
+  encryptSecrets({ 'demo.signingKey': value }, vaultPassword);
+const secretBody = (target, file, encoded) => ({
+  target: target.id,
+  encoded,
+  version: file.version,
+  reference: remoteSecretReference(target),
+});
+test('SFTP secretos: crea, descarga y reemplaza únicamente el sobre seleccionado; sin texto ni ficheros locales', async () => {
+  const memory = memorySftp(),
+    target = validateTarget(settings);
+  const absent = await downloadSecrets(memory.client, target);
+  assert.equal(absent.exists, false);
+  const saved = await uploadSecrets(memory.client, target, secretBody(target, absent, cipher()));
+  let file = await downloadSecrets(memory.client, target);
+  assert.equal(file.version, saved.version);
+  assert.equal(file.encoded.includes('fictional-HMAC-value'), false);
+  await uploadSecrets(
+    memory.client,
+    target,
+    secretBody(target, file, cipher('fictional-updated-value')),
+  );
+  file = await downloadSecrets(memory.client, target);
+  assert.equal(
+    decryptSecrets(file.encoded, vaultPassword)['demo.signingKey'],
+    'fictional-updated-value',
+  );
+  assert.deepEqual([...memory.files.keys()], [target.secretFile]);
+  assert.ok(memory.writes.every((path) => path.includes('/.local/') && path.endsWith('.enc.json')));
+});
+test('SFTP secretos: conflictos remotos y cambios de instalación bloquean la subida', async () => {
+  const memory = memorySftp(),
+    target = validateTarget(settings);
+  memory.files.set(target.secretFile, Buffer.from(cipher()));
+  const before = await downloadSecrets(memory.client, target);
+  memory.files.set(target.secretFile, Buffer.from(cipher('fictional-external-edit')));
+  await assert.rejects(
+    uploadSecrets(memory.client, target, secretBody(target, before, cipher())),
+    /remoto ha cambiado/,
+  );
+  await assert.rejects(
+    uploadSecrets(
+      memory.client,
+      { ...target, host: 'other.example' },
+      secretBody(target, before, cipher()),
+    ),
+    /instalación o la ruta/,
+  );
+  assert.equal(memory.writes.length, 0);
+});
+test('SFTP secretos: rechaza enlaces, texto sin cifrar y tamaños excesivos antes de leer', async () => {
+  const memory = memorySftp(),
+    target = validateTarget(settings);
+  memory.links.add('/app/dev/.local');
+  await assert.rejects(downloadSecrets(memory.client, target), /enlace/);
+  memory.links.clear();
+  memory.files.set(target.secretFile, Buffer.alloc(128 * 1024 + 1));
+  await assert.rejects(downloadSecrets(memory.client, target), (e) => e.status === 413);
+  assert.equal(memory.reads.length, 0);
+  memory.files.set(target.secretFile, Buffer.from('{}'));
+  await assert.rejects(downloadSecrets(memory.client, target), /sobre cifrado/);
+});
+test('SFTP secretos: fallo de transferencia o de reemplazo conserva el original y limpia el temporal', async () => {
+  const memory = memorySftp(),
+    target = validateTarget(settings),
+    original = cipher();
+  memory.files.set(target.secretFile, Buffer.from(original));
+  const file = await downloadSecrets(memory.client, target);
+  memory.client.posixRename = async () => {
+    throw new Error('Unsupported extension');
+  };
+  await assert.rejects(
+    uploadSecrets(memory.client, target, secretBody(target, file, cipher())),
+    /reemplazo atómico/,
+  );
+  assert.equal(memory.files.get(target.secretFile).toString(), original);
+  assert.deepEqual([...memory.files.keys()], [target.secretFile]);
+  memory.client.put = async (_source, path) => {
+    memory.files.set(path, Buffer.from('partial'));
+    throw new Error('Connection lost');
+  };
+  await assert.rejects(
+    uploadSecrets(memory.client, target, secretBody(target, file, cipher())),
+    /Connection lost/,
+  );
+  assert.equal(memory.files.get(target.secretFile).toString(), original);
+  assert.deepEqual([...memory.files.keys()], [target.secretFile]);
+});
+test('Dinahosting secretos: huella, credenciales, instalación seleccionada y exclusión mutua', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  const profile = validateTarget(settings);
+  const file = await controller.secrets({ target: settings.id });
+  await controller.secrets(secretBody(profile, file, cipher()), true);
+  assert.ok(memory.files.has(profile.secretFile));
+  await assert.rejects(controller.secrets({ target: 'other' }), /seleccionada ha cambiado/);
+  let release, started;
+  const connected = new Promise((resolve) => (started = resolve));
+  memory.client.connect = () =>
+    new Promise((done) => {
+      release = done;
+      started();
+    });
+  const pending = controller.secrets({ target: settings.id });
+  await connected;
+  assert.equal(controller.activity().busy, true);
+  assert.throws(() => controller.select({ process: 'test' }), /termine/);
+  assert.throws(() => controller.configure(settings), /termine/);
+  await assert.rejects(controller.secrets({ target: settings.id }), /termine/);
+  release();
+  await pending;
+  controller.forget();
+  await assert.rejects(controller.secrets({ target: settings.id }), /credenciales SFTP/);
+  assert.ok(!JSON.stringify(await controller.snapshot()).includes('fictional-HMAC-value'));
+  controller.configure({ ...settings, fingerprint: '' });
+  await assert.rejects(controller.secrets({ target: settings.id }), /huella SSH/);
+});
+test('Dinahosting secretos HTTP: GET protegido, cuerpo limitado, destino fijado y contraseña excluida', async (t) => {
+  const { controller } = await controllerFixture(t);
+  const local = {
+    snapshot: async () => ({}),
+    close: async () => {},
+    activity: () => ({ busy: false }),
+  };
+  const assistant = createAssistantServer({ controller: local, remoteController: controller });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const url = 'http://127.0.0.1:' + assistant.server.address().port;
+  const { csrf } = await (await fetch(url + '/api/dinahosting/state')).json();
+  const get = (suffix = '', headers = {}) =>
+    fetch(url + '/api/dinahosting/secrets?target=dev' + suffix, {
+      headers: { 'X-CSRF-Token': csrf, ...headers },
+    });
+  assert.equal((await get('', { 'X-CSRF-Token': '' })).status, 403);
+  assert.equal((await get('', { Origin: 'http://evil.example' })).status, 403);
+  assert.equal((await get('&path=/private/other.enc.json')).status, 400);
+  const file = await (await get()).json();
+  const post = (body, headers = {}) =>
+    fetch(url + '/api/dinahosting/secrets', {
+      method: 'POST',
+      headers: {
+        Origin: url,
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf,
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+  const profile = validateTarget(settings),
+    body = secretBody(profile, file, cipher());
+  assert.equal((await post({ ...body, password: vaultPassword })).status, 400);
+  assert.equal((await post({ ...body, path: '/arbitrary.enc.json' })).status, 400);
+  assert.equal((await post(body, { Origin: 'http://evil.example' })).status, 403);
+  assert.equal((await post(body)).status, 200);
+  assert.equal((await post(body)).status, 409);
+  assert.equal((await post({ ...body, encoded: 'x'.repeat(151 * 1024) })).status, 413);
+});
+
+let ssh2;
+try {
+  ssh2 = createRequire(new URL('../utils/deploy-assistant/package.json', import.meta.url))('ssh2');
+} catch {
+  /* tool dependencies optional */
+}
+test(
+  'SFTP real en loopback: huella obligatoria, rechazo de cambio de clave, autenticación y copia por put/get',
+  { skip: !ssh2 && 'Instala las dependencias del asistente' },
+  async (t) => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    const key = ssh2.utils.parseKey(privateKey),
+      sshFingerprint =
+        'SHA256:' +
+        createHash('sha256').update(key.getPublicSSH()).digest('base64').replace(/=$/, '');
+    const memory = memorySftp(),
+      connections = new Set();
+    const { STATUS_CODE: C, OPEN_MODE: O } = ssh2.utils.sftp;
+    const server = new ssh2.Server({ hostKeys: [privateKey] }, (client) => {
+      connections.add(client);
+      client.on('close', () => connections.delete(client));
+      client.on('error', () => {});
+      client.on('authentication', (ctx) => {
+        if (
+          ctx.method === 'password' &&
+          ctx.username === settings.username &&
+          ctx.password === settings.password
+        )
+          ctx.accept();
+        else ctx.reject();
+      });
+      client.on('ready', () =>
+        client.on('session', (accept) =>
+          accept().on('sftp', (accept) => {
+            const sftp = accept(),
+              handles = new Map();
+            let next = 0;
+            const attrs = (path) => ({
+              mode: memory.dirs.has(path) ? 0o40755 : memory.links.has(path) ? 0o120777 : 0o100644,
+              size: memory.files.get(path)?.length || 0,
+              uid: 1000,
+              gid: 1000,
+              atime: 1,
+              mtime: 1,
+            });
+            const stat = (id, path) => {
+              if (memory.dirs.has(path) || memory.files.has(path) || memory.links.has(path))
+                sftp.attrs(id, attrs(path));
+              else sftp.status(id, C.NO_SUCH_FILE);
+            };
+            sftp
+              .on('LSTAT', stat)
+              .on('STAT', stat)
+              .on('FSTAT', (id, h) => stat(id, handles.get(h.readUInt32BE())?.path));
+            sftp.on('REALPATH', (id, path) =>
+              sftp.name(id, [
+                { filename: path === '.' ? '/app' : path, longname: '', attrs: attrs(path) },
+              ]),
+            );
+            sftp.on('MKDIR', (id, path) => {
+              memory.dirs.add(path);
+              sftp.status(id, C.OK);
+            });
+            sftp.on('OPEN', (id, path, flags) => {
+              if (flags & O.WRITE) {
+                memory.files.set(path, Buffer.alloc(0));
+                memory.writes.push(path);
+              } else if (!memory.files.has(path)) {
+                sftp.status(id, C.NO_SUCH_FILE);
+                return;
+              }
+              const h = Buffer.alloc(4);
+              h.writeUInt32BE(next);
+              handles.set(next++, { path });
+              sftp.handle(id, h);
+            });
+            sftp.on('READ', (id, h, offset, length) => {
+              const file = memory.files.get(handles.get(h.readUInt32BE()).path);
+              if (offset >= file.length) sftp.status(id, C.EOF);
+              else sftp.data(id, file.subarray(offset, offset + length));
+            });
+            sftp.on('WRITE', (id, h, offset, bytes) => {
+              const path = handles.get(h.readUInt32BE()).path,
+                old = memory.files.get(path),
+                next = Buffer.alloc(Math.max(old.length, offset + bytes.length));
+              old.copy(next);
+              bytes.copy(next, offset);
+              memory.files.set(path, next);
+              sftp.status(id, C.OK);
+            });
+            sftp.on('RENAME', (id, source, dest) => {
+              if (memory.files.has(dest)) sftp.status(id, C.FAILURE);
+              else {
+                memory.files.set(dest, memory.files.get(source));
+                memory.files.delete(source);
+                sftp.status(id, C.OK);
+              }
+            });
+            sftp.on('REMOVE', (id, path) => {
+              memory.files.delete(path);
+              sftp.status(id, C.OK);
+            });
+            sftp.on('CLOSE', (id, h) => {
+              handles.delete(h.readUInt32BE());
+              sftp.status(id, C.OK);
+            });
+          }),
+        ),
+      );
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    t.after(async () => {
+      for (const client of connections) client.end();
+      await new Promise((ok) => server.close(ok));
+    });
+    const target = {
+      ...settings,
+      port: String(server.address().port),
+      fingerprint: sshFingerprint,
+    };
+    assert.equal(await probeFingerprint(target), sshFingerprint);
+    const bad = await defaultSftp();
+    await assert.rejects(bad.connect(connectOptions({ ...target, fingerprint }, settings)));
+    await bad.end().catch(() => {});
+    const good = await defaultSftp();
+    t.after(() => good.end());
+    await good.connect(connectOptions(target, settings));
+    const { manifest } = await bundle();
+    const plan = await comparePackage(good, target, manifest);
+    assert.equal(await uploadPackage(good, target, manifest, plan), 9);
+    assert.equal(memory.files.get('/app/dev/ENVIRONMENT').toString(), 'dev');
+    const secretTarget = validateTarget(target);
+    const absent = await downloadSecrets(good, secretTarget);
+    await uploadSecrets(good, secretTarget, secretBody(secretTarget, absent, cipher()));
+    const remoteFile = await downloadSecrets(good, secretTarget);
+    assert.equal(
+      decryptSecrets(remoteFile.encoded, vaultPassword)['demo.signingKey'],
+      'fictional-HMAC-value',
+    );
+    // This test server does not advertise OpenSSH's rename extension: replacement must fail safely.
+    await assert.rejects(
+      uploadSecrets(
+        good,
+        secretTarget,
+        secretBody(secretTarget, remoteFile, cipher('replacement')),
+      ),
+      /reemplazo atómico/,
+    );
+    assert.equal(memory.files.get(secretTarget.secretFile).toString(), remoteFile.encoded);
+    assert.equal([...memory.files.keys()].filter((path) => path.endsWith('.enc.json')).length, 1);
+  },
+);

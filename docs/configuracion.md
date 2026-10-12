@@ -4,7 +4,7 @@ El contrato ejecutable está en [packages/config/src/index.ts](../packages/confi
 
 ## Selección y precedencia
 
-El destino predeterminado es `local`; selecciona `WEB_TEMPLATE_DESTINATION=local|dinahosting|aws` cuando corresponda. En local/Dinahosting no hace falta especificar dev/main: el build lo infiere de la rama Git y lo guarda en `.generated/ENVIRONMENT` y en `ENVIRONMENT` de los paquetes. Dinahosting carga el entorno del paquete sin Git. En un clon local sin selección explícita, una rama distinta o un cambio de rama desde el último build exige seleccionar dev/main explícitamente para una rama auxiliar o recompilar, respectivamente; no hay fallback silencioso a dev.
+El destino predeterminado es `local`; selecciona `WEB_TEMPLATE_DESTINATION=local|dinahosting|aws` cuando corresponda. En local/Dinahosting el build infiere `main` de la rama `main` y `dev` de cualquier otra rama con nombre. HEAD separado requiere seleccionar una rama. Guarda el entorno en `.generated/ENVIRONMENT` y `ENVIRONMENT` del paquete; Passenger lo carga sin Git. Si el entorno del checkout contradice el del build, recompila. La selección explícita sigue disponible para CI/pruebas.
 
 `WEB_TEMPLATE_ENVIRONMENT=dev|main` sigue disponible para CI/pruebas y archivos de origen sin Git; el pipeline AWS ya la fija a su rama. En un paquete publicado debe coincidir con `ENVIRONMENT`, si se define. Las opciones explícitas del cargador permiten las pruebas por perfil.
 
@@ -16,7 +16,33 @@ Orden de menor a mayor prioridad:
 4. `config/deployments/<entorno>/<destino>.yaml`, opcional.
 5. YAML privado seleccionado con `WEB_TEMPLATE_PRIVATE_CONFIG`, opcional y sin búsqueda automática.
 
+Cada nivel contiene lo que conoce su ámbito:
+
+| Fichero                                       | Contenido inicial                                                                                                                                      |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `config/base.yaml`                            | Versión de esquema, proyecto, ruta API y montaje raíz predeterminado.                                                                                  |
+| `config/environments/{dev,main}.yaml`         | Política de sesión independiente del destino; ambos conservan ocho horas.                                                                              |
+| `config/destinations/local.yaml`              | Node, NeDB, disco, sobre cifrado y Google; parámetros completos.                                                                                       |
+| `config/destinations/dinahosting.yaml`        | Passenger, MySQL/MariaDB, disco, sobre cifrado y Google; base parametrizada por proyecto/entorno.                                                      |
+| `config/destinations/aws.yaml`                | Lambda, DynamoDB, S3, Secrets Manager y Cognito; referencias al catálogo, cuenta/región, zona, repositorio y herramientas comunes.                     |
+| `config/deployments/<entorno>/<destino>.yaml` | URL y montaje de cada instalación; retornos adicionales Cognito en AWS. Las seis combinaciones están incluidas.                                        |
+| YAML privado seleccionado                     | Particularidades de la instalación: ID OAuth público, base asignada, URL/montaje o rutas reales. Los valores secretos pertenecen al sobre del runtime. |
+
+Las URL de Dinahosting dev/main son ejemplos distintos que hay que completar. AWS conserva sus marcadores públicos pendientes de personalizar y obtiene los identificadores reales del catálogo. Local utiliza la misma URL en ambas ramas porque ejecuta el checkout actual. El montaje sigue siendo opcional para instalaciones que proporcionen su URL en otra capa, como el YAML privado; una mezcla sin URL válida falla.
+
 Los mapas se combinan; las listas y escalares se sustituyen. Si cambia `provider`, se reemplaza todo ese bloque: hay que aportar los campos del nuevo proveedor. Se resuelven referencias y se valida el resultado compuesto con un esquema estricto. Los campos desconocidos producen errores con ruta/código, sin imprimir su valor. CDK valida la parte de infraestructura por separado antes de disponer del catálogo.
+
+El [asistente](../utils/deploy-assistant/README.md#configuración-yaml) edita estas capas y valida borradores con el mismo cargador del servicio. La mezcla es de solo lectura. En Dinahosting, las capas versionadas son locales y el YAML privado/catálogo seleccionados se transfieren por SFTP; en Local/AWS todos son locales. La vista AWS sin catálogo es explícitamente tentativa, solo en memoria.
+
+Se distinguen tres responsabilidades:
+
+| Datos                                                         | Ubicación                                                               | Consumidor                                       |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------ |
+| Proveedores, URLs y rutas del runtime                         | YAML y catálogo                                                         | Aplicación y build.                              |
+| Valores de secretos del runtime                               | Sobre cifrado seleccionado o Secrets Manager                            | Aplicación en ejecución.                         |
+| Acceso SFTP, referencias a YAML/catálogo y claves de apertura | `.local/deployment.enc.json`, claves `deployment.<destino>.<entorno>.*` | Asistente; los servicios no reciben estos datos. |
+
+Los valores complementarios, desbloqueo y compatibilidad de perfiles anteriores están en la [guía del asistente](../utils/deploy-assistant/README.md#configuración-cifrada-de-despliegue).
 
 Las opciones explícitas de `loadConfig/loadLayers` prevalecen sobre las variables de entorno; las pruebas las utilizan para aislar perfiles.
 
@@ -29,7 +55,7 @@ No hay carga automática de `.env`. Define las variables en la terminal, Passeng
 | `WEB_TEMPLATE_ROOT`            | Raíz donde se busca `config/`; el cargador usa cwd si no se define. `start.cjs` la fija al directorio del paquete                         |
 | `WEB_TEMPLATE_ENVIRONMENT`     | Opcional para CI/pruebas; rama Git en local, archivo `ENVIRONMENT` en paquetes                                                            |
 | `WEB_TEMPLATE_DESTINATION`     | `local` por defecto; admite `local/dinahosting/aws`                                                                                       |
-| `WEB_TEMPLATE_PRIVATE_DIR`     | Raíz privada; por defecto `<raíz>/.local/<entorno>/<destino>`                                                                             |
+| `WEB_TEMPLATE_PRIVATE_DIR`     | Raíz privada; por defecto `<raíz>/.local/local` para local; `<raíz>/.local/<entorno>/<destino>` para los demás destinos                   |
 | `WEB_TEMPLATE_PRIVATE_CONFIG`  | Archivo YAML privado explícito; no se lee solo por estar en la raíz privada                                                               |
 | `WEB_TEMPLATE_SECRETS_KEY`     | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                                          |
 | `WEB_TEMPLATE_NEW_SECRETS_KEY` | Nueva clave para la operación `secrets -- rekey`                                                                                          |
@@ -38,11 +64,11 @@ No hay carga automática de `.env`. Define las variables en la terminal, Passeng
 | `APP_REVISION`                 | Revisión explícita para CI/pruebas; sin ella el build captura SHA Git y `-dirty`. El runtime valida que coincida con la revisión guardada |
 | `WEB_TEMPLATE_RUN_MYSQL_TESTS` | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor                              |
 
-Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas seleccionadas en variables se resuelven desde el cwd, no automáticamente desde `WEB_TEMPLATE_ROOT`. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`.
+Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas seleccionadas en variables se resuelven desde el cwd, no automáticamente desde `WEB_TEMPLATE_ROOT`. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`. En local esa raíz, el sobre cifrado y `files/` se comparten entre ramas; las bases NeDB conservan nombres distintos por entorno. Una ruta privada explícita sigue prevaleciendo sobre el valor por defecto.
 
 `services.files.directory` del proveedor `local` admite rutas relativas y absolutas. Las relativas se resuelven desde `rootDir` (`WEB_TEMPLATE_ROOT`, fijado por `start.cjs` a la raíz de la aplicación), no desde el cwd ni desde el directorio del YAML privado. Por ejemplo, `../private/${environment}/files` coloca los ficheros en un directorio hermano; `/home/USUARIO/private/dev/files` en Linux o `C:/datos/proyecto/dev/files` en Windows son rutas absolutas. Un directorio absoluto compartido por dos instalaciones comparte también sus ficheros: configura uno distinto por entorno y mantén los datos fuera del paquete/público.
 
-Compila desde la rama dev/main del proyecto; no necesitas seleccionar el entorno manualmente en local/Dinahosting. Sin `APP_REVISION`, `npm run build` captura el SHA Git con `-dirty` si hay cambios no ignorados; guarda la identidad en `.generated/REVISION`, `.generated/ENVIRONMENT` y en el HTML. `release` copia revisión/entorno en cada paquete; el backend los carga al arrancar, incluso sin Git. Puedes omitir ambas variables en el runtime; si las defines, deben coincidir. CI/pruebas pueden aportarlas explícitamente antes del build. Consulta el [contrato de revisión](deployment/README.md#revisión-que-se-publica).
+Compila desde una rama del proyecto (`main` → main; otras → dev); no necesitas seleccionar el entorno manualmente en local/Dinahosting. Sin `APP_REVISION`, `npm run build` captura el SHA Git con `-dirty` si hay cambios no ignorados; guarda la identidad en `.generated/REVISION`, `.generated/ENVIRONMENT` y en el HTML. `release` copia revisión/entorno en cada paquete; el backend los carga al arrancar, incluso sin Git. Puedes omitir ambas variables en el runtime; si las defines, deben coincidir. CI/pruebas pueden aportarlas explícitamente antes del build. Consulta el [contrato de revisión](deployment/README.md#revisión-que-se-publica).
 
 El HTML incorpora solo proyecto, entorno y revisión públicos; no incluye secretos ni catálogo. Cambiar entorno/revisión después del build requiere recompilar. `npm run smoke -- URL` contrasta la identidad con hello/health; con `URL proyecto entorno revisión` exige además los valores de la publicación.
 
@@ -91,27 +117,9 @@ Este fragmento muestra los campos comunes; un perfil completo también necesita 
 
 La configuración se valida al cargarla, pero algunas conexiones y secretos se abren al primer uso. `config:check` y health no demuestran que Google/MySQL/S3 estén operativos. No hay fallback silencioso entre proveedores.
 
-El perfil local compuesto es:
+Los bloques completos están en [local](../config/destinations/local.yaml), [Dinahosting](../config/destinations/dinahosting.yaml) y [AWS](../config/destinations/aws.yaml).
 
-```yaml
-services:
-  secrets:
-    provider: file
-    file: '${paths.privateDir}/secrets.enc.json'
-    keyEnv: WEB_TEMPLATE_SECRETS_KEY
-  files:
-    provider: local
-    directory: '${paths.privateDir}/files'
-  database:
-    provider: nedb
-    file: '${paths.privateDir}/${project.name}-${environment}.db'
-  auth:
-    provider: google
-    clientId: ''
-    clientSecret: google.clientSecret
-```
-
-Dinahosting hereda `mysql` de base con nombre `${project.name}-${environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
+Dinahosting selecciona `mysql` en su capa de destino con nombre `${project.name}-${environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
 
 ## Referencias y catálogo
 

@@ -12,14 +12,14 @@ export function buildEnvironment(root, env = process.env) {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       }).trim();
+      if (!environment) throw new Error('HEAD separado');
+      environment = environment === 'main' ? 'main' : 'dev';
     } catch {
       throw new Error('Falta rama Git: selecciona WEB_TEMPLATE_ENVIRONMENT para CI');
     }
   }
   if (!['dev', 'main'].includes(environment))
-    throw new Error(
-      'El entorno requiere la rama dev/main o WEB_TEMPLATE_ENVIRONMENT explícito para CI/pruebas',
-    );
+    throw new Error('WEB_TEMPLATE_ENVIRONMENT debe ser dev o main para CI/pruebas');
   return environment;
 }
 

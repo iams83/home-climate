@@ -1,4 +1,24 @@
+# Passenger, disco, MariaDB/MySQL y Google directo; sin dependencia AWS.
+# Passenger usa su socket; host/port permiten verificar el paquete con Node.
 runtime:
   mode: passenger
-app:
-  publicUrl: https://web-template-project.example.com
+  host: 127.0.0.1
+  port: 3000
+services:
+  secrets:
+    provider: file
+    file: '${paths.privateDir}/secrets.enc.json'
+    keyEnv: WEB_TEMPLATE_SECRETS_KEY
+  files:
+    provider: local
+    directory: '${paths.privateDir}/files'
+  database:
+    provider: mysql
+    connectionSecret: mysql.connection
+    # Sustituir por la base asignada en el YAML privado de cada instalación.
+    database: '${project.name}-${environment}'
+    connectionLimit: 5
+  auth:
+    provider: google
+    clientId: ''
+    clientSecret: google.clientSecret

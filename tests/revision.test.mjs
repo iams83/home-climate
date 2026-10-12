@@ -47,15 +47,16 @@ test('revisión Git: limpio, cambios staged/unstaged, no versionados y privados 
   assert.equal(loadEnvironment(root, { WEB_TEMPLATE_ENVIRONMENT: 'dev' }), 'dev');
   await writeFile(resolve(root, '.generated/ENVIRONMENT'), 'dev');
   git('checkout', '-b', 'feature-test');
-  assert.throws(() => buildEnvironment(root, {}), /rama dev\/main/);
-  assert.throws(() => loadEnvironment(root, {}), /rama dev\/main/);
+  assert.equal(buildEnvironment(root, {}), 'dev');
+  assert.equal(loadEnvironment(root, {}), 'dev');
   assert.equal(buildEnvironment(root, { WEB_TEMPLATE_ENVIRONMENT: 'dev' }), 'dev');
   assert.throws(
     () => buildEnvironment(root, { WEB_TEMPLATE_ENVIRONMENT: 'production' }),
-    /dev\/main/,
+    /dev o main/,
   );
   git('checkout', '--detach', sha);
-  assert.throws(() => buildEnvironment(root, {}), /rama dev\/main/);
+  assert.throws(() => buildEnvironment(root, {}), /rama Git/);
+  assert.throws(() => loadEnvironment(root, {}), /Selecciona una rama/);
   git('checkout', 'main');
   await writeFile(resolve(root, '.generated/ENVIRONMENT'), 'main');
   assert.equal(buildRevision(root, {}), sha);

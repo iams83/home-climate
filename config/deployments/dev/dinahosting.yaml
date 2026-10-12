@@ -1,0 +1,5 @@
+# URL ilustrativa de dev; ajustar al dominio y montaje reales.
+# Base SQL, cliente Google y rutas particulares: YAML privado seleccionado.
+app:
+  publicUrl: https://web-template-project-dev.example.com
+  basePath: /

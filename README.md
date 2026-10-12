@@ -2,7 +2,7 @@
 
 Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, documentos y secretos. El repositorio admite NeDB, DynamoDB y MySQL/MariaDB. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
 
-El hello world está implementado y el check completo pasa en `dev` y `main`. La integración real de MariaDB y el flujo de Google, nota, fichero y HMAC están verificados en `dev/local`. MySQL como servidor y los despliegues externos siguen pendientes: consulta [estado y próximos pasos](docs/estado.md).
+**Desarrollo incompleto.** La demo y el asistente Local/Dinahosting están implementados y las comprobaciones pasan en dev/main. Faltan la aceptación real de Dinahosting/AWS y el proceso AWS del asistente, que sigue simulado. Consulta [estado y siguiente trabajo](docs/estado.md).
 
 ## Inicio local
 
@@ -17,6 +17,17 @@ npm start
 Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/docs) o [el contrato OpenAPI](http://localhost:3000/api/openapi.json). El saludo y la documentación funcionan sin credenciales. Local utiliza NeDB embebida y disco; para login y operaciones privadas configura Google o Cognito y el sobre de secretos siguiendo [desarrollo local](docs/desarrollo-local.md).
 
 `npm run dev` compila una vez y observa el servidor; después de editar TypeScript del backend hay que recompilar. `npm run dev:frontend` inicia Vite con HMR en el puerto 5173 y proxy a la API. Completa OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`.
+
+## Asistente de despliegue
+
+La web local de [utils/deploy-assistant](utils/deploy-assistant/README.md) permite editar/validar YAML, gestionar secretos y ejecutar los pasos de Local/Dinahosting. AWS permite configurar; su proceso está simulado. El entorno deriva de Git: main → main; otras ramas → dev.
+
+```sh
+npm ci --prefix utils/deploy-assistant
+node utils/deploy-assistant/server.mjs
+```
+
+Abre <http://127.0.0.1:4317>. Desbloquea `.local/deployment.enc.json` o continúa con configuración temporal. La [guía del asistente](utils/deploy-assistant/README.md) reúne los formularios, URI SFTP y límites.
 
 ## Documentación
 
@@ -56,4 +67,4 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la
 
 `npm test` omite MySQL/MariaDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
 
-Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. En local/Dinahosting compila desde dev/main: el build guarda el entorno de esa rama en `ENVIRONMENT`. Sin `APP_REVISION`, captura el SHA Git y añade `-dirty` cuando hay cambios locales; frontend y backend comparten la identidad guardada. `/api/health` devuelve la revisión y Passenger lee el paquete sin Git ni variables manuales dev/main/revisión. Si aportas esas variables para CI/pruebas, deben coincidir con el paquete publicado. Los cambios transversales o de empaquetado deben verificarse en ambos entornos; consulta los [checklists](docs/deployment/README.md).
+Para comprobar una publicación concreta, usa `npm run smoke -- URL proyecto entorno revisión`. En local/Dinahosting compila desde Git (`main` → main; otras ramas → dev): el build guarda el entorno de esa rama en `ENVIRONMENT`. Sin `APP_REVISION`, captura el SHA Git y añade `-dirty` cuando hay cambios locales; frontend y backend comparten la identidad guardada. `/api/health` devuelve la revisión y Passenger lee el paquete sin Git ni variables manuales dev/main/revisión. Si aportas esas variables para CI/pruebas, deben coincidir con el paquete publicado. Los cambios transversales o de empaquetado deben verificarse en ambos entornos; consulta los [checklists](docs/deployment/README.md).

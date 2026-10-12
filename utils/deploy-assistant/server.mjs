@@ -1,0 +1,482 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { stripTypeScriptTypes } from 'node:module';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { posix } from 'node:path';
+import { createGitManager, profileFields, validateProfile } from './deployment-runtime.mjs';
+import { createLocalController, LocalError } from './local-runtime.mjs';
+import { createDinahostingController } from './dinahosting-runtime.mjs';
+import { createLocalSecretStore, secretFileReference } from './local-secrets.mjs';
+import { createRuntimeConfiguration, legacyRuntimeFields } from './runtime-configuration.mjs';
+import { parseSftpUri } from './sftp-uri.mjs';
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/app.js', ['app.ts', 'text/javascript; charset=utf-8']],
+  ['/local.js', ['local.ts', 'text/javascript; charset=utf-8']],
+  ['/dinahosting.js', ['dinahosting.ts', 'text/javascript; charset=utf-8']],
+  ['/terminal.js', ['terminal.ts', 'text/javascript; charset=utf-8']],
+  ['/vault.js', ['vault.ts', 'text/javascript; charset=utf-8']],
+  ['/vault-model.mjs', ['vault-model.mjs', 'text/javascript; charset=utf-8']],
+  ['/deployment.js', ['deployment.ts', 'text/javascript; charset=utf-8']],
+  ['/sftp-uri.mjs', ['sftp-uri.mjs', 'text/javascript; charset=utf-8']],
+  ['/configuration.js', ['configuration.ts', 'text/javascript; charset=utf-8']],
+  ['/vendor/scrypt.js', ['node_modules/scrypt-js/scrypt.js', 'text/javascript; charset=utf-8']],
+  [
+    '/vendor/xterm.js',
+    ['node_modules/@xterm/xterm/lib/xterm.js', 'text/javascript; charset=utf-8'],
+  ],
+  ['/vendor/xterm.css', ['node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8']],
+  [
+    '/vendor/addon-fit.js',
+    ['node_modules/@xterm/addon-fit/lib/addon-fit.js', 'text/javascript; charset=utf-8'],
+  ],
+]);
+const equals = (a, b) => {
+  const x = Buffer.from(a),
+    y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+async function readBody(request, limit = 4096) {
+  let text = '';
+  for await (const chunk of request) {
+    text += chunk;
+    if (Buffer.byteLength(text) > limit) throw new LocalError('Solicitud demasiado grande.', 413);
+  }
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new LocalError('JSON inválido.', 400);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw new LocalError('Objeto JSON requerido.', 400);
+  return body;
+}
+function fields(body, allowed) {
+  if (
+    Object.keys(body).some((key) => !allowed.includes(key)) ||
+    Object.values(body).some((value) => typeof value !== 'string')
+  )
+    throw new LocalError('Solicitud inválida.', 400);
+}
+export function createAssistantServer(options = {}) {
+  const root = options.root || resolve(import.meta.dirname, '../..');
+  const controller = options.controller || createLocalController({ root, ...options });
+  const csrf = randomBytes(32).toString('base64url');
+  const secretStore =
+    options.secretStore || createLocalSecretStore({ resolveFile: () => controller.secretFile() });
+  const remote =
+    options.remoteController ||
+    createDinahostingController({
+      root,
+      branchManaged: true,
+      guard: (step) => {
+        const state = controller.activity?.();
+        if (state?.busy || (state?.running && ['dependencies', 'build'].includes(step)))
+          throw new LocalError(
+            'Detén la aplicación local y espera a que terminen sus operaciones antes de operar en Dinahosting.',
+          );
+      },
+    });
+  const localGuard = () => {
+    if (remote.activity().busy)
+      throw new LocalError('Espera a que termine la operación Dinahosting.');
+  };
+  const deploymentStore =
+    options.deploymentStore ||
+    createLocalSecretStore({
+      resolveFile: () => resolve(root, options.deploymentFile || '.local/deployment.enc.json'),
+    });
+  const git =
+    options.gitManager ||
+    createGitManager({
+      root,
+      env: options.env,
+      guard: () => {
+        if (
+          controller.activity?.().busy ||
+          controller.activity?.().running ||
+          remote.activity().busy ||
+          runtimeConfiguration.activity().busy
+        )
+          throw new LocalError(
+            'Detén la aplicación local y espera a que terminen las operaciones antes de cambiar de rama.',
+          );
+      },
+    });
+  const runtimeConfiguration = createRuntimeConfiguration({
+    root,
+    remote,
+    guard: () => {
+      localGuard();
+      if (controller.activity?.().busy || controller.activity?.().running)
+        throw new LocalError(
+          'Detén la aplicación local y espera a que terminen las operaciones antes de guardar YAML.',
+        );
+    },
+  });
+  async function adoptRuntime(destination, state, result) {
+    if (!result.valid) {
+      if (destination === 'dinahosting') remote.configurationPending?.();
+      return;
+    }
+    const c = result.config;
+    if (destination === 'dinahosting' && remote.runtimeConfiguration)
+      remote.runtimeConfiguration({
+        url: c.app.publicUrl,
+        secretFile: c.services.secrets.provider === 'file' ? c.services.secrets.file : undefined,
+        fileSecrets: c.services.secrets.provider === 'file',
+      });
+  }
+  const server = createServer(async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    );
+    const json = (status, value) => {
+      response
+        .writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify(value));
+    };
+    try {
+      const host = `127.0.0.1:${server.address().port}`;
+      const origin = `http://${host}`;
+      if (
+        request.headers.host !== host ||
+        (request.headers.origin && request.headers.origin !== origin) ||
+        request.headers['sec-fetch-site'] === 'cross-site'
+      )
+        throw new LocalError('Origen no permitido.', 403);
+      const path = new URL(request.url, origin).pathname;
+      if (path.startsWith('/api/')) {
+        if (request.method === 'GET' && path === '/api/deployment/state') {
+          json(200, {
+            ...(await git.state()),
+            csrf,
+            root,
+            configurationVersion: 2,
+            file: resolve(root, options.deploymentFile || '.local/deployment.enc.json'),
+          });
+          return;
+        }
+        if (request.method === 'GET' && path === '/api/deployment/secrets') {
+          if (!equals(request.headers['x-csrf-token'] || '', csrf))
+            throw new LocalError('Solicitud no autorizada.', 403);
+          const file = await deploymentStore.load();
+          json(200, { ...file, reference: secretFileReference(file.path) });
+          return;
+        }
+        if (request.method === 'GET' && path === '/api/local/secrets') {
+          if (!equals(request.headers['x-csrf-token'] || '', csrf))
+            throw new LocalError('Solicitud no autorizada.', 403);
+          const file = await secretStore.load();
+          json(200, { ...file, reference: secretFileReference(file.path) });
+          return;
+        }
+        if (request.method === 'GET' && path === '/api/dinahosting/secrets') {
+          if (!equals(request.headers['x-csrf-token'] || '', csrf))
+            throw new LocalError('Solicitud no autorizada.', 403);
+          const query = new URL(request.url, origin).searchParams;
+          if (
+            [...query.keys()].some((key) => key !== 'target') ||
+            query.getAll('target').length !== 1
+          )
+            throw new LocalError('Solicitud inválida.', 400);
+          json(200, await remote.secrets({ target: query.get('target') }));
+          return;
+        }
+        if (request.method === 'GET' && path === '/api/local/state') {
+          json(200, { ...(await controller.snapshot()), csrf });
+          return;
+        }
+        if (request.method === 'GET' && path === '/api/dinahosting/state') {
+          json(200, { ...(await remote.snapshot()), csrf });
+          return;
+        }
+        if (request.method !== 'POST') throw new LocalError('Ruta no encontrada.', 404);
+        if (
+          request.headers.origin !== origin ||
+          !equals(request.headers['x-csrf-token'] || '', csrf)
+        )
+          throw new LocalError('Solicitud no autorizada.', 403);
+        if (!request.headers['content-type']?.startsWith('application/json'))
+          throw new LocalError('Se requiere application/json.', 415);
+        const body = await readBody(
+          request,
+          ['/api/local/secrets', '/api/dinahosting/secrets', '/api/deployment/secrets'].includes(
+            path,
+          )
+            ? 150 * 1024
+            : path.startsWith('/api/configuration/')
+              ? 900 * 1024
+              : path === '/api/deployment/profile'
+                ? 24 * 1024
+                : 4096,
+        );
+        git.idle();
+        if (runtimeConfiguration.activity().busy)
+          throw new LocalError('Espera a que termine el guardado de configuración.');
+        if (path.startsWith('/api/configuration/')) {
+          fields(body, [
+            'destination',
+            'context',
+            'environment',
+            'reference',
+            'drafts',
+            'versions',
+            'id',
+            'content',
+            'version',
+            'legacy',
+          ]);
+          const state = await git.check(body.context);
+          if (!['local', 'dinahosting', 'aws'].includes(body.destination))
+            throw new LocalError('Destino no disponible.', 400);
+          let result;
+          if (path === '/api/configuration/load') {
+            result = await runtimeConfiguration.load(body.destination, state);
+            const effective = await runtimeConfiguration.preview(body.destination, state, {
+              ...result,
+              drafts: JSON.stringify(
+                Object.fromEntries(
+                  result.files
+                    .filter((file) => file.selected && file.available)
+                    .map((file) => [file.id, file.exists ? file.content : '{}\n']),
+                ),
+              ),
+            });
+            await adoptRuntime(body.destination, state, effective);
+            delete effective.config;
+            delete effective.files;
+            result = { ...result, ...effective };
+          } else if (path === '/api/configuration/preview') {
+            result = await runtimeConfiguration.preview(body.destination, state, body);
+            delete result.config;
+            delete result.files;
+          } else if (path === '/api/configuration/save') {
+            result = await runtimeConfiguration.save(body.destination, state, body);
+            if (body.destination === 'local')
+              controller.configure(
+                state.environment,
+                runtimeConfiguration.profile('local', state.environment),
+              );
+            else if (body.destination === 'dinahosting')
+              await adoptRuntime(
+                body.destination,
+                state,
+                await runtimeConfiguration.effective(body.destination, state),
+              );
+          } else if (path === '/api/configuration/migrate') {
+            const loaded = await runtimeConfiguration.load(body.destination, state);
+            if (body.reference !== loaded.reference || body.environment !== state.environment)
+              throw new LocalError('La selección cambió. Recarga.', 409);
+            const legacy = JSON.parse(body.legacy || '{}');
+            if (
+              Object.keys(legacy).some((key) => !legacyRuntimeFields.includes(key)) ||
+              Object.values(legacy).some((value) => typeof value !== 'string')
+            )
+              throw new LocalError('Ajustes antiguos inválidos.', 400);
+            result = {
+              content: runtimeConfiguration.migration(
+                body.destination,
+                state,
+                loaded.files,
+                legacy,
+              ),
+            };
+          } else throw new LocalError('Ruta no encontrada.', 404);
+          json(200, result);
+        } else if (path === '/api/deployment/branch') {
+          fields(body, ['branch', 'context', 'confirmation']);
+          json(200, await git.switchBranch(body));
+        } else if (path === '/api/deployment/secrets') {
+          fields(body, ['encoded', 'version', 'reference']);
+          json(200, await deploymentStore.save(body));
+        } else if (path === '/api/deployment/profile') {
+          fields(body, ['destination', 'context', ...profileFields]);
+          const state = await git.check(body.context);
+          const profile = validateProfile(body);
+          const previous = runtimeConfiguration.profile(body.destination, state.environment);
+          runtimeConfiguration.setProfile(body.destination, state.environment, profile);
+          try {
+            if (body.destination === 'local') {
+              localGuard();
+              controller.configure(state.environment, profile);
+            } else if (body.destination === 'dinahosting') {
+              if (!profile['sftp.uri']) {
+                remote.clear(state.environment);
+                json(200, { ok: true, configured: false });
+                return;
+              }
+              const connection = parseSftpUri(profile['sftp.uri']);
+              const privateDir = posix.join(
+                connection.remoteDir,
+                '.local',
+                state.environment,
+                'dinahosting',
+              );
+              const effective = await runtimeConfiguration.publicEffective('dinahosting', state);
+              remote.configure({
+                id: state.environment,
+                name: `Dinahosting · ${state.environment}`,
+                branch: state.branch,
+                environment: state.environment,
+                host: connection.host,
+                port: connection.port,
+                remoteDir: connection.remoteDir,
+                url: effective.valid
+                  ? effective.config.app.publicUrl
+                  : 'https://configuration-pending.example.invalid',
+                fingerprint: profile['sftp.fingerprint'] || '',
+                username: connection.username,
+                password: connection.password,
+                secretFile:
+                  effective.valid && effective.config.services.secrets.provider === 'file'
+                    ? effective.config.services.secrets.file
+                    : posix.join(privateDir, 'secrets.enc.json'),
+                configurationReady:
+                  effective.valid &&
+                  !profile['config.privatefile'] &&
+                  !profile['config.resourcesfile'],
+                fileSecrets:
+                  !effective.valid || effective.config.services.secrets.provider === 'file',
+              });
+            } else if (body.destination !== 'aws')
+              throw new LocalError('Destino no disponible.', 400);
+            json(200, { ok: true });
+          } catch (cause) {
+            runtimeConfiguration.setProfile(body.destination, state.environment, previous);
+            throw cause;
+          }
+        } else if (path === '/api/deployment/runtime-key') {
+          fields(body, ['context', 'password']);
+          const state = await git.check(body.context);
+          validateProfile({ 'secrets.password': body.password });
+          controller.setSecretPassword(state.environment, body.password);
+          json(200, { ok: true });
+        } else if (path === '/api/local/secrets') {
+          fields(body, ['encoded', 'version', 'reference']);
+          json(200, await secretStore.save(body));
+        } else if (path === '/api/dinahosting/secrets') {
+          fields(body, ['target', 'encoded', 'version', 'reference']);
+          json(200, await remote.secrets(body, true));
+        } else if (path === '/api/dinahosting/configure') {
+          throw new LocalError(
+            'Aplica la configuración del entorno actual desde Configuración.',
+            400,
+          );
+        } else if (path === '/api/dinahosting/select') {
+          fields(body, ['process']);
+          remote.select(body);
+          json(200, { ok: true });
+        } else if (path === '/api/dinahosting/forget') {
+          fields(body, []);
+          remote.forget();
+          json(200, { ok: true });
+        } else if (path === '/api/dinahosting/run') {
+          fields(body, ['step', 'confirmation', 'plan']);
+          if (body.confirmation !== undefined && body.confirmation !== 'confirmed')
+            throw new LocalError('Confirmación inválida.', 400);
+          json(202, { job: remote.launch(body.step, body) });
+        } else if (path === '/api/dinahosting/resize') {
+          fields(body, ['cols', 'rows']);
+          remote.resize(body.cols, body.rows);
+          json(200, { ok: true });
+        } else if (path === '/api/local/process') {
+          localGuard();
+          fields(body, ['process']);
+          controller.select(body.process);
+          json(200, { ok: true });
+        } else if (path === '/api/local/run') {
+          localGuard();
+          fields(body, ['step', 'confirmation']);
+          if (
+            body.confirmation !== undefined &&
+            !(body.step === 'private' && ['public', 'prepared'].includes(body.confirmation)) &&
+            !(body.step === 'accept' && body.confirmation === 'verified')
+          )
+            throw new LocalError('Confirmación inválida.', 400);
+          json(202, { job: controller.launch(body.step, body) });
+        } else if (path === '/api/local/resize') {
+          fields(body, ['cols', 'rows']);
+          controller.resize(body.cols, body.rows);
+          json(200, { ok: true });
+        } else if (path === '/api/local/control') {
+          localGuard();
+          fields(body, ['action']);
+          json(202, { job: controller.launch(body.action, {}, true) });
+        } else throw new LocalError('Ruta no encontrada.', 404);
+        return;
+      }
+      const asset = assets.get(path);
+      if (!asset || !['GET', 'HEAD'].includes(request.method))
+        throw new LocalError('Ruta no encontrada.', 404);
+      let body = await readFile(new URL(asset[0], import.meta.url), 'utf8');
+      if (asset[0].endsWith('.ts')) body = stripTypeScriptTypes(body);
+      response.writeHead(200, { 'Content-Type': asset[1] });
+      response.end(request.method === 'HEAD' ? undefined : body);
+    } catch (error) {
+      json(error instanceof LocalError ? error.status : 500, {
+        error: error instanceof LocalError ? error.message : 'No se pudo completar la solicitud.',
+      });
+    }
+  });
+  server.requestTimeout = 15000;
+  server.headersTimeout = 10000;
+  const close = async () => {
+    await remote.close();
+    await controller.close();
+    await new Promise((done) => server.close(done));
+  };
+  return { server, controller, remote, close };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const args = process.argv.slice(2);
+  let deploymentFile;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--deployment-file' && args[i + 1] && !args[i + 1].startsWith('--'))
+      deploymentFile = args[++i];
+    else if (args[i] !== '--public-only')
+      throw new Error(
+        'Uso: node utils/deploy-assistant/server.mjs [--public-only] [--deployment-file ruta]',
+      );
+  }
+  try {
+    await Promise.all([
+      readFile(new URL('node_modules/node-pty/package.json', import.meta.url)),
+      readFile(new URL('node_modules/@xterm/xterm/lib/xterm.js', import.meta.url)),
+      readFile(new URL('node_modules/@xterm/addon-fit/lib/addon-fit.js', import.meta.url)),
+      readFile(new URL('node_modules/scrypt-js/scrypt.js', import.meta.url)),
+      readFile(new URL('node_modules/ssh2-sftp-client/package.json', import.meta.url)),
+    ]);
+  } catch {
+    console.error(
+      'Faltan dependencias del asistente. Ejecuta: npm ci --prefix utils/deploy-assistant',
+    );
+    process.exit(1);
+  }
+  const assistant = createAssistantServer({
+    publicOnly: args.includes('--public-only'),
+    deploymentFile,
+  });
+  assistant.server.listen(4317, '127.0.0.1', () =>
+    console.log('Deploy Assistant: http://127.0.0.1:4317'),
+  );
+  assistant.server.on('error', (error) => {
+    console.error(
+      error.code === 'EADDRINUSE'
+        ? 'El puerto 4317 está ocupado.'
+        : 'No se pudo iniciar el asistente.',
+    );
+    process.exitCode = 1;
+  });
+  process.on('SIGINT', () => void assistant.close());
+  process.on('SIGTERM', () => void assistant.close());
+}

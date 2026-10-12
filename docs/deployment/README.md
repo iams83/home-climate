@@ -2,11 +2,11 @@
 
 Ejecuta los comandos desde la raíz del repositorio. Los ejemplos usan PowerShell y `npm.cmd`; en Linux/macOS usa `npm` y la sintaxis de variables de tu shell. Node mínimo: **22.16**. Producción se llama **main**.
 
-| Destino     | Checklist                     | Configuración predeterminada                                           |
-| ----------- | ----------------------------- | ---------------------------------------------------------------------- |
-| Local       | [local](local.md)             | Rama dev/main, Node, NeDB, disco, secretos cifrados y Google           |
-| Dinahosting | [Dinahosting](dinahosting.md) | Node/Passenger, MySQL/MariaDB, disco, secretos cifrados y Google       |
-| AWS         | [AWS](aws.md)                 | Ramas dev/main, Lambda Docker, DynamoDB, S3, Secrets Manager y Cognito |
+| Destino     | Checklist                     | Configuración predeterminada                                            |
+| ----------- | ----------------------------- | ----------------------------------------------------------------------- |
+| Local       | [local](local.md)             | main → main; otras → dev, Node, NeDB, disco, secretos cifrados y Google |
+| Dinahosting | [Dinahosting](dinahosting.md) | Node/Passenger, MySQL/MariaDB, disco, secretos cifrados y Google        |
+| AWS         | [AWS](aws.md)                 | Ramas dev/main, Lambda Docker, DynamoDB, S3, Secrets Manager y Cognito  |
 
 Los checklists describen instalación, actualización y aceptación. Los contratos y detalles de proveedores permanecen en [configuración](../configuracion.md), [desarrollo local](../desarrollo-local.md), [Dinahosting](../dinahosting.md) y [AWS](../aws.md). [Estado](../estado.md) concentra la evidencia: Dinahosting y AWS todavía requieren verificación real.
 
@@ -14,7 +14,7 @@ Los checklists describen instalación, actualización y aceptación. Los contrat
 
 `npm run build` (también desde `release`, `test` y `check`) ejecuta [scripts/build.mjs](../../scripts/build.mjs). Sin `APP_REVISION`, captura el SHA completo de `HEAD` y añade `-dirty` si hay cambios staged, unstaged o archivos no versionados que Git no ignore. No lee el contenido de los cambios. Los datos privados y las salidas ignoradas no afectan al marcador.
 
-La revisión describe el código **en el momento de construir**. Guarda la revisión local en `.generated/REVISION`, la incorpora al HTML y copia el mismo valor en `release/node/REVISION` y `release/aws/REVISION`. El entorno se infiere de la rama dev/main y se guarda en `.generated/ENVIRONMENT` y `ENVIRONMENT` de ambos paquetes. El backend lee la identidad guardada al arrancar; no necesita Git en el servidor ni cambia si editas el repositorio después. Recompila y reinicia para publicar cambios. Dos builds distintos sin commit pueden tener el mismo `SHA-dirty`; para una publicación reproducible, guarda primero los cambios en un commit.
+La revisión describe el código **en el momento de construir**. Guarda la revisión local en `.generated/REVISION`, la incorpora al HTML y copia el mismo valor en `release/node/REVISION` y `release/aws/REVISION`. El entorno se infiere de Git (main → main; otras ramas con nombre → dev) y se guarda en `.generated/ENVIRONMENT` y `ENVIRONMENT` de ambos paquetes. El backend lee la identidad guardada al arrancar; no necesita Git en el servidor ni cambia si editas el repositorio después. Recompila y reinicia para publicar cambios. Dos builds distintos sin commit pueden tener el mismo `SHA-dirty`; para una publicación reproducible, guarda primero los cambios en un commit.
 
 `GET /api/health` ya existe y devuelve `{"ok":true,"revision":"<SHA>[-dirty]"}`; en subcarpeta, `<basePath>/api/health`. Está documentado en Swagger. `/api/hello` mantiene el saludo y la misma revisión. Health comprueba disponibilidad del proceso, no conectividad ni secretos de los proveedores.
 
@@ -25,12 +25,12 @@ Remove-Item Env:APP_REVISION -ErrorAction SilentlyContinue
 Remove-Item Env:WEB_TEMPLATE_ENVIRONMENT -ErrorAction SilentlyContinue
 ```
 
-El runtime rechaza variables que contradigan revisión/entorno del paquete. En local y Passenger puedes dejarlas sin definir. Compilar sin Git/commits exige revisión/entorno explícitos de CI; ramas auxiliares o detached HEAD requieren seleccionar dev/main explícitamente. Un uso programático sin artefacto ni revisión declara `unknown`; nunca se infiere silenciosamente un entorno inexistente. Cambiar de rama local requiere recompilar antes de arrancar.
+El runtime rechaza variables que contradigan revisión/entorno del paquete. En local y Passenger puedes dejarlas sin definir. Compilar sin Git/commits exige revisión/entorno explícitos de CI. La rama main selecciona main; otras ramas con nombre seleccionan dev. HEAD separado exige una rama o selección explícita de CI. Un uso programático sin artefacto ni revisión declara `unknown`. Cambiar de rama local requiere recompilar antes de arrancar.
 
 ## Preparación común
 
 - [ ] Personalizar el fork antes de publicar recursos: `node scripts/fork-name.mjs mi-proyecto`; revisar el diff y renovar dependencias. Para AWS, nombre de hasta 27 caracteres.
-- [ ] Compilar desde la rama `dev` o `main` elegida: local/Dinahosting infieren el entorno; AWS lo selecciona desde Source. La variable explícita queda para CI/pruebas.
+- [ ] Compilar desde la rama elegida: local/Dinahosting usan main para la rama `main` y dev para las demás; AWS conserva dev/main en Source. La variable explícita queda para CI/pruebas.
 - [ ] Mantener cada proyecto/entorno con datos y directorios privados propios. Los secretos se gestionan desde una terminal privada siguiendo la guía del proveedor; no se pegan en chats ni se incluyen en el paquete.
 - [ ] No editar fuentes ni cambiar la identidad durante una construcción/publicación. Guardar el artefacto completo de la revisión anterior antes de actualizar.
 - [ ] Dar por terminado el despliegue tras smoke y flujo privado con proveedores reales; registrar el resultado en [estado](../estado.md).

@@ -4,6 +4,8 @@ La infraestructura está definida en CDK TypeScript y se valida mediante síntes
 
 Para ejecutar preparación, primera publicación y actualizaciones en orden, sigue el [checklist AWS](deployment/aws.md). CodeBuild aporta el SHA de Source como revisión explícita; el build lo guarda en el HTML y paquetes, y Lambda lo contrasta con su `APP_REVISION` al arrancar.
 
+En el [asistente](../utils/deploy-assistant/README.md), AWS comparte el editor YAML y el fichero cifrado de despliegue. Su configuración selecciona dev/main desde Git, sin selector adicional. YAML privado y catálogo son ficheros locales seleccionados; sin catálogo real, la mezcla se marca tentativa con recursos ilustrativos solo en memoria. Los campos de perfil CLI/SSO, rol y sesión se pueden guardar cifrados, pero su uso es provisional: el proceso y los secretos remotos siguen simulados y no conectan a AWS. Cuenta, región, zona y repositorio permanecen en YAML.
+
 ## Preparación del fork y de la cuenta
 
 Personaliza el marcador antes de crear recursos. Usa un nombre de hasta 27 caracteres para que proyecto-main quepa en el límite de 32. En `config/destinations/aws.yaml` completa la cuenta de doce dígitos, región, zona Route 53 existente y repositorio GitHub. La cuenta/región son comunes a dev/main; la zona compartida predeterminada es `lavandadev.net`. Cambia también las URL en `config/deployments/{dev,main}/aws.yaml` si cambias la zona.

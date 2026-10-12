@@ -2,7 +2,9 @@
 
 [Índice](README.md) · [Proveedores y secretos](../desarrollo-local.md)
 
-Por defecto: destino **local**, entorno de la rama Git **dev/main**, URL `http://localhost:3000`, Node, NeDB embebida, disco privado, sobre cifrado y Google directo. El saludo, health y Swagger arrancan sin credenciales; login y HMAC requieren completar Google y secretos.
+Por defecto: destino **local**, entorno inferido de Git (**main → main; otras ramas → dev**), URL `http://localhost:3000`, Node, NeDB embebida, disco privado, sobre cifrado y Google directo. El saludo, health y Swagger arrancan sin credenciales; login y HMAC requieren completar Google y secretos.
+
+Puedes realizar instalación, actualización y test desde el [asistente local](../../utils/deploy-assistant/README.md). Instala con `npm ci --prefix utils/deploy-assistant`, arranca `node utils/deploy-assistant/server.mjs` y abre `http://127.0.0.1:4317`. Desbloquea o crea `.local/deployment.enc.json`, selecciona el YAML privado y las rutas en Configuración y guarda/aplica. Omitir la contraseña usa configuración temporal/predeterminada, sin variables privadas heredadas. Secretos abre el sobre local sin selector, pide su contraseña una vez y la recuerda cifrada. La raíz predeterminada `.local/local/` es común entre ramas. La herramienta controla solo su propio Node; el smoke no sustituye la aceptación autenticada ni la persistencia tras reiniciar.
 
 ## Primera instalación
 
@@ -24,7 +26,7 @@ Por defecto: destino **local**, entorno de la rama Git **dev/main**, URL `http:/
   npm.cmd run config:check
   ```
 
-  La rama main selecciona producción; dev selecciona desarrollo. Tras cambiar de rama, recompila. No hay carga automática de `.env`. Los valores base están en [config](../../config/base.yaml) y [destino local](../../config/destinations/local.yaml).
+  La rama main selecciona producción; cualquier otra rama selecciona desarrollo. Tras cambiar de rama, recompila. No hay carga automática de `.env`. Los valores base están en [config](../../config/base.yaml) y [destino local](../../config/destinations/local.yaml).
 
 - [ ] Para la demo completa, preparar el YAML privado y el sobre mediante [Configurar servicios](../desarrollo-local.md#configurar-servicios) y [Gestionar el sobre cifrado](../desarrollo-local.md#gestionar-el-sobre-cifrado). Necesita cliente Google, retorno `http://localhost:3000/api/auth/callback` y entradas `google.clientSecret` y `demo.signingKey`.
 - [ ] Seleccionar rutas/clave desde tu terminal privada; recompilar si cambian proyecto/entorno o montaje y arrancar desde esa misma terminal.

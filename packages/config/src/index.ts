@@ -1,5 +1,5 @@
 import { readFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, posix } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { execFileSync } from 'node:child_process';
@@ -30,13 +30,11 @@ export function loadEnvironment(
     } catch {
       throw new Error('No se pudo identificar la rama Git del entorno');
     }
-    if (!environmentSchema.safeParse(branch).success)
-      throw new Error(
-        'El entorno requiere la rama dev/main; para CI o ramas auxiliares selecciona WEB_TEMPLATE_ENVIRONMENT',
-      );
-    if (existsSync(recorded) && readFileSync(recorded, 'utf8').trim() !== branch)
+    if (!branch) throw new Error('Selecciona una rama Git antes de construir');
+    const environment = branch === 'main' ? 'main' : 'dev';
+    if (existsSync(recorded) && readFileSync(recorded, 'utf8').trim() !== environment)
       throw new Error('La rama Git cambió desde el build; recompila antes de arrancar');
-    return environmentSchema.parse(branch);
+    return environment;
   }
   if (existsSync(recorded)) return environmentSchema.parse(readFileSync(recorded, 'utf8').trim());
   throw new Error(
@@ -198,6 +196,11 @@ export type LoadOptions = {
   privateFile?: string;
   catalog?: Map;
   env?: NodeJS.ProcessEnv;
+  /** Unsaved editor layers; keys are the exact paths requested by this loader. */
+  layerContents?: Record<string, string | null>;
+  /** POSIX paths for previewing a Passenger installation from a Windows checkout. */
+  previewRoot?: string;
+  previewPrivateDir?: string;
 };
 export function loadLayers(options: LoadOptions = {}) {
   const env = options.env ?? process.env;
@@ -212,18 +215,32 @@ export function loadLayers(options: LoadOptions = {}) {
   const privateDir = resolve(
     options.privateDir ??
       env.WEB_TEMPLATE_PRIVATE_DIR ??
-      resolve(rootDir, '.local', environment, destination),
+      (destination === 'local'
+        ? resolve(rootDir, '.local', 'local')
+        : resolve(rootDir, '.local', environment, destination)),
   );
   let raw: unknown = {};
+  const readLayer = (path: string, optional = false): Map => {
+    if (!options.layerContents || !Object.hasOwn(options.layerContents, path))
+      return yaml(path, optional);
+    const content = options.layerContents[path];
+    if (content === null && optional) return {};
+    if (typeof content !== 'string') throw new Error(`Falta capa obligatoria: ${path}`);
+    const value: unknown = parse(content, { maxAliasCount: 0 });
+    assertSafe(value);
+    if (!isMap(value)) throw new Error('Se requiere un mapa YAML');
+    return value;
+  };
   for (const [path, optional] of [
     [resolve(rootDir, 'config/base.yaml'), false],
     [resolve(rootDir, `config/environments/${environment}.yaml`), false],
     [resolve(rootDir, `config/destinations/${destination}.yaml`), false],
     [resolve(rootDir, `config/deployments/${environment}/${destination}.yaml`), true],
   ] as const)
-    raw = mergeLayers(raw, yaml(path, optional));
+    raw = mergeLayers(raw, readLayer(path, optional));
   const privateFile = options.privateFile ?? env.WEB_TEMPLATE_PRIVATE_CONFIG;
-  if (privateFile) raw = mergeLayers(raw, yaml(resolve(privateFile)));
+  if (privateFile)
+    raw = mergeLayers(raw, readLayer(resolve(privateFile), Boolean(options.layerContents)));
   if (!isMap(raw)) throw new Error('Configuración inválida');
   const project = z.object({ name: slugSchema }).parse(raw.project);
   let catalog = options.catalog;
@@ -245,7 +262,12 @@ export function loadLayers(options: LoadOptions = {}) {
     destination,
     rootDir,
     privateDir,
-    context: { environment, project, paths: { privateDir }, resources: catalog?.resources ?? {} },
+    context: {
+      environment,
+      project,
+      paths: { privateDir: options.previewPrivateDir ?? privateDir },
+      resources: catalog?.resources ?? {},
+    },
   };
 }
 export function loadConfig(options: LoadOptions = {}): Config {
@@ -258,7 +280,9 @@ export function loadConfig(options: LoadOptions = {}): Config {
     );
   const c = parsed.data;
   if (c.services.files.provider === 'local')
-    c.services.files.directory = resolve(loaded.rootDir, c.services.files.directory);
+    c.services.files.directory = options.previewRoot
+      ? posix.resolve(options.previewRoot, c.services.files.directory)
+      : resolve(loaded.rootDir, c.services.files.directory);
   const base = normalizeBasePath(c.app.basePath);
   const url = new URL(c.app.publicUrl);
   if (

@@ -5,12 +5,65 @@ import { mkdtemp, cp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
+
+test('capas: entorno conserva su política, cada destino define proveedores y cada montaje su URL', () => {
+  for (const environment of ['dev', 'main']) {
+    const catalog = {
+      project: 'web-template-project',
+      environment,
+      destination: 'aws',
+      resources: {
+        database: { table: 'fixture-table' },
+        files: { bucket: 'fixture-bucket' },
+        secrets: { application: 'fixture-secret' },
+        auth: { issuer: 'https://identity.example.invalid/pool', clientId: 'fixture-client' },
+      },
+    };
+    const configurations = ['local', 'dinahosting', 'aws'].map((destination) =>
+      loadConfig({
+        rootDir: root,
+        environment,
+        destination,
+        env: {},
+        ...(destination === 'aws' ? { catalog } : {}),
+      }),
+    );
+    assert.deepEqual(
+      configurations.map((c) => c.services.database.provider),
+      ['nedb', 'mysql', 'dynamodb'],
+    );
+    assert.deepEqual(
+      configurations.map((c) => c.services.auth.provider),
+      ['google', 'google', 'cognito'],
+    );
+    assert.deepEqual(
+      configurations.map((c) => c.services.secrets.provider),
+      ['file', 'file', 'aws-secrets-manager'],
+    );
+    assert.ok(configurations.every((c) => c.app.sessionSeconds === 28800));
+    assert.ok(configurations.every((c) => c.apiBase === '/api'));
+    assert.equal(configurations[0].app.publicUrl, 'http://localhost:3000');
+    assert.equal(
+      configurations[1].app.publicUrl,
+      `https://web-template-project${environment === 'dev' ? '-dev' : ''}.example.com`,
+    );
+    assert.equal(
+      configurations[2].app.publicUrl,
+      `https://web-template-project${environment === 'dev' ? '-dev' : ''}.lavandadev.net`,
+    );
+    assert.equal(
+      configurations[1].services.database.database,
+      `web-template-project-${environment}`,
+    );
+    assert.equal(configurations[2].services.database.table, 'fixture-table');
+  }
+});
 test('perfil local no necesita identificadores ni SDK AWS', () => {
   const c = loadConfig({ rootDir: root, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } });
   assert.equal(c.services.database.provider, 'nedb');
   assert.equal(
     resolve(c.services.database.file),
-    resolve(root, '.local/dev/local/web-template-project-dev.db'),
+    resolve(root, '.local/local/web-template-project-dev.db'),
   );
   const main = loadConfig({
     rootDir: root,
@@ -18,6 +71,10 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
     env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
   });
   assert.notEqual(c.services.database.file, main.services.database.file);
+  assert.equal(c.privateDir, main.privateDir);
+  assert.equal(c.services.secrets.file, main.services.secrets.file);
+  assert.equal(c.services.files.directory, main.services.files.directory);
+  assert.equal(resolve(c.services.secrets.file), resolve(root, '.local/local/secrets.enc.json'));
   assert.ok(main.services.database.file.endsWith('/web-template-project-main.db'));
   const dina = loadConfig({
     rootDir: root,
@@ -25,6 +82,7 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
     env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
   });
   assert.equal(dina.services.database.provider, 'mysql');
+  assert.equal(dina.privateDir, resolve(root, '.local/dev/dinahosting'));
   assert.equal(dina.services.database.connectionSecret, 'mysql.connection');
   const dinaMain = loadConfig({
     rootDir: root,
@@ -33,6 +91,7 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
     env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
   });
   assert.notEqual(dina.services.database.database, dinaMain.services.database.database);
+  assert.notEqual(dina.privateDir, dinaMain.privateDir);
   assert.equal(c.apiBase, '/api');
   const p = JSON.stringify(publicConfig(c));
   assert.ok(!p.includes('connectionSecret'));

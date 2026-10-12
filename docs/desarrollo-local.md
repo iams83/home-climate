@@ -6,7 +6,7 @@ El perfil local selecciona NeDB embebida (`@seald-io/nedb`), disco, fichero cifr
 
 Sigue el [inicio local del README](../README.md) desde la raíz, con Node 22.16 o superior. El saludo, health y Swagger funcionan sin secretos. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal. Inicia OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`, donde termina el retorno del proveedor.
 
-El entorno se infiere de la rama Git dev/main al compilar; no necesitas definir `WEB_TEMPLATE_ENVIRONMENT`. Quita valores heredados para usar esa selección automática. Tras cambiar de rama, recompila antes de arrancar. La variable explícita permanece para CI/pruebas o ramas auxiliares. No se carga `.env` de forma automática.
+El entorno se infiere de Git al compilar: `main` utiliza main y cualquier otra rama utiliza dev. No necesitas definir `WEB_TEMPLATE_ENVIRONMENT`; quita valores heredados para usar esa selección automática. Tras cambiar de rama, recompila. La variable explícita permanece para CI/pruebas. HEAD separado necesita una rama. No se carga `.env` de forma automática.
 
 Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ignorados. El backend lee `.generated/REVISION` al arrancar y el frontend incorpora la misma revisión. Si defines `APP_REVISION`, debe coincidir con el valor compilado. `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API y descarga los assets. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`. El [checklist local](deployment/local.md) reúne los pasos de instalación y aceptación.
 
@@ -15,11 +15,11 @@ Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ig
 El YAML local define `services.database.provider: nedb` y `file: '${paths.privateDir}/${project.name}-${environment}.db'`. Con la configuración inicial se crean, al primer acceso a datos:
 
 ```text
-.local/dev/local/web-template-project-dev.db
-.local/main/local/web-template-project-main.db
+.local/local/web-template-project-dev.db
+.local/local/web-template-project-main.db
 ```
 
-El nombre cambia al personalizar el fork. Las bases tienen nombres distintos, pero ficheros y secretos también requieren aislamiento: si externalizas la raíz privada, utiliza un directorio propio por proyecto/entorno/destino. Mantén estos datos fuera de la raíz pública y del paquete. NeDB almacena documentos en texto; el cifrado del proveedor de secretos solo protege `secrets.enc.json`.
+El nombre cambia al personalizar el fork. Las bases tienen nombres distintos por entorno. El directorio `.local/local/`, `files/` y el sobre de secretos se comparten entre las ramas locales. Si externalizas la raíz, utiliza un directorio propio por proyecto; Dinahosting y AWS mantienen su separación por entorno. Mantén estos datos fuera de la raíz pública y del paquete. NeDB almacena documentos en texto; el cifrado del proveedor de secretos solo protege `secrets.enc.json`.
 
 La base se carga en memoria y persiste en disco. Está destinada a pequeños conjuntos de datos y un único proceso por fichero. Cada base tiene su propio bloqueo: otras bases pueden ejecutarse simultáneamente. Un segundo propietario del mismo fichero obtiene un error explícito. El bloqueo se renueva y puede recuperarse tras 30 segundos si el proceso muere; no borres manualmente su directorio `.lock` mientras esté en uso. Para varios procesos o más datos, selecciona MySQL/MariaDB. No hay migración automática entre proveedores ni soporte NeDB en Lambda.
 
@@ -27,9 +27,9 @@ Las operaciones condicionales y el consumo se serializan, incluyendo sesiones y 
 
 ## Configurar servicios
 
-La preparación del login tiene cuatro pasos: crear el YAML privado, seleccionar sus rutas, crear el sobre cifrado y arrancar desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado, por ejemplo `.local/dev/local/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
+La preparación del login tiene cuatro pasos: crear el YAML privado, seleccionar sus rutas, crear el sobre cifrado y arrancar desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado, por ejemplo `.local/local/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
 
-El árbol siguiente ilustra la rama dev; en main, la base utiliza el sufijo main y se necesita su propio directorio privado.
+El árbol siguiente ilustra la rama dev; en main, la base utiliza el sufijo main dentro del mismo directorio privado. Cambiar de rama no cambia el fichero de secretos.
 
 ```text
 private.yaml
@@ -53,8 +53,7 @@ Selecciona el archivo con rutas absolutas; estos ejemplos requieren **PowerShell
 ```powershell
 Remove-Item Env:WEB_TEMPLATE_ENVIRONMENT -ErrorAction SilentlyContinue
 $env:WEB_TEMPLATE_DESTINATION = 'local'
-$entorno = (Get-Content .generated/ENVIRONMENT -Raw).Trim()
-$env:WEB_TEMPLATE_PRIVATE_DIR = "C:\datos\web-template-project\$entorno\local"
+$env:WEB_TEMPLATE_PRIVATE_DIR = "C:\datos\web-template-project\local"
 New-Item -ItemType Directory -Force -Path $env:WEB_TEMPLATE_PRIVATE_DIR | Out-Null
 $env:WEB_TEMPLATE_PRIVATE_CONFIG = "$env:WEB_TEMPLATE_PRIVATE_DIR\private.yaml"
 $env:WEB_TEMPLATE_SECRETS_KEY = Read-Host 'Clave del sobre (mínimo 16 bytes)' -MaskInput
@@ -63,6 +62,8 @@ $env:WEB_TEMPLATE_SECRETS_KEY = Read-Host 'Clave del sobre (mínimo 16 bytes)' -
 La clave no se guarda dentro del sobre ni en el YAML versionado. El proveedor v1 usa una variable de entorno (`keyEnv`); no interpreta claves literales ni URI `file://...:clave`.
 
 ## Gestionar el sobre cifrado
+
+En el [asistente](../utils/deploy-assistant/README.md#secretos-del-runtime), **Local → Secretos** carga el fichero configurado automáticamente: por defecto `.local/local/secrets.enc.json`. Introduce únicamente la contraseña para consultar y editar; **Guardar fichero** escribe el sobre cifrado en esa ruta sin selector. Si falta, puedes crearlo allí. Resuelve `services.secrets.file` de las capas YAML seleccionadas; el asistente no hereda rutas ni claves privadas de la terminal. El gestor independiente de la barra permite abrir o arrastrar otros ficheros. El proceso local propio del asistente recibe la clave recordada. Para arrancar por CLI, introdúcela desde la terminal privada; si cambia, actualiza la clave del proceso y reinicia la aplicación.
 
 El JSON de entrada tiene claves lógicas planas:
 
@@ -195,3 +196,7 @@ Después de una integración correcta, arranca con `npm.cmd start` y prueba el f
 - NeDB bloqueada: otro proceso utiliza ese fichero; detén el propietario o espera la recuperación del bloqueo tras su caída.
 - Error de permisos o rename en Windows: comprueba ACL y restricciones del entorno de ejecución. No cambies de proveedor para ocultar el fallo.
 - Escritura 403 desde Swagger: inicia sesión en la web del mismo origen y revisa URL canónica y montaje. Swagger obtiene CSRF al ejecutar la escritura.
+
+## Configuración desde el asistente
+
+El [asistente](../utils/deploy-assistant/README.md) pide la contraseña de `.local/deployment.enc.json` al abrir la web. Selecciona el YAML privado, catálogo, rutas y runtime en Local → Configuración y pulsa **Guardar y aplicar**. Sin contraseña se aplican temporalmente valores predeterminados o los que introduzcas. No hereda variables privadas de la terminal. Local → Secretos pide la contraseña del sobre del runtime la primera vez y la guarda cifrada en la configuración de despliegue; después lo desbloquea automáticamente. Si dev/main comparten la ruta local del sobre, sincroniza sus referencias de contraseña. Cambiarla exige volver a arrancar el proceso de aplicación. El YAML conserva la selección de proveedores y OAuth; la herramienta no guarda los secretos de negocio en su fichero de despliegue.
