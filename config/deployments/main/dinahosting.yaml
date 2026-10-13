@@ -1,4 +1,20 @@
-# URL ilustrativa de producción; usar una instalación y datos distintos de dev.
+# Instalación main (producción), con aplicación y base distintas de dev.
+# Añadir las entradas dinahosting.main.* al almacén unificado desde el launcher.
 app:
-  publicUrl: https://web-template-project.example.com
-  basePath: /
+  publicUrl: https://lavandadev.com/web-template
+  basePath: /web-template
+services:
+  database:
+    connectionSecret: '${secret.dinahosting.main.mysql.connection}'
+    database: '${secret.dinahosting.main.mysql.database}'
+  auth:
+    clientSecret: '${secret.dinahosting.main.google.clientSecret}'
+demo:
+  signingSecret: '${secret.dinahosting.main.demo.signingKey}'
+deployment:
+  provider: sftp_copy
+  # Guardar el usuario codificado como componente URL si contiene caracteres especiales.
+  url: 'sftp://${secret.dinahosting.main.sftp.user}@lavandadev.com:22/home/lavandadev/www/web-template'
+  password: '${secret.dinahosting.main.sftp.password}'
+  # Huella SHA256 verificada del servidor, compartida con dev; no es una contraseña.
+  fingerprint: '${secret.dinahosting.sftp.fingerprint}'

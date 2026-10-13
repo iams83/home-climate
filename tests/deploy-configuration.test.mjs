@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { stringify } from 'yaml';
 import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
@@ -14,7 +17,249 @@ import {
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
 import { localProfileEnvironment } from '../utils/deploy-assistant/deployment-runtime.mjs';
 import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
+import { encryptSecrets } from '../apps/backend/dist/secrets.js';
 const state = { environment: 'dev', branch: 'dev', context: 'fixture-context' };
+
+test('API exportación: referencias y subconjunto declarado, sin descifrar; rechaza sobres inválidos y cambios de acceso', async (t) => {
+  const root = await fixture(t);
+  const staged = [];
+  const assistant = createAssistantServer({
+    root,
+    controller: { activity: () => ({}), close: async () => {} },
+    remoteController: {
+      activity: () => ({}),
+      close: async () => {},
+      configure() {},
+      stageRuntime: (body) => staged.push(body),
+    },
+    secretStore: {
+      load: async () => {
+        throw Error('No leer el almacén');
+      },
+    },
+    gitManager: { state: async () => state, check: async () => state, idle() {} },
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const { csrf } = await (await fetch(origin + '/api/deployment/state')).json();
+  const post = (path, body = {}, token = csrf) =>
+    fetch(origin + '/api/' + path, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify({ destination: 'dinahosting', context: state.context, ...body }),
+    });
+  const profile = (folder) =>
+    post('deployment/profile', {
+      'sftp.uri': `sftp://fixture-user:fixture-password@example.invalid${folder}`,
+    });
+  assert.equal((await profile('/app/dev')).status, 200);
+  let template = await (await post('configuration/runtime-template')).json();
+  assert.deepEqual(template.names, ['demo.signingKey', 'google.clientSecret', 'mysql.connection']);
+  assert.match(template.yaml, /\$\{secret.google.clientSecret\}/);
+  assert.doesNotMatch(template.yaml, /fixture-password|deployment:|infrastructure:/);
+  assert.equal(
+    template.runtimeFile,
+    `/app/dev/.local/dev/dinahosting/deployments/${template.generation}/runtime.yaml`,
+  );
+  const encoded = encryptSecrets(
+    { 'demo.signingKey': 'fixture-private-runtime' },
+    'fixture-envelope-key-16',
+  );
+  assert.equal(
+    (
+      await post(
+        'configuration/runtime-stage',
+        { reference: template.generation, encoded },
+        'wrong',
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await post('configuration/runtime-stage', { reference: template.generation, encoded: '{}' }))
+      .status,
+    400,
+  );
+  assert.equal(staged.length, 0);
+  assert.equal((await profile('/other/dev')).status, 200);
+  assert.equal(
+    (await post('configuration/runtime-stage', { reference: template.generation, encoded })).status,
+    409,
+  );
+  template = await (await post('configuration/runtime-template')).json();
+  const result = await post('configuration/runtime-stage', {
+    reference: template.generation,
+    encoded,
+  });
+  assert.equal(result.status, 200);
+  assert.equal(staged[0].encoded, encoded);
+  const metadata = await result.json();
+  assert.doesNotMatch(JSON.stringify(metadata), /fixture-private-runtime|fixture-envelope-key-16/);
+  assert.equal(metadata.encoded, undefined);
+  assert.equal(metadata.yaml, undefined);
+  assert.equal(
+    (await post('configuration/runtime-stage', { reference: template.generation, encoded })).status,
+    409,
+  );
+});
+
+async function previewTools() {
+  const source = await readFile(
+    new URL('../utils/deploy-assistant/configuration-preview.ts', import.meta.url),
+    'utf8',
+  );
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText,
+    {
+      exports,
+      require: () => ({ stringify }),
+    },
+  );
+  return exports;
+}
+
+test('preview: muestra interpolaciones secret completas y compuestas sin cambiar fuentes ni revelar valores en errores', async () => {
+  const { resolvePreviewSecrets } = await previewTools();
+  const tree = {
+    password: '${secret.google.clientSecret}',
+    url: 'sftp://${secret.deployment.sftp.user}@example.invalid/${secret.directory}',
+    nested: ['${secret.google.clientSecret}', 'public'],
+  };
+  const lookup = (name) =>
+    ({
+      'google.clientSecret': 'fixture-password-value',
+      'deployment.sftp.user': 'fixture-user',
+      directory: 'fixture-folder',
+    })[name];
+  const resolved = resolvePreviewSecrets(tree, lookup);
+  assert.equal(resolved.errors.length, 0);
+  assert.equal(resolved.resolved, 4);
+  assert.equal(resolved.value.password, 'fixture-password-value');
+  assert.equal(resolved.value.url, 'sftp://fixture-user@example.invalid/fixture-folder');
+  assert.equal(resolved.value.nested[0], 'fixture-password-value');
+  assert.equal(resolved.value.nested[1], 'public');
+  assert.equal(tree.password, '${secret.google.clientSecret}');
+  const missing = resolvePreviewSecrets(tree, () => {
+    throw Error('fixture-secret-in-error');
+  });
+  assert.equal(missing.resolved, 0);
+  assert.match(missing.errors.join(' '), /google.clientSecret/);
+  assert.doesNotMatch(missing.errors.join(' '), /fixture-secret-in-error/);
+  assert.equal(missing.value.url, tree.url);
+  const partial = resolvePreviewSecrets(tree, (name) =>
+    name === 'directory' ? undefined : lookup(name),
+  );
+  assert.equal(partial.value.url, tree.url, 'Con un campo incompleto se conserva su referencia');
+  assert.doesNotMatch(partial.errors.join(' '), /fixture-password-value|fixture-user/);
+});
+
+test('UI Resultado efectivo: los dos checkbox recalculan la vista sin modificar borradores ni enviar secretos', async () => {
+  const source = await readFile(
+    new URL('../utils/deploy-assistant/configuration.ts', import.meta.url),
+    'utf8',
+  );
+  const tools = await previewTools();
+  const handlers = {},
+    calls = [];
+  const panel = { innerHTML: '', querySelector: () => null };
+  const body = {
+    valid: true,
+    saveValid: true,
+    reference: 'fixture-reference',
+    errors: [],
+    origins: {},
+    yaml: 'password: ${secret.fixture.password}\n',
+    value: { password: '${secret.fixture.password}' },
+    secretSource: { provider: 'file', file: '/fixture/selected.enc.json' },
+    files: [
+      {
+        id: 'base',
+        selected: true,
+        available: true,
+        exists: true,
+        content: 'fixture: public\n',
+        path: '/fixture/base.yaml',
+      },
+    ],
+  };
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText,
+    {
+      exports,
+      require: () => ({
+        ...tools,
+        deploymentContext: () => ({ ...state, csrf: 'fixture', configurationVersion: 7 }),
+        deploymentProfile: () => ({}),
+        legacyRuntimeValues: () => ({}),
+        preparedRuntime: () => undefined,
+        refreshDeployment: async () => {},
+        previewRuntimeSecret: (destination, environment, name, source) => {
+          assert.equal(destination, 'local');
+          assert.equal(environment, 'dev');
+          assert.equal(name, 'fixture.password');
+          assert.equal(source.file, '/fixture/selected.enc.json');
+          return 'fixture-plaintext-password</textarea><script>fixture</script>';
+        },
+      }),
+      document: {
+        activeElement: null,
+        addEventListener: (name, callback) => {
+          handlers[name] = callback;
+        },
+        querySelector: (selector) =>
+          selector === '[data-runtime-editor]'
+            ? { dataset: { runtimeEditor: 'local' } }
+            : selector === '[data-runtime-result]'
+              ? panel
+              : null,
+      },
+      window: { addEventListener: () => {} },
+      clearTimeout: () => {},
+      fetch: async (url, options) => {
+        calls.push({ url, body: JSON.parse(options.body) });
+        return {
+          ok: true,
+          json: async () => ({
+            ...body,
+            partial: JSON.parse(options.body).includeMount === 'false',
+          }),
+        };
+      },
+    },
+  );
+  const settle = () => new Promise((done) => setImmediate(done));
+  exports.setupConfiguration({
+    redraw: () => {},
+    escape: (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+  });
+  let html = exports.renderRuntimeConfiguration('local');
+  assert.match(html, /type="checkbox" data-preview-option="includeMount" checked/);
+  assert.match(html, /type="checkbox" data-preview-option="resolveSecrets"/);
+  exports.mountConfiguration();
+  await settle();
+  const draftsBefore = calls.length;
+  handlers.change({ target: { dataset: { previewOption: 'resolveSecrets' }, checked: true } });
+  assert.equal(calls.length, draftsBefore, 'La resolución ocurre en el navegador');
+  assert.match(
+    panel.innerHTML,
+    /fixture-plaintext-password&lt;\/textarea&gt;&lt;script&gt;fixture&lt;\/script&gt;/,
+  );
+  assert.doesNotMatch(panel.innerHTML, /<script>|SECRETO RESUELTO|se muestran ocultos/);
+  handlers.change({ target: { dataset: { previewOption: 'includeMount' }, checked: false } });
+  await settle();
+  assert.equal(calls.at(-1).body.includeMount, 'false');
+  assert.match(panel.innerHTML, /VISTA PARCIAL/);
+  assert.doesNotMatch(panel.innerHTML, /role="alert"|Puede faltar información|POR CORREGIR/);
+  assert.equal(JSON.parse(calls.at(-1).body.drafts).base, 'fixture: public\n');
+  assert.doesNotMatch(JSON.stringify(calls), /fixture-plaintext-password/);
+  assert.equal(exports.hasUnsavedConfiguration(), false);
+  handlers.change({ target: { dataset: { previewOption: 'resolveSecrets' }, checked: false } });
+  assert.match(panel.innerHTML, /\$\{secret.fixture.password\}/);
+  assert.doesNotMatch(panel.innerHTML, /fixture-plaintext-password/);
+});
 async function fixture(t) {
   const root = await mkdtemp(resolve(tmpdir(), 'yaml-editor-fixture-'));
   t.after(async () => {
@@ -79,6 +324,82 @@ const drafts = (loaded) =>
       .filter((file) => file.selected && file.available)
       .map((file) => [file.id, file.exists ? file.content : '{}\n']),
   );
+test('Secretos: inventario de dev/main mezcla capas, deduplica nombres y consulta solo YAML seleccionados', async (t) => {
+  const root = await fixture(t);
+  const yaml = {
+    'base.yaml': 'project:\n  name: fixture\ndemo:\n  signingSecret: ${secret.shared.signing}\n',
+    'environments/dev.yaml': '{}\n',
+    'environments/main.yaml': '{}\n',
+    'destinations/local.yaml':
+      'services:\n  auth:\n    provider: google\n    clientSecret: local.google\n  database:\n    provider: mysql\n    connectionSecret: old.mysql\n',
+    'destinations/dinahosting.yaml':
+      'services:\n  auth:\n    provider: google\n    clientSecret: ${secret.remote.google}\n',
+    'destinations/aws.yaml': 'services:\n  auth:\n    provider: cognito\n',
+    'deployments/dev/local.yaml':
+      'services:\n  database:\n    provider: nedb\napp:\n  publicUrl: https://${secret.shared.signing}.invalid\n',
+    'deployments/main/local.yaml': 'services:\n  auth:\n    clientSecret: ${secret.main.google}\n',
+    'deployments/dev/dinahosting.yaml':
+      'deployment:\n  url: sftp://${secret.dev.sftp.user}@example.invalid/home/app\n  password: ${secret.dev.sftp.password}\n',
+    'deployments/main/dinahosting.yaml': '{}\n',
+    'deployments/dev/aws.yaml': '{}\n',
+    'deployments/main/aws.yaml': '{}\n',
+    'fixture-private.yaml': 'demo:\n  signingSecret: ${secret.private.signing}\n',
+  };
+  for (const [file, content] of Object.entries(yaml))
+    await writeFile(resolve(root, 'config', file), content);
+  let remoteReads = 0;
+  const controller = createRuntimeConfiguration({
+    root,
+    remote: {
+      configurationFiles: async () => {
+        remoteReads++;
+        return [
+          {
+            exists: true,
+            content: 'demo:\n  signingSecret: ${secret.remote.private}\n',
+            version: 'fixture',
+          },
+        ];
+      },
+    },
+  });
+  controller.setProfile('local', 'dev', {
+    'config.privatefile': resolve(root, 'config/fixture-private.yaml'),
+  });
+  controller.setProfile('dinahosting', 'dev', { 'config.privatefile': '/fixture/private.yaml' });
+  let inventory = await controller.secretReferences(state);
+  const usages = (name) => inventory.references.find((item) => item.name === name)?.usages;
+  assert.deepEqual(usages('old.mysql'), [{ destination: 'local', environment: 'main' }]);
+  assert.deepEqual(usages('local.google'), [{ destination: 'local', environment: 'dev' }]);
+  assert.deepEqual(usages('main.google'), [{ destination: 'local', environment: 'main' }]);
+  assert.deepEqual(usages('private.signing'), [{ destination: 'local', environment: 'dev' }]);
+  assert.deepEqual(usages('shared.signing'), [
+    { destination: 'local', environment: 'dev' },
+    { destination: 'dinahosting', environment: 'dev' },
+    { destination: 'aws', environment: 'dev' },
+    { destination: 'local', environment: 'main' },
+    { destination: 'dinahosting', environment: 'main' },
+    { destination: 'aws', environment: 'main' },
+  ]);
+  assert.deepEqual(usages('dev.sftp.password'), [
+    { destination: 'dinahosting', environment: 'dev' },
+  ]);
+  assert.equal(remoteReads, 0);
+  assert.match(inventory.referenceWarnings.join(' '), /capa privada remota/);
+  assert.doesNotMatch(JSON.stringify(inventory), /sftp:|example.invalid|fixture-private.yaml/);
+  await controller.load('dinahosting', state);
+  inventory = await controller.secretReferences(state);
+  assert.deepEqual(usages('remote.private'), [{ destination: 'dinahosting', environment: 'dev' }]);
+  assert.equal(remoteReads, 1);
+  assert.deepEqual(inventory.referenceWarnings, []);
+  await writeFile(
+    resolve(root, 'config/environments/main.yaml'),
+    'fixture-confidential-value: [\n',
+  );
+  inventory = await controller.secretReferences(state);
+  assert.equal(inventory.referenceWarnings.length, 3);
+  assert.doesNotMatch(JSON.stringify(inventory), /fixture-confidential-value/);
+});
 test('arranque: enumera las capas de los tres destinos sin configuración de despliegue ni conexión SFTP', async (t) => {
   const root = await fixture(t);
   let connections = 0;
@@ -106,7 +427,7 @@ test('arranque: enumera las capas de los tres destinos sin configuración de des
   t.after(() => assistant.close());
   const origin = `http://127.0.0.1:${assistant.server.address().port}`;
   const publicState = await (await fetch(origin + '/api/deployment/state')).json();
-  assert.equal(publicState.configurationVersion, 2);
+  assert.equal(publicState.configurationVersion, 7);
   for (const destination of ['local', 'dinahosting', 'aws']) {
     const response = await fetch(origin + '/api/configuration/load', {
       method: 'POST',
@@ -130,6 +451,89 @@ test('arranque: enumera las capas de los tres destinos sin configuración de des
   }
   assert.equal(connections, 0);
   assert.deepEqual((await remote.snapshot()).targets, []);
+});
+
+test('preview sin montaje: conserva el árbol parcial, sus orígenes y la validación completa para guardar', async (t) => {
+  const root = await fixture(t);
+  const path = resolve(root, 'config/deployments/dev/local.yaml');
+  const content = 'app:\n  publicUrl: http://localhost:4111\nruntime:\n  port: 4111\n';
+  await writeFile(path, content);
+  const editor = createRuntimeConfiguration({ root });
+  const loaded = await editor.load('local', state);
+  const body = { ...loaded, drafts: '{}' };
+  const included = await editor.preview('local', state, { ...body, includeMount: 'true' });
+  assert.equal(included.value.runtime.port, 4111);
+  assert.equal(included.origins['runtime.port'], 'deployment');
+  const excluded = await editor.preview('local', state, { ...body, includeMount: 'false' });
+  assert.equal(excluded.value.runtime.port, 3000);
+  assert.equal(excluded.origins['runtime.port'], 'destination');
+  assert.equal(excluded.value.app.publicUrl, undefined);
+  assert.equal(excluded.saveValid, true);
+  assert.equal(excluded.valid, true);
+  assert.equal(excluded.partial, true);
+  assert.deepEqual(excluded.errors, []);
+  assert.match(excluded.yaml, /runtime:/);
+  assert.doesNotMatch(excluded.yaml, /4111/);
+  assert.equal(await readFile(path, 'utf8'), content);
+  // Partial composition does not bypass full runtime validation when saving.
+  const invalidDestination = loaded.files
+    .find((file) => file.id === 'destination')
+    .content.replace('port: 3000', 'port: invalid-port');
+  assert.match(invalidDestination, /port: invalid-port/);
+  const invalid = await editor.preview('local', state, {
+    ...body,
+    includeMount: 'false',
+    drafts: JSON.stringify({ destination: invalidDestination }),
+  });
+  assert.equal(invalid.valid, true);
+  assert.equal(invalid.partial, true);
+  assert.equal(invalid.value.runtime.port, 'invalid-port');
+  assert.equal(invalid.saveValid, true, 'El montaje aporta un puerto válido al guardar');
+  const invalidComplete = await editor.preview('local', state, {
+    ...body,
+    includeMount: 'false',
+    drafts: JSON.stringify({ deployment: 'runtime:\n  port: invalid-port\n' }),
+  });
+  assert.equal(invalidComplete.valid, true);
+  assert.equal(invalidComplete.saveValid, false);
+  const includedInvalid = await editor.preview('local', state, {
+    ...body,
+    includeMount: 'true',
+    drafts: JSON.stringify({ deployment: 'runtime:\n  port: invalid-port\n' }),
+  });
+  assert.equal(includedInvalid.valid, false);
+  assert.match(includedInvalid.errors.join(' '), /Configuración inválida:.*runtime.port/);
+  await assert.rejects(
+    editor.preview('local', state, { ...body, includeMount: 'yes' }),
+    /Incluir montaje/,
+  );
+  const references = await editor.preview('local', state, {
+    ...body,
+    drafts: JSON.stringify({
+      destination: (
+        await readFile(resolve(root, 'config/destinations/local.yaml'), 'utf8')
+      ).replace('clientSecret: google.clientSecret', 'clientSecret: ${secret.google.clientSecret}'),
+    }),
+  });
+  assert.equal(references.value.services.auth.clientSecret, '${secret.google.clientSecret}');
+  assert.match(references.value.services.secrets.file, /secrets.enc.json$/);
+  assert.equal(references.secretSource.provider, 'file');
+  assert.equal(references.valid, true);
+  assert.equal(references.saveValid, true);
+  const destination = loaded.files.find((file) => file.id === 'destination');
+  const saved = await editor.save('local', state, {
+    ...loaded,
+    id: 'destination',
+    version: destination.version,
+    content: destination.content.replace(
+      'clientSecret: google.clientSecret',
+      'clientSecret: ${secret.google.clientSecret}',
+    ),
+  });
+  assert.equal(saved.saved.length, 1);
+  const effective = await editor.effective('local', state);
+  assert.equal(effective.config.services.auth.clientSecret, '${secret.google.clientSecret}');
+  assert.equal(effective.config.services.secrets.provider, 'file');
 });
 test('AWS: configuración por Git, acceso separado, preview tentativo y catálogo real sin conectarse a AWS', async (t) => {
   const root = await fixture(t);
@@ -636,6 +1040,14 @@ test('API Dinahosting: devuelve la versión real, guarda YAML por SFTP y deriva 
   assert.equal((await post('/api/deployment/profile', profile)).status, 200);
   assert.equal((await remote.snapshot()).targets[0].configurationReady, false);
   await assert.rejects(remote.secrets({ target: 'dev' }), /Carga y valida las capas/);
+  const secrets = await (await post('/api/configuration/secrets', {})).json();
+  assert.deepEqual(secrets, {
+    provider: 'file',
+    environment: 'dev',
+    file: '/private/runtime.enc.json',
+    configured: true,
+  });
+  assert.equal((await remote.snapshot()).targets[0].configurationReady, true);
   const loaded = await (await post('/api/configuration/load', {})).json();
   assert.equal(loaded.valid, true);
   assert.match(loaded.files[4].version, /^[a-f0-9]{64}$/);
@@ -660,4 +1072,90 @@ test('API Dinahosting: devuelve la versión real, guarda YAML por SFTP y deriva 
   assert.equal((await remote.snapshot()).targets[0].secretFile, '/private/runtime.enc.json');
   remote.runtimeConfiguration({ url: 'https://dev.example.invalid', fileSecrets: false });
   await assert.rejects(remote.secrets({ target: 'dev' }), /no utiliza secretos en fichero/);
+});
+
+test('API Secretos: resuelve proveedor sin abrir sobres, exige CSRF y no devuelve YAML ni credenciales', async (t) => {
+  const root = await fixture(t);
+  let secretReads = 0;
+  const assistant = createAssistantServer({
+    root,
+    controller: { activity: () => ({}), close: async () => {} },
+    remoteController: { activity: () => ({}), close: async () => {} },
+    secretStore: {
+      load: async () => {
+        secretReads++;
+        throw Error('No debe abrir el sobre');
+      },
+    },
+    gitManager: { state: async () => state, check: async () => state, idle: () => {} },
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const { csrf } = await (await fetch(origin + '/api/deployment/state')).json();
+  const browserModule = await fetch(origin + '/configuration-preview.js');
+  assert.equal(browserModule.status, 200);
+  const browserSource = await browserModule.text();
+  assert.match(browserSource, /resolvePreviewSecrets/);
+  assert.doesNotMatch(browserSource, /from ["']yaml["']|require\(["']yaml["']\)/);
+  const post = (destination, token = csrf) =>
+    fetch(origin + '/api/configuration/secrets', {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify({ destination, context: state.context }),
+    });
+  assert.equal((await post('local', 'wrong')).status, 403);
+  for (const destination of ['local', 'dinahosting']) {
+    let response = await post(destination);
+    assert.equal(response.status, 200);
+    let metadata = await response.json();
+    assert.equal(metadata.provider, 'file');
+    assert.equal(metadata.configured, destination === 'local');
+    assert.deepEqual(Object.keys(metadata).sort(), [
+      'configured',
+      'environment',
+      'file',
+      'provider',
+      ...(destination === 'local' ? ['referenceWarnings', 'references'] : []),
+    ]);
+    await writeFile(
+      resolve(root, 'config/destinations', destination + '.yaml'),
+      (await readFile(resolve(root, 'config/destinations', destination + '.yaml'), 'utf8'))
+        .replace(/\r\n/g, '\n')
+        .replace(
+          /  secrets:\n(?:    .*\n)+/,
+          '  secrets:\n    provider: aws-secrets-manager\n    secretId: fixture-application-secret\n',
+        ),
+    );
+    response = await post(destination);
+    assert.equal(response.status, 200);
+    metadata = await response.json();
+    if (destination === 'local') {
+      assert.ok(Array.isArray(metadata.references));
+      assert.ok(Array.isArray(metadata.referenceWarnings));
+      delete metadata.references;
+      delete metadata.referenceWarnings;
+    }
+    assert.deepEqual(
+      metadata,
+      destination === 'local'
+        ? {
+            provider: 'file',
+            environment: 'dev',
+            configured: true,
+            file: resolve(root, '.local/local/secrets.enc.json'),
+          }
+        : {
+            provider: 'aws-secrets-manager',
+            environment: 'dev',
+            secretId: 'fixture-application-secret',
+          },
+    );
+    await writeFile(
+      resolve(root, 'config/destinations', destination + '.yaml'),
+      'services:\n  secrets:\n    provider: unsupported\n',
+    );
+    assert.equal((await post(destination)).status, destination === 'local' ? 200 : 409);
+  }
+  assert.equal(secretReads, 0);
 });

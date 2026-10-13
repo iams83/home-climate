@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { mkdtemp, mkdir, writeFile, readFile, symlink } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -39,13 +41,13 @@ const settings = {
   username: 'fixture-user',
   password: 'fixture-SFTP-password',
 };
-async function bundle() {
+async function bundle(environment = 'dev') {
   const root = await mkdtemp(resolve(tmpdir(), 'dina-fixture-'));
   const values = {
     'start.cjs': 'fixture-entry',
     'package.json': JSON.stringify({ name: 'fixture-project' }),
     REVISION: revision,
-    ENVIRONMENT: 'dev',
+    ENVIRONMENT: environment,
     'config/base.yaml': 'schemaVersion: 1',
     'apps/backend/dist/server.js': 'fixture-backend',
     'apps/frontend/dist/index.html': 'fixture-frontend',
@@ -59,7 +61,7 @@ async function bundle() {
   }
   await mkdir(resolve(root, 'node_modules/typescript/bin'), { recursive: true });
   await writeFile(resolve(root, 'node_modules/typescript/bin/tsc'), 'fixture');
-  return { root, manifest: await packageManifest(root, { environment: 'dev', revision }) };
+  return { root, manifest: await packageManifest(root, { environment, revision }) };
 }
 function memorySftp() {
   const files = new Map(),
@@ -125,7 +127,8 @@ async function run(controller, step, body = {}) {
   return s;
 }
 async function controllerFixture(t, extras = {}) {
-  const { root, manifest } = await bundle(),
+  const { fixtureEnvironment = 'dev', ...controllerOptions } = extras;
+  const { root, manifest } = await bundle(fixtureEnvironment),
     memory = memorySftp(),
     calls = [];
   const controller = createDinahostingController({
@@ -135,25 +138,246 @@ async function controllerFixture(t, extras = {}) {
       WEB_TEMPLATE_SECRETS_KEY: 'fixture-private-key',
       WEB_TEMPLATE_PRIVATE_CONFIG: 'fixture-private-path',
     },
-    checkout: async () => ({ branch: 'dev', revision, sha: revision, dirty: false }),
+    checkout: async () => ({ branch: fixtureEnvironment, revision, sha: revision, dirty: false }),
     runner: async (file, args, options) => {
       calls.push({ file, args, env: options.env });
     },
     sftpFactory: async () => memory.client,
     configReader: async () => ({
       project: 'fixture-project',
-      environment: 'dev',
+      environment: fixtureEnvironment,
       providers: { database: 'mysql' },
       requiredSecrets: ['mysql.connection'],
     }),
     smokeCheck: async () => {},
-    ...extras,
+    ...controllerOptions,
   });
   t.after(() => controller.close());
-  controller.configure(settings);
+  controller.configure({
+    ...settings,
+    id: fixtureEnvironment,
+    branch: fixtureEnvironment,
+    environment: fixtureEnvironment,
+    remoteDir: '/app/' + fixtureEnvironment,
+    url: 'https://fixture.example/' + fixtureEnvironment,
+  });
   await controller.snapshot();
   return { controller, memory, root, manifest, calls };
 }
+
+for (const environment of ['dev', 'main'])
+  test(`Dinahosting ${environment}: publica una generación privada y conserva la anterior; verifica vigencia antes de subir y activar`, async (t) => {
+    let valid = true,
+      checked = 0;
+    const { controller, memory } = await controllerFixture(t, {
+      fixtureEnvironment: environment,
+      branchManaged: true,
+      verifyRuntime: async () => {
+        checked++;
+        if (!valid) throw Error('fixture configuración cambió');
+      },
+    });
+    const directory = `/app/${environment}/.local/${environment}/dinahosting/deployments/fixture-new`;
+    const previousRuntime = `/app/${environment}/.local/${environment}/dinahosting/deployments/fixture-old/runtime.yaml`;
+    const encoded = encryptSecrets(
+      { 'demo.signingKey': 'fixture-private-generation' },
+      'fixture-generation-key-16',
+    );
+    memory.files.set(previousRuntime, Buffer.from('fixture-old-runtime'));
+    controller.stageRuntime({
+      generation: 'fixture-new',
+      environment,
+      destination: 'dinahosting',
+      runtimeFile: directory + '/runtime.yaml',
+      secretFile: directory + '/secrets.enc.json',
+      keyEnv: 'FIXTURE_KEY',
+      yaml: 'configuration:\n  demo:\n    signingSecret: ${secret.demo.signingKey}\n',
+      encoded,
+    });
+    for (const step of [
+      'prepare',
+      'dependencies',
+      'build',
+      'config',
+      'runtime',
+      'hosting',
+      'connect',
+      'compare',
+      'maintenance',
+    ])
+      await run(controller, step, { confirmation: 'confirmed' });
+    let state = await controller.snapshot();
+    const body = { plan: state.comparison.id, confirmation: 'confirmed' };
+    valid = false;
+    controller.launch('upload', body);
+    state = await settle(controller);
+    assert.equal(state.job.status, 'failed');
+    assert.equal(memory.writes.length, 0);
+    valid = true;
+    state = await run(controller, 'upload', body);
+    assert.equal(state.runtimeGeneration.uploaded, true);
+    assert.equal(memory.files.get(directory + '/secrets.enc.json').toString(), encoded);
+    assert.match(
+      memory.files.get(directory + '/runtime.yaml').toString(),
+      /\$\{secret.demo.signingKey\}/,
+    );
+    assert.equal(memory.files.get(previousRuntime).toString(), 'fixture-old-runtime');
+    assert.doesNotMatch(
+      JSON.stringify(state),
+      /fixture-private-generation|fixture-generation-key-16|ciphertext/,
+    );
+    state = await run(controller, 'compare');
+    await run(controller, 'maintenance', { confirmation: 'confirmed' });
+    await run(controller, 'upload', { ...body, plan: state.comparison.id });
+    valid = false;
+    controller.launch('restart', { confirmation: 'confirmed' });
+    assert.equal((await settle(controller)).job.status, 'failed');
+    assert.ok(checked >= 4);
+    controller.invalidateRuntime();
+    assert.equal((await controller.snapshot()).runtimeGeneration, null);
+  });
+
+test('Dinahosting: instalar y actualizar exigen un runtime vigente; test conserva la publicación existente', async (t) => {
+  let valid = true;
+  const { controller, memory } = await controllerFixture(t, {
+    branchManaged: true,
+    verifyRuntime: async () => {
+      if (!valid) throw Error('fixture runtime cambió');
+    },
+  });
+  for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
+  assert.throws(
+    () => controller.launch('hosting', { confirmation: 'confirmed' }),
+    /pasos anteriores/,
+  );
+  controller.launch('runtime');
+  assert.match((await settle(controller)).job.error, /almacén unificado desbloqueado/);
+  const directory = '/app/dev/.local/dev/dinahosting/deployments/fixture-ready';
+  controller.stageRuntime({
+    generation: 'fixture-ready',
+    environment: 'dev',
+    destination: 'dinahosting',
+    runtimeFile: directory + '/runtime.yaml',
+    secretFile: directory + '/secrets.enc.json',
+    keyEnv: 'FIXTURE_KEY',
+    yaml: 'fixture: ${secret.demo.signingKey}\n',
+    encoded: encryptSecrets({ 'demo.signingKey': 'fictional-value' }, 'fixture-generation-key-16'),
+  });
+  valid = false;
+  controller.launch('runtime');
+  assert.equal((await settle(controller)).job.status, 'failed');
+  valid = true;
+  const state = await run(controller, 'runtime');
+  assert.equal(state.steps.find((step) => step.id === 'runtime').completed.manual, false);
+  assert.equal(state.runtimeGeneration.uploaded, false);
+  assert.equal(memory.writes.length, 0);
+  await run(controller, 'hosting', { confirmation: 'confirmed' });
+  controller.invalidateRuntime();
+  assert.equal(
+    (await controller.snapshot()).steps.find((step) => step.id === 'runtime').completed,
+    null,
+  );
+  controller.select({ process: 'update' });
+  assert.deepEqual(
+    (await controller.snapshot()).steps.slice(0, 5).map((step) => step.id),
+    ['prepare', 'build', 'config', 'runtime', 'hosting'],
+  );
+  controller.select({ process: 'test' });
+  assert.ok(
+    (await controller.snapshot()).steps.every(
+      (step) => !['runtime', 'upload', 'restart'].includes(step.id),
+    ),
+  );
+});
+
+async function dinahostingUI(state) {
+  const source = await readFile(
+    new URL('../utils/deploy-assistant/dinahosting.ts', import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  });
+  const environment = {
+    state,
+    calls: [],
+    dirty: false,
+    preparationError: '',
+    prepared: [],
+    redraws: 0,
+  };
+  const ui = {};
+  const dependency = {
+    renderRuntimeConfiguration: () => '<form data-runtime-editor>fixture config</form>',
+    renderDeploymentConfiguration: () => '',
+    setupTerminal: () => {},
+    hasUnsavedConfiguration: () => environment.dirty,
+    prepareRuntime: async (destination) => {
+      environment.prepared.push(destination);
+      if (environment.preparationError) throw new Error(environment.preparationError);
+    },
+  };
+  runInNewContext(outputText, {
+    exports: ui,
+    require: () => dependency,
+    Error,
+    document: { querySelector: () => null },
+    fetch: async (url, options) => {
+      if (options?.body) environment.calls.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, json: async () => structuredClone(environment.state) };
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+  ui.setupDinahosting({
+    redraw: () => environment.redraws++,
+    active: () => false,
+    icon: () => '',
+    escape: (value) => String(value),
+    changeView: () => {},
+  });
+  await ui.refreshDinahosting();
+  return { ui, environment };
+}
+
+test('UI Dinahosting: Proceso abre el plan sin conexión y genera el runtime antes de acreditar el paso', async (t) => {
+  const { controller } = await controllerFixture(t, { branchManaged: true });
+  const snapshot = await controller.snapshot();
+  const { ui, environment } = await dinahostingUI({
+    ...snapshot,
+    targets: [],
+    selected: '',
+    csrf: 'fixture',
+  });
+  let html = ui.renderDinahosting('process');
+  assert.match(html, /Plan de ejecución|Generar runtime Dinahosting/);
+  assert.match(html, /PENDIENTE DE CONFIGURACIÓN/);
+  assert.doesNotMatch(html, /data-runtime-editor|Abrir aplicación/);
+  assert.match(html, /data-dinahosting-action="run" disabled/);
+  assert.match(ui.renderDinahosting('config'), /data-runtime-editor/);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  assert.equal(environment.calls.length, 0);
+  environment.state = { ...snapshot, csrf: 'fixture' };
+  await ui.refreshDinahosting();
+  ui.renderDinahosting('process');
+  await ui.dinahostingClick({ dataset: { dinahostingStep: 'runtime' } });
+  environment.dirty = true;
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  assert.match(ui.renderDinahosting('process'), /Guarda la configuración/);
+  assert.equal(environment.prepared.length, 0);
+  environment.dirty = false;
+  environment.preparationError = 'Faltan secretos: fixture.absent';
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  assert.match(ui.renderDinahosting('process'), /fixture.absent/);
+  assert.equal(environment.calls.length, 0);
+  environment.preparationError = '';
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  assert.deepEqual(
+    environment.calls.map((call) => call.body),
+    [{ step: 'runtime' }],
+  );
+  assert.ok(environment.prepared.every((destination) => destination === 'dinahosting'));
+});
 
 test('Dinahosting: valida destinos separados, producción y rutas sin traversal', () => {
   assert.equal(validateTarget(settings).remoteDir, '/app/dev');

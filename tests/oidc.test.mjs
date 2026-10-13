@@ -15,8 +15,12 @@ function jwt(payload, corrupt = false) {
     )
   );
 }
-for (const kind of ['google', 'cognito'])
-  test(`${kind}: intercambio code, PKCE, firma, issuer, aud, nonce y expiración (transporte simulado)`, async () => {
+for (const [kind, secretExpression] of [
+  ['google', 'google.clientSecret'],
+  ['google', '${secret.google.clientSecret}'],
+  ['cognito', undefined],
+])
+  test(`${kind} ${secretExpression ?? ''}: intercambio code, PKCE, firma, issuer, aud, nonce y expiración (transporte simulado)`, async () => {
     const issuer =
         kind === 'google'
           ? 'https://accounts.google.com'
@@ -24,7 +28,7 @@ for (const kind of ['google', 'cognito'])
       clientId = 'test-client';
     const auth =
       kind === 'google'
-        ? { provider: 'google', clientId, clientSecret: 'google.clientSecret' }
+        ? { provider: 'google', clientId, clientSecret: secretExpression }
         : { provider: 'cognito', issuer, clientId };
     let alteration = {},
       corrupt = false,
@@ -77,7 +81,8 @@ for (const kind of ['google', 'cognito'])
     const provider = new OidcProvider(
       auth,
       {
-        async get() {
+        async get(name) {
+          assert.equal(name, 'google.clientSecret');
           return 'client-private-secret';
         },
       },

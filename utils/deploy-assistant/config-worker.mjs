@@ -5,7 +5,7 @@ import { configurationPaths } from './config-paths.mjs';
 
 try {
   const root = process.argv[2];
-  const { loadConfig } = await import(
+  const { loadConfig, secretNames } = await import(
     pathToFileURL(resolve(root, 'packages/config/dist/index.js')).href
   );
   const c = loadConfig({ rootDir: root, destination: 'local' });
@@ -53,9 +53,11 @@ try {
       },
       authConfigured: Boolean(c.services.auth.clientId),
       requiredSecrets: [
-        'demo.signingKey',
-        ...(c.services.auth.provider === 'google' ? [c.services.auth.clientSecret] : []),
-        ...(c.services.database.provider === 'mysql' ? [c.services.database.connectionSecret] : []),
+        ...secretNames(c.demo?.signingSecret || 'demo.signingKey'),
+        ...(c.services.auth.provider === 'google' ? secretNames(c.services.auth.clientSecret) : []),
+        ...(c.services.database.provider === 'mysql'
+          ? secretNames(c.services.database.connectionSecret)
+          : []),
       ],
     }),
   );

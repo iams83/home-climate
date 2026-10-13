@@ -124,6 +124,19 @@ export const configSchema = z
       })
       .strict(),
     services: z.object({ secrets, files, database, auth }).strict(),
+    demo: z
+      .object({ signingSecret: nonempty })
+      .strict()
+      .default({ signingSecret: '${secret.demo.signingKey}' }),
+    deployment: z
+      .object({
+        provider: z.literal('sftp_copy'),
+        url: nonempty,
+        password: nonempty.optional(),
+        fingerprint: z.string().optional(),
+      })
+      .strict()
+      .optional(),
     infrastructure: infrastructureSchema.optional(),
   })
   .strict();
@@ -173,9 +186,62 @@ function yaml(path: string, optional = false): Map {
     throw new Error(`No se puede leer un mapa YAML válido: ${path}`);
   }
 }
-function reference(value: unknown, context: Map): unknown {
+export function secretNames(value: string): string[] {
+  const names = Array.from(value.matchAll(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g), (m) => m[1]!);
+  return Array.from(new Set(names.length ? names : [value]));
+}
+export function collectSecretReferences(value: unknown): string[] {
+  const names = new Set<string>();
+  function visit(item: unknown) {
+    if (typeof item === 'string')
+      for (const match of item.matchAll(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g)) names.add(match[1]!);
+    else if (item && typeof item === 'object') Object.values(item).forEach(visit);
+  }
+  visit(value);
+  return [...names].sort();
+}
+export function runtimeSnapshot(config: Config) {
+  const configuration = JSON.parse(
+    JSON.stringify({
+      schemaVersion: config.schemaVersion,
+      project: config.project,
+      app: config.app,
+      runtime: config.runtime,
+      services: config.services,
+      demo: config.demo,
+    }),
+  ) as z.infer<typeof configSchema>;
+  const reference = (value: string) =>
+    value.includes('${secret.') ? value : '${secret.' + value + '}';
+  if (configuration.services.auth.provider === 'google')
+    configuration.services.auth.clientSecret = reference(configuration.services.auth.clientSecret);
+  if (configuration.services.database.provider === 'mysql')
+    configuration.services.database.connectionSecret = reference(
+      configuration.services.database.connectionSecret,
+    );
+  configuration.demo.signingSecret = reference(configuration.demo.signingSecret);
+  return { environment: config.environment, destination: config.destination, configuration };
+}
+export function resolveReferences(
+  value: unknown,
+  context: Map,
+  preserveSecrets = false,
+  path = '',
+): unknown {
   if (typeof value === 'string')
     return value.replace(/\$\{([^}]+)\}/g, (_, key: string) => {
+      if (/^secret\.[a-zA-Z0-9_.-]+$/.test(key)) {
+        if (
+          preserveSecrets ||
+          (path.startsWith('services.') &&
+            !path.startsWith('services.secrets.') &&
+            !path.endsWith('.provider')) ||
+          path === 'demo.signingSecret' ||
+          path.startsWith('deployment.')
+        )
+          return '${' + key + '}';
+        throw new Error(`Referencia de secreto no admitida en ${path}`);
+      }
       if (!/^(environment|project\.name|paths\.privateDir|resources\.[a-zA-Z0-9_.]+)$/.test(key))
         throw new Error(`Referencia no permitida: ${key}`);
       let result: unknown = context;
@@ -183,9 +249,17 @@ function reference(value: unknown, context: Map): unknown {
       if (typeof result !== 'string') throw new Error(`Referencia sin resolver: ${key}`);
       return result;
     });
-  if (Array.isArray(value)) return value.map((item) => reference(item, context));
+  if (Array.isArray(value))
+    return value.map((item, index) =>
+      resolveReferences(item, context, preserveSecrets, `${path}.${index}`),
+    );
   if (isMap(value))
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, reference(v, context)]));
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [
+        k,
+        resolveReferences(v, context, preserveSecrets, path ? `${path}.${k}` : k),
+      ]),
+    );
   return value;
 }
 export type LoadOptions = {
@@ -201,6 +275,8 @@ export type LoadOptions = {
   /** POSIX paths for previewing a Passenger installation from a Windows checkout. */
   previewRoot?: string;
   previewPrivateDir?: string;
+  includeMount?: boolean;
+  runtimeFile?: string;
 };
 export function loadLayers(options: LoadOptions = {}) {
   const env = options.env ?? process.env;
@@ -231,15 +307,34 @@ export function loadLayers(options: LoadOptions = {}) {
     if (!isMap(value)) throw new Error('Se requiere un mapa YAML');
     return value;
   };
-  for (const [path, optional] of [
-    [resolve(rootDir, 'config/base.yaml'), false],
-    [resolve(rootDir, `config/environments/${environment}.yaml`), false],
-    [resolve(rootDir, `config/destinations/${destination}.yaml`), false],
-    [resolve(rootDir, `config/deployments/${environment}/${destination}.yaml`), true],
-  ] as const)
-    raw = mergeLayers(raw, readLayer(path, optional));
+  const runtimeFile = options.runtimeFile ?? env.WEB_TEMPLATE_RUNTIME_CONFIG;
+  const runtimeJSON = env.WEB_TEMPLATE_RUNTIME_CONFIGURATION;
+  if (runtimeFile || runtimeJSON) {
+    const snapshot = runtimeFile
+      ? yaml(resolve(rootDir, runtimeFile))
+      : (JSON.parse(runtimeJSON!) as Map);
+    assertSafe(snapshot);
+    if (
+      snapshot.environment !== environment ||
+      snapshot.destination !== destination ||
+      !isMap(snapshot.configuration)
+    )
+      throw new Error('La configuración efectiva pertenece a otro entorno/destino');
+    raw = snapshot.configuration;
+  } else
+    for (const [path, optional] of [
+      [resolve(rootDir, 'config/base.yaml'), false],
+      [resolve(rootDir, `config/environments/${environment}.yaml`), false],
+      [resolve(rootDir, `config/destinations/${destination}.yaml`), false],
+      [resolve(rootDir, `config/deployments/${environment}/${destination}.yaml`), true],
+    ] as const)
+      if (
+        options.includeMount !== false ||
+        !path.includes(`${resolve(rootDir, 'config/deployments')}`)
+      )
+        raw = mergeLayers(raw, readLayer(path, optional));
   const privateFile = options.privateFile ?? env.WEB_TEMPLATE_PRIVATE_CONFIG;
-  if (privateFile)
+  if (privateFile && !runtimeFile && !runtimeJSON)
     raw = mergeLayers(raw, readLayer(resolve(privateFile), Boolean(options.layerContents)));
   if (!isMap(raw)) throw new Error('Configuración inválida');
   const project = z.object({ name: slugSchema }).parse(raw.project);
@@ -272,14 +367,17 @@ export function loadLayers(options: LoadOptions = {}) {
 }
 export function loadConfig(options: LoadOptions = {}): Config {
   const loaded = loadLayers(options);
-  const resolved = reference(loaded.raw, loaded.context);
+  const resolved = resolveReferences(loaded.raw, loaded.context);
   const parsed = configSchema.safeParse(resolved);
   if (!parsed.success)
     throw new Error(
       `Configuración inválida: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.code}`).join('; ')}`,
     );
   const c = parsed.data;
-  if (c.services.files.provider === 'local')
+  const unifiedFile = (options.env ?? process.env).WEB_TEMPLATE_UNIFIED_SECRETS_FILE;
+  if (c.services.secrets.provider === 'file' && loaded.destination === 'local' && unifiedFile)
+    c.services.secrets.file = unifiedFile;
+  if (c.services.files.provider === 'local' && !c.services.files.directory.includes('${secret.'))
     c.services.files.directory = options.previewRoot
       ? posix.resolve(options.previewRoot, c.services.files.directory)
       : resolve(loaded.rootDir, c.services.files.directory);
@@ -317,6 +415,34 @@ export function loadConfig(options: LoadOptions = {}): Config {
       origin: url.origin,
     },
     app: { ...c.app, basePath: base || '/', publicUrl: url.href.replace(/\/$/, '') },
+  };
+}
+
+/** Compile only public inputs from layers 1–3; mount/private files are deployment inputs. */
+export function loadBuildConfig(options: LoadOptions = {}) {
+  const layers = loadLayers({
+    ...options,
+    includeMount: false,
+    privateFile: undefined,
+    catalog: undefined,
+    runtimeFile: undefined,
+    env: {
+      ...(options.env ?? process.env),
+      WEB_TEMPLATE_PRIVATE_CONFIG: undefined,
+      WEB_TEMPLATE_RUNTIME_CONFIG: undefined,
+      WEB_TEMPLATE_RUNTIME_CONFIGURATION: undefined,
+      WEB_TEMPLATE_RESOURCES: undefined,
+      WEB_TEMPLATE_RESOURCES_FILE: undefined,
+    },
+  });
+  const app = z.object({ basePath: nonempty }).parse(layers.raw.app);
+  app.basePath = resolveReferences(app.basePath, layers.context) as string;
+  return {
+    project: layers.project,
+    environment: layers.environment,
+    destination: layers.destination,
+    rootDir: layers.rootDir,
+    app: { basePath: normalizeBasePath(app.basePath) || '/' },
   };
 }
 export function loadInfrastructure(options: LoadOptions = {}) {

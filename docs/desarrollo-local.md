@@ -4,7 +4,7 @@ El perfil local selecciona NeDB embebida (`@seald-io/nedb`), disco, fichero cifr
 
 ## Arranque y desarrollo
 
-Sigue el [inicio local del README](../README.md) desde la raíz, con Node 22.16 o superior. El saludo, health y Swagger funcionan sin secretos. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal. Inicia OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`, donde termina el retorno del proveedor.
+Sigue el [inicio local del README](../README.md) desde la raíz, con Node 22.16 o superior. Prepara la configuración y los secretos antes de arrancar; saludo, health y Swagger son públicos una vez encendido el servidor. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal. Inicia OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`, donde termina el retorno del proveedor.
 
 El entorno se infiere de Git al compilar: `main` utiliza main y cualquier otra rama utiliza dev. No necesitas definir `WEB_TEMPLATE_ENVIRONMENT`; quita valores heredados para usar esa selección automática. Tras cambiar de rama, recompila. La variable explícita permanece para CI/pruebas. HEAD separado necesita una rama. No se carga `.env` de forma automática.
 
@@ -47,7 +47,7 @@ services:
   auth:
     provider: google
     clientId: ID_PUBLICO_DEL_CLIENTE_GOOGLE
-    clientSecret: google.clientSecret
+    clientSecret: '${secret.local.google.clientSecret}'
 ```
 
 Selecciona el archivo con rutas absolutas; estos ejemplos requieren **PowerShell 7 (`pwsh`)**, por la entrada oculta `-MaskInput`. Crea `private.yaml` en el directorio elegido antes de ejecutar `config:check`:
@@ -65,14 +65,14 @@ La clave no se guarda dentro del sobre ni en el YAML versionado. El proveedor v1
 
 ## Gestionar el sobre cifrado
 
-En el [asistente](../utils/deploy-assistant/README.md#secretos-del-runtime), **Local → Secretos** carga el fichero configurado automáticamente: por defecto `.local/local/secrets.enc.json`. Introduce únicamente la contraseña para consultar y editar; **Guardar fichero** escribe el sobre cifrado en esa ruta sin selector. Si falta, puedes crearlo allí. Resuelve `services.secrets.file` de las capas YAML seleccionadas; el asistente no hereda rutas ni claves privadas de la terminal. El gestor independiente de la barra permite abrir o arrastrar otros ficheros. El proceso local propio del asistente recibe la clave recordada. Para arrancar por CLI, introdúcela desde la terminal privada; si cambia, actualiza la clave del proceso y reinicia la aplicación.
+El [asistente](../utils/deploy-assistant/README.md#secretos-del-runtime) gestiona el almacén unificado y exporta generaciones mínimas para el servidor. La CLI siguiente es una alternativa manual: selecciona el sobre que quieres gestionar y su propia clave desde una terminal privada; no utilices la contraseña maestra para abrir una generación.
 
 El JSON de entrada tiene claves lógicas planas:
 
 ```json
 {
-  "google.clientSecret": "SECRETO_PRIVADO_DEL_CLIENTE",
-  "demo.signingKey": "CLAVE_PRIVADA_DE_LA_DEMOSTRACION"
+  "local.google.clientSecret": "SECRETO_PRIVADO_DEL_CLIENTE",
+  "local.demo.signingKey": "CLAVE_PRIVADA_DE_LA_DEMOSTRACION"
 }
 ```
 
@@ -82,8 +82,8 @@ Para crear el primer sobre con entrada oculta en PowerShell 7, después de selec
 
 ```powershell
 $entradas = @{
-  'google.clientSecret' = Read-Host 'Secreto del cliente Google' -MaskInput
-  'demo.signingKey' = Read-Host 'Clave HMAC de la demo' -MaskInput
+  'local.google.clientSecret' = Read-Host 'Secreto del cliente Google' -MaskInput
+  'local.demo.signingKey' = Read-Host 'Clave HMAC de la demo' -MaskInput
 }
 try {
   $entradas | ConvertTo-Json -Compress | npm.cmd run secrets -- create "$env:WEB_TEMPLATE_PRIVATE_DIR\secrets.enc.json"
@@ -92,15 +92,15 @@ try {
 }
 ```
 
-Si el sobre ya existe, usa `update` en lugar de `create`; introduce solo las entradas que quieras añadir o sustituir. Para MySQL/MariaDB puedes entregar de la misma forma un diccionario con `'mysql.connection' = Read-Host 'URI privada de la base' -MaskInput`. No ejecutes los comandos de secretos desde un agente sobre ficheros reales.
+Si el sobre ya existe, usa `update` en lugar de `create`; introduce solo las entradas que quieras añadir o sustituir. Para MySQL/MariaDB puedes entregar de la misma forma un diccionario con `'local.mysql.connection' = Read-Host 'URI privada de la base' -MaskInput`. No ejecutes los comandos de secretos desde un agente sobre ficheros reales.
 
 ```sh
 npm run secrets -- create /ruta/privada/secrets.enc.json
 npm run secrets -- update /ruta/privada/secrets.enc.json
 npm run secrets -- rekey /ruta/privada/secrets.enc.json
 npm run secrets -- list /ruta/privada/secrets.enc.json
-npm run secrets -- reveal /ruta/privada/secrets.enc.json google.clientSecret
-npm run secrets -- delete /ruta/privada/secrets.enc.json google.clientSecret
+npm run secrets -- reveal /ruta/privada/secrets.enc.json local.google.clientSecret
+npm run secrets -- delete /ruta/privada/secrets.enc.json local.google.clientSecret
 ```
 
 `create` recibe el diccionario JSON por stdin y no sobrescribe un archivo existente. `update` recibe las entradas a añadir/sustituir. `rekey` conserva los valores y utiliza `WEB_TEMPLATE_NEW_SECRETS_KEY` como nueva clave. Conserva una copia protegida del sobre y la clave anterior hasta verificar el cambio; perder la clave impide recuperar el contenido.
@@ -155,12 +155,12 @@ Selecciona `mysql` en tu YAML privado, conservando los demás servicios como Goo
 services:
   database:
     provider: mysql
-    connectionSecret: mysql.connection
+    connectionSecret: '${secret.local.mysql.connection}'
     database: NOMBRE_REAL_DE_TU_BASE
     connectionLimit: 5
 ```
 
-Añade `mysql.connection` al sobre con `update` desde tu terminal privada. Su formato es `mysql://USUARIO:CONTRASEÑA@HOST:3306/NOMBRE_REAL_DE_TU_BASE`; también admite el esquema `mariadb://`. Codifica los componentes usuario/contraseña como URL. Si incluyes la base en la URI, debe coincidir exactamente con el YAML. Para conexión TLS validada añade `?ssl=true`; confirma que el servidor lo ofrece. Sin ese parámetro, la conexión no activa TLS.
+Añade `local.mysql.connection` al sobre con `update` desde tu terminal privada. Su formato es `mysql://USUARIO:CONTRASEÑA@HOST:3306/NOMBRE_REAL_DE_TU_BASE`; también admite el esquema `mariadb://`. Codifica los componentes usuario/contraseña como URL. Si incluyes la base en la URI, debe coincidir exactamente con el YAML. Para conexión TLS validada añade `?ssl=true`; confirma que el servidor lo ofrece. Sin ese parámetro, la conexión no activa TLS.
 
 El adaptador usa SQL común para MySQL 8.0.16+ y MariaDB 10.6+, con InnoDB y páginas de al menos 16 KiB para su clave primaria de 2048 bytes. Esos son requisitos de implementación; las versiones y operaciones verificadas están en [estado](estado.md). Al primer acceso crea una tabla `records` con claves binarias, texto JSON validado, revisión y caducidad Unix. Necesita permisos `CREATE`, `SELECT`, `INSERT`, `UPDATE` y `DELETE` sobre su base; no crea la base ni requiere permisos de administrador o eventos. Rechaza una tabla existente con motor distinto de InnoDB. Utiliza una base dedicada por proyecto/entorno. No migra datos desde NeDB o DynamoDB.
 
@@ -201,4 +201,4 @@ Después de una integración correcta, arranca con `npm.cmd start` y prueba el f
 
 ## Configuración desde el asistente
 
-El [asistente](../utils/deploy-assistant/README.md) pide la contraseña de `.local/deployment.enc.json` al abrir la web. Selecciona el YAML privado, catálogo, rutas y runtime en Local → Configuración y pulsa **Guardar y aplicar**. Sin contraseña se aplican temporalmente valores predeterminados o los que introduzcas. No hereda variables privadas de la terminal. Local → Secretos pide la contraseña del sobre del runtime la primera vez y la guarda cifrada en la configuración de despliegue; después lo desbloquea automáticamente. Si dev/main comparten la ruta local del sobre, sincroniza sus referencias de contraseña. Cambiarla exige volver a arrancar el proceso de aplicación. El YAML conserva la selección de proveedores y OAuth; la herramienta no guarda los secretos de negocio en su fichero de despliegue.
+El [asistente](../utils/deploy-assistant/README.md) abre el almacén unificado, compartido entre ramas. Selecciona YAML privado y catálogo en Local → Configuración; los parámetros del runtime y sus `${secret.nombre}` pertenecen al YAML. **Resolver secretos** muestra el resultado en el navegador usando exclusivamente el almacén central. Sin desbloquear puedes editar las capas públicas y preparar el saludo. Los antiguos `.local/deployment.enc.json` y sobres por destino se migran desde el explorador, sin borrar originales y revisando nombres duplicados. Cambiar de rama conserva el almacén. Guardar cambios en los secretos no modifica los sobres ya generados: genera otra versión y reinicia para aplicarlos. Cambiar la contraseña del almacén requiere guardarlo y desbloquearlo con la nueva clave, sin alterar la clave de las generaciones existentes.

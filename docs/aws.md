@@ -4,7 +4,90 @@ La infraestructura está definida en CDK TypeScript y se valida mediante síntes
 
 Para ejecutar preparación, primera publicación y actualizaciones en orden, sigue el [checklist AWS](deployment/aws.md). CodeBuild aporta el SHA de Source como revisión explícita; el build lo guarda en el HTML y paquetes, y Lambda lo contrasta con su `APP_REVISION` al arrancar.
 
-En el [asistente](../utils/deploy-assistant/README.md), AWS comparte el editor YAML y el fichero cifrado de despliegue. Su configuración selecciona dev/main desde Git, sin selector adicional. YAML privado y catálogo son ficheros locales seleccionados; sin catálogo real, la mezcla se marca tentativa con recursos ilustrativos solo en memoria. Los campos de perfil CLI/SSO, rol y sesión se pueden guardar cifrados, pero su uso es provisional: el proceso y los secretos remotos siguen simulados y no conectan a AWS. Cuenta, región, zona y repositorio permanecen en YAML.
+En el [asistente](../utils/deploy-assistant/README.md), AWS comparte el editor YAML y el almacén unificado de secretos locales. Su configuración selecciona dev/main desde Git. YAML privado y catálogo son ficheros locales; sin catálogo real, la mezcla es tentativa, con recursos ilustrativos solo en memoria. Los campos CLI/SSO, rol y sesión siguen siendo provisionales: el proceso y la publicación a Secrets Manager todavía no conectan a AWS. Cuenta, región, zona y repositorio permanecen en YAML.
+
+## Diseño del proceso AWS del launcher
+
+**Pendiente de implementación.** El launcher actual simula el proceso AWS; CDK y CodePipeline sí están implementados. La vista ofrecerá **Primera instalación**, **Actualización**, **Test** y **Tear down**, acreditando cada paso por su resultado real.
+
+La instalación creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se aceptará dev antes de publicar main. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
+
+### Etapas de primera instalación
+
+| Etapa            | Operación y condición para continuar                                                                        |
+| ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| 1. Identidad     | Perfil CLI/SSO y rol opcional; STS confirma cuenta/región del YAML y sesión utilizable                      |
+| 2. Configuración | Proyecto, dominio y repositorio sin marcadores; commit limpio disponible en la rama remota del entorno      |
+| 3. Dependencias  | Node, lockfile, AWS CLI y CDK; Docker local solo para la vía manual                                         |
+| 4. Plan          | Pruebas, síntesis y diff por stack/región; toolkit principal/us-east-1 y recursos compartidos identificados |
+| 5. Plataforma    | aws:platform crea ECR, roles, builds, artefactos y pipeline; esperar CloudFormation                         |
+| 6. Conexión Git  | Autorizar CodeConnections en consola si falta; esperar AVAILABLE                                            |
+| 7. Ejecución     | Identificar ejecución y SHA exactos; adoptar la iniciada por platform si coincide                           |
+| 8. Recursos      | Seguir Source → Tools → Foundation; obtener datos, identidad, certificado y catálogo reales                 |
+| 9. Runtime       | Preparar snapshot y subconjunto de secretos si no existe una generación compatible                          |
+| 10. Build        | Application construye imagen linux/amd64 y frontend con el mismo SHA, sin secretos                          |
+| 11. Publicación  | Comprobar generación compatible; Publish despliega, sincroniza e invalida CloudFront                        |
+| 12. Smoke        | Verificar URL/HTTPS, proyecto, entorno, SHA, assets y comportamiento API                                    |
+| 13. Aceptación   | Cognito, nota, fichero, HMAC, persistencia, recuperación y aislamiento reales                               |
+
+Runtime y Build pueden solaparse tras Foundation; ambos deben terminar antes de Publish. No se duplicarán ejecuciones ni se adoptará otra revisión silenciosamente. En AWS, una rama local distinta de main no demuestra que su commit esté en la rama remota dev.
+
+**Actualización** sigue el pipeline existente. Solo incorpora revisión/despliegue de platform cuando cambian plataforma, IAM o toolsVersion. Código ordinario reutiliza secretos compatibles; cambios de referencias o valores requieren una generación nueva.
+
+**Test** verifica configuración, identidad y recursos existentes, smoke de la revisión publicada y aceptación manual. No crea recursos, publica secretos ni inicia ejecuciones; obtiene el SHA esperado de la publicación, sin presuponer el HEAD local.
+
+### Runtime y fuente de secretos
+
+El almacén unificado alimentará las generaciones AWS con las mismas dependencias de runtime que Local/Dinahosting, incluidas referencias en strings y nombres antiguos Google/MySQL/demo; se excluye el acceso de publicación. Secrets Manager cifra el subconjunto y Lambda lo consulta mediante IAM, sin sobre file ni contraseña de apertura.
+
+El navegador seleccionará entradas del almacén desbloqueado y guardado. Un worker local dedicado recibirá únicamente ese subconjunto en memoria y lo enviará mediante SDK a un ARN validado para cuenta/región/proyecto/entorno. No recibirá la clave maestra ni el almacén completo; no habrá valores en argumentos, variables de build, archivos temporales, logs, errores, CloudFormation ni artefactos. AWS usará la cadena de credenciales del perfil/SSO, sin guardarlas como secretos de aplicación.
+
+Cada preparación creará una versión pendiente con generación e idempotencia; un manifiesto sin valores conservará ARN, versión, nombres y revisión/configuración. Publish comprobará compatibilidad con el commit y fijará versionId en WEB_TEMPLATE_RUNTIME_CONFIGURATION. Actualmente AwsSecrets consulta AWSCURRENT: hace falta ampliar esquema/proveedor para [leer una versión concreta](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html).
+
+La [escritura con ClientRequestToken](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html) permitirá reconciliar resultados ambiguos sin generar versiones en cada reintento. Publish coordinará promoción y registro; se conservarán las versiones necesarias para rollback con retención acotada. Preparar valores nuevos no alterará el runtime publicado. Foundation creará el contenedor, dejando de generar demo.signingKey en este flujo; las instalaciones antiguas que usan AWSCURRENT necesitan transición explícita.
+
+Entre Application y Publish se añadirá una comprobación real: con generación compatible continúa automáticamente; si falta, falla indicando los nombres pendientes, sin desplegar application. Tras preparar secretos se reintenta esa etapa de la misma ejecución. No habrá aprobación manual por commit ni una pausa ficticia dependiente del navegador.
+
+### Tear down
+
+Retirará dev, main o ambos mediante inventarios independientes. Excluye almacén local, zona Route 53, toolkit CDK y conexiones Git externas compartidas. Una CodeConnection propia creada por platform sí se retira.
+
+| Modalidad                           | Resultado                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Conservar datos**, predeterminada | Eliminar stacks/servicios de ejecución y conservar recursos Retain: datos, usuarios, secreto, imágenes, artefactos, logs y certificado. Enumerar identificadores y costes restantes                                |
+| **Eliminar recursos y datos**       | Además, eliminar los retenidos aprobados, incluidas versiones/marcadores de buckets e imágenes ECR. Programar el secreto para eliminación con periodo de recuperación; distinguir eliminación completa y pendiente |
+
+Secuencia:
+
+1. Consultar STS, stacks, IDs físicos, pertenencia, dependencias y ejecuciones, sin leer secretos.
+2. Presentar y confirmar un plan concreto de cuenta/proyecto/entornos, modalidad y recursos a eliminar/conservar. Para eliminar datos, indicar pérdida y copias externas.
+3. Desactivar disparadores y bloquear transiciones; detener ejecuciones activas/en espera y esperar CodeBuild/CloudFormation. Refrescar el inventario dentro del alcance confirmado.
+4. Retirar application y esperar eliminación de CloudFront, API, Lambda y DNS propios.
+5. Retirar foundation/certificate respetando Retain.
+6. Retirar platform al final, manteniendo los roles de las otras capas hasta terminar.
+7. Conservar los retenidos o eliminar exclusivamente los aprobados usando una identidad externa que sobreviva a platform.
+8. Verificar eliminados, conservados, pendientes y fallidos; no declarar retirada completa con operaciones activas.
+
+Consultar/preparar planes es de lectura. La confirmación precede a la primera modificación remota; cambios que amplíen el alcance requieren revisión. No se borran recursos por prefijo solamente. Si hay un fallo, se reanuda desde el estado real y no se reactivan publicaciones automáticamente.
+
+Se usará [Stop and wait](https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-stop.html), comprobando también los servicios subyacentes; abandonar no espera sus acciones. [Retain conserva recursos al eliminar stacks](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html): reinstalar exige importación/reconciliación, no recrear nombres ocupados. Conservar Cognito no conserva necesariamente cliente/dominio; se registran para reconstruirlos. La [eliminación programada del secreto](https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_delete-secret.html) también debe resolverse antes de reutilizar su nombre. La retirada no cambia permanentemente las políticas de retención de las instalaciones normales.
+
+### Estado, recuperación y fases de implementación
+
+La cabecera mostrará entorno, cuenta/región, URL, SHA esperado/publicado y ejecución. Estados: pendiente, listo, ejecutando, esperando acción externa, completado y fallido. Sesión caducada, referencia ausente y error de stack/pipeline nunca se acreditan como completados. Cambiar cuenta/configuración/entorno/generación/SHA invalida planes afectados.
+
+Se persistirán solo identificadores públicos y resultados saneados para retomar seguimiento tras reiniciar el launcher. Cerrar el navegador no cancela AWS; dejar de seguir y detener una ejecución son acciones distintas. Recuperar una publicación requiere imagen, frontend, snapshot y versión de secretos coherentes; no revierte datos/foundation.
+
+Orden de implementación:
+
+1. Controlador y vista de las cuatro operaciones; planes/estados y pruebas simuladas; sin credenciales se explora con ejecución deshabilitada.
+2. Identidad, configuración, toolkit, síntesis y diff; consultas acotadas a cuenta/proyecto/entorno.
+3. Plataforma, autorización Git y seguimiento/reintento por SHA.
+4. Generaciones en Secrets Manager, permisos y control previo a Publish.
+5. Tear down con inventario, detención, retención/eliminación y recuperación parcial.
+6. Smoke/aceptación real dev, después main y coexistencia. Probar retirada/reinstalación con datos ficticios antes de eliminar datos reales.
+
+Pruebas: cuenta o rama incorrecta, cambios de plan, conexión pendiente, fallos de stacks/pipeline, resultados ambiguos, referencias ausentes, aislamiento, ausencia de secretos en salidas, catálogos sintéticos rechazados y recursos compartidos protegidos. Este diseño no modifica todavía los stacks/scripts ni añade un comando de retirada.
 
 ## Preparación del fork y de la cuenta
 
@@ -69,7 +152,7 @@ El pipeline ejecuta `node scripts/aws.mjs foundation` y `node scripts/aws.mjs ap
 
 Antes de desplegar, application contrasta los metadatos públicos del HTML con el artefacto. Después de publicar e invalidar CloudFront, el smoke comprueba proyecto/entorno/revisión esperados en hello, revisión en health y frontend, y disponibilidad/tipo de scripts y hojas de estilo. Para ejecutarlo manualmente: `npm run smoke -- URL proyecto entorno SHA`. El build debe recibir `WEB_TEMPLATE_ENVIRONMENT` y `APP_REVISION` coherentes con el artefacto; el pipeline ya los fija. Este control no sustituye login ni operaciones privadas reales. Durante la secuencia backend → sincronización frontend puede haber una ventana de revisiones mezcladas; si la publicación se interrumpe, completa o recupera ambas partes antes de darla por válida.
 
-El catálogo se transmite como output JSON `ResourceCatalog` de foundation. El proceso de publicación lo lee mediante CloudFormation y lo entrega a Lambda en `WEB_TEMPLATE_RESOURCES`, acompañado de proyecto/entorno/destino. No contiene valores secretos. También se guarda una copia local generada después de desplegar foundation. Cada capa se sintetiza por separado para no exigir a la plataforma un catálogo aún inexistente.
+El catálogo se transmite como output JSON `ResourceCatalog` de foundation y llega a Lambda en `WEB_TEMPLATE_RESOURCES`, ligado a proyecto/entorno/destino. CDK entrega también `WEB_TEMPLATE_RUNTIME_CONFIGURATION`: composición de despliegue con referencias, sin infraestructura ni acceso de publicación. La compilación y la imagen excluyen montaje y YAML privado. No introduzcas valores secretos en la configuración que sintetiza CDK; Secrets Manager los resuelve en ejecución. La publicación de subconjuntos desde el launcher a AWS sigue pendiente. Cada capa se sintetiza por separado para no exigir a la plataforma un catálogo aún inexistente.
 
 ## Imágenes y actualización
 
@@ -93,11 +176,9 @@ Secrets Manager crea inicialmente un JSON con `demo.signingKey` aleatoria. Si se
 
 Lambda tiene permisos para su tabla/bucket/secreto/logs y un límite de permisos creado por la plataforma. Los builds de capas asumen roles propios de despliegue que solo pueden modificar sus stacks y pasar el rol CloudFormation de esa capa. La ejecución CloudFormation restringe nombres físicos e IAM y limita Route 53 al subdominio del proyecto. AWS asigna IDs de API Gateway y CloudFront; algunos permisos de creación/consulta necesitan un ámbito más amplio dentro de la cuenta. Estos roles no constituyen una frontera equivalente a cuentas AWS separadas. Sus permisos deben verificarse mediante la primera ejecución real; una síntesis no prueba autorización IAM.
 
-Los roles propios de despliegue publican también sus templates CDK en el bucket bootstrap compartido, bajo `<proyecto>-<entorno>/<capa>/`. El sintetizador fija ese rol y prefijo; foundation/certificate/application no dependen del rol estándar de publicación de archivos. La plataforma inicial sigue utilizando el bootstrap estándar. El permiso runtime DynamoDB incluye UpdateItem para las escrituras incondicionales atómicas.
+Los roles de foundation/certificate/application publican templates en el toolkit compartido bajo `<proyecto>-<entorno>/<capa>/`; platform utiliza el bootstrap estándar. Las políticas restringen nombres, ARNs, dominio y etiquetas donde AWS los admite; algunas consultas/creaciones necesitan `*`. El detalle ejecutable está en [permissions.ts](../infra/src/permissions.ts) y [platform.ts](../infra/src/platform.ts), contrastado por [pruebas IAM](../tests/infra/template.test.mjs).
 
-El rol Lambda y su límite de permisos incluyen ListBucket sobre el bucket de ficheros propio, separado de GetObject/PutObject/DeleteObject sobre sus objetos. S3 puede así devolver NoSuchKey cuando falta un fichero; AccessDenied sigue siendo un error de proveedor. Foundation autoriza DescribeUserPoolDomain en una declaración separada sobre `*`, sin condiciones de etiquetas que esa consulta no admite; las operaciones restantes sobre dominios mantienen el ámbito userpool. Si ya hay stacks desplegados, actualiza platform en dev/main para aplicar el límite y los permisos CloudFormation, y redepliega application para actualizar el rol Lambda.
-
-La creación ACM se autoriza sobre `*`, limitada por dominio, validación DNS y etiquetas de proyecto/entorno. La creación de distribuciones y funciones CloudFront usa `*` con etiquetas; OAC requiere `*` y no admite esas condiciones de pertenencia. Las operaciones sobre recursos existentes conservan sus ARNs acotados. Las pruebas comprueban estas políticas y los manifiestos de publicación en ambas regiones, pero su autorización efectiva sigue pendiente en AWS.
+Al cambiar permisos o límites, actualiza platform de cada entorno afectado antes de redeplegar application. Entre los permisos necesarios están DynamoDB UpdateItem, S3 ListBucket y Cognito DescribeUserPoolDomain; AccessDenied debe corregirse, sin fallback a otro proveedor.
 
 Los recursos persistentes y ECR tienen Retain. Eliminar un stack no borra sus datos y tampoco elimina la zona/toolkit. Para reconstruir stacks retirados con recursos retenidos, utiliza importación/reconciliación de CloudFormation; no intentes recrear el mismo nombre sin inventario previo. Los clientes/dominios Cognito, rutas y distribución son configuración de aplicación que habrá que recuperar junto al pool.
 

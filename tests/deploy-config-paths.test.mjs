@@ -47,7 +47,7 @@ async function fixture(t) {
   await writeFile(resolve(root, 'package.json'), '{"type":"module"}');
   await writeFile(
     resolve(root, 'packages/config/dist/index.js'),
-    `export { loadConfig, loadLayers } from ${JSON.stringify(pathToFileURL(resolve(repository, 'packages/config/dist/index.js')).href)};`,
+    `export { loadConfig, loadLayers, secretNames } from ${JSON.stringify(pathToFileURL(resolve(repository, 'packages/config/dist/index.js')).href)};`,
   );
   return root;
 }
@@ -99,7 +99,7 @@ test('worker local: rutas del perfil privado y catálogo, sin revelar sus valore
   const resourcesFile = resolve(root, 'fixture-catalog.yaml');
   await writeFile(
     privateFile,
-    'services:\n  secrets:\n    provider: file\n    file: secrets/custom.enc.json\n    keyEnv: TEST_UNUSED_KEY\n  files:\n    provider: local\n    directory: ../fixture-files\n  database:\n    provider: nedb\n    file: fixture-data/dev.db\n  auth:\n    provider: google\n    clientId: fictional-private-field-not-forwarded\n    clientSecret: google.clientSecret\n',
+    'services:\n  secrets:\n    provider: file\n    file: secrets/custom.enc.json\n    keyEnv: TEST_UNUSED_KEY\n  files:\n    provider: local\n    directory: ../fixture-files\n  database:\n    provider: nedb\n    file: fixture-data/dev.db\n  auth:\n    provider: google\n    clientId: fictional-private-field-not-forwarded\n    clientSecret: ${secret.google.clientSecret}\n',
   );
   await writeFile(
     resolve(root, 'config/deployments/dev/local.yaml'),
@@ -122,6 +122,7 @@ test('worker local: rutas del perfil privado y catálogo, sin revelar sus valore
     { cwd: root, env },
   );
   const paths = JSON.parse(stdout).paths;
+  assert.deepEqual(JSON.parse(stdout).requiredSecrets, ['demo.signingKey', 'google.clientSecret']);
   assert.equal(paths.secretFile, resolve(root, 'secrets/custom.enc.json'));
   assert.equal(paths.databaseFile, resolve(root, 'fixture-data/dev.db'));
   assert.equal(paths.filesDirectory, resolve(root, '../fixture-files'));

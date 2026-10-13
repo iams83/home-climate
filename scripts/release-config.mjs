@@ -6,11 +6,6 @@ export const publicConfigurationFiles = [
   'base.yaml',
   ...['dev', 'main'].map((environment) => `environments/${environment}.yaml`),
   ...['local', 'dinahosting', 'aws'].map((destination) => `destinations/${destination}.yaml`),
-  ...['dev', 'main'].flatMap((environment) =>
-    ['local', 'dinahosting', 'aws'].map(
-      (destination) => `deployments/${environment}/${destination}.yaml`,
-    ),
-  ),
 ];
 
 export async function copyPublicConfiguration(sourceRoot, outputRoot) {

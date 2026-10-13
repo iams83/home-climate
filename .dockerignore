@@ -21,15 +21,3 @@ config/destinations/*
 !config/destinations/local.yaml
 !config/destinations/dinahosting.yaml
 !config/destinations/aws.yaml
-!config/deployments
-config/deployments/*
-!config/deployments/dev
-!config/deployments/main
-config/deployments/dev/*
-config/deployments/main/*
-!config/deployments/dev/local.yaml
-!config/deployments/dev/dinahosting.yaml
-!config/deployments/dev/aws.yaml
-!config/deployments/main/local.yaml
-!config/deployments/main/dinahosting.yaml
-!config/deployments/main/aws.yaml

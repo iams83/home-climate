@@ -5,7 +5,10 @@ import { ConflictError } from '../apps/backend/dist/ports.js';
 import { checkExpiration } from './repository-expiration.mjs';
 
 // Simula el transporte y los registros, no acredita bloqueos ni SQL en un servidor real.
-function fixture(uri = 'mysql://fake-user:fake%3Dpassword@localhost/test') {
+function fixture(
+  uri = 'mysql://fake-user:fake%3Dpassword@localhost/test',
+  expression = 'mysql.connection',
+) {
   let rows = new Map();
   let connectionRows;
   let options;
@@ -83,7 +86,7 @@ function fixture(uri = 'mysql://fake-user:fake%3Dpassword@localhost/test') {
         return uri;
       },
     },
-    'mysql.connection',
+    expression,
     'test',
     3,
     (config) => {
@@ -108,6 +111,14 @@ function fixture(uri = 'mysql://fake-user:fake%3Dpassword@localhost/test') {
     },
   };
 }
+
+test('MySQL: connectionSecret admite una referencia sin pasar la expresión al proveedor', async (t) => {
+  const f = fixture('mysql://fake-user:fake-password@localhost/test', '${secret.mysql.connection}');
+  t.after(() => f.repo.close());
+  assert.equal(await f.repo.get('absent'), undefined);
+  assert.equal(f.options.user, 'fake-user');
+  assert.equal(f.options.password, 'fake-password');
+});
 
 test('MySQL: caducidad común, revisión, CAS y claves exactas (transporte simulado)', async (t) => {
   const f = fixture();

@@ -3,6 +3,47 @@ import { readFile } from 'node:fs/promises';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { z } from 'zod';
 import type { SecretStore } from './ports.js';
+import { secretNames } from '@web-template-project/config';
+import type { Config } from '@web-template-project/config';
+import { resolve } from 'node:path';
+
+export async function resolveSecret(value: string, store: SecretStore): Promise<string> {
+  const values = new Map<string, string>();
+  for (const name of secretNames(value)) values.set(name, await store.get(name));
+  if (!value.includes('${secret.')) return values.get(value)!;
+  return value.replace(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g, (_, name: string) => values.get(name)!);
+}
+export async function resolveRuntimeConfiguration(
+  config: Config,
+  store: SecretStore,
+): Promise<Config> {
+  async function visit(value: unknown, path: string): Promise<unknown> {
+    if (typeof value === 'string') {
+      if (['auth.clientSecret', 'database.connectionSecret'].includes(path)) return value;
+      return value.includes('${secret.') ? resolveSecret(value, store) : value;
+    }
+    if (value && typeof value === 'object')
+      return Object.fromEntries(
+        await Promise.all(
+          Object.entries(value).map(async ([name, entry]) => [
+            name,
+            await visit(entry, path ? `${path}.${name}` : name),
+          ]),
+        ),
+      );
+    return value;
+  }
+  const services = {
+    ...config.services,
+    ...((await visit(
+      Object.fromEntries(Object.entries(config.services).filter(([name]) => name !== 'secrets')),
+      '',
+    )) as Config['services']),
+  };
+  if (services.files.provider === 'local')
+    services.files.directory = resolve(config.rootDir, services.files.directory);
+  return { ...config, services };
+}
 const valuesSchema = z.record(z.string().regex(/^[a-zA-Z0-9_.-]+$/), z.string().min(1));
 const envelopeSchema = z
   .object({

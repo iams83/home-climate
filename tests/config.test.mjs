@@ -1,10 +1,61 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadConfig, mergeLayers, publicConfig } from '../packages/config/dist/index.js';
+import {
+  loadConfig,
+  mergeLayers,
+  publicConfig,
+  secretNames,
+} from '../packages/config/dist/index.js';
 import { mkdtemp, cp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
+
+test('referencias secret: configuración sin descifrar, proyección pública y nombres lógicos', () => {
+  const privateFile = resolve(root, 'fixture-reference.yaml');
+  const options = {
+    rootDir: root,
+    privateFile,
+    environment: 'dev',
+    env: {},
+    layerContents: {
+      [privateFile]:
+        'services:\n  auth:\n    clientSecret: ${secret.google.clientSecret}\n  database:\n    provider: mysql\n    connectionSecret: mysql://${secret.mysql.user}:${secret.mysql.password}@localhost/fixture\n    database: fixture\n',
+    },
+  };
+  const c = loadConfig(options);
+  assert.equal(c.services.auth.clientSecret, '${secret.google.clientSecret}');
+  assert.equal(
+    c.services.database.connectionSecret,
+    'mysql://${secret.mysql.user}:${secret.mysql.password}@localhost/fixture',
+  );
+  assert.deepEqual(secretNames(c.services.auth.clientSecret), ['google.clientSecret']);
+  assert.deepEqual(secretNames(c.services.database.connectionSecret), [
+    'mysql.user',
+    'mysql.password',
+  ]);
+  assert.deepEqual(secretNames('mysql.connection'), ['mysql.connection']);
+  assert.doesNotMatch(JSON.stringify(publicConfig(c)), /secret|mysql.user|mysql.password/);
+  assert.throws(
+    () =>
+      loadConfig({
+        ...options,
+        layerContents: {
+          [privateFile]: 'services:\n  auth:\n    clientSecret: ${unsupported.value}\n',
+        },
+      }),
+    /Referencia no permitida/,
+  );
+  assert.equal(
+    loadConfig({
+      ...options,
+      layerContents: {
+        [privateFile]: 'services:\n  auth:\n    clientId: ${secret.google.clientId}\n',
+      },
+    }).services.auth.clientId,
+    '${secret.google.clientId}',
+  );
+});
 
 test('capas: entorno conserva su política, cada destino define proveedores y cada montaje su URL', () => {
   for (const environment of ['dev', 'main']) {

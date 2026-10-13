@@ -7,6 +7,11 @@ import { randomUUID } from 'node:crypto';
 import { smoke } from '../../scripts/smoke.mjs';
 import { createTerminalJournal, terminalDimensions, runPtyCommand } from './terminal-runtime.mjs';
 import { deploymentEnvironment, localProfileEnvironment } from './deployment-runtime.mjs';
+import {
+  saveLocalGeneration,
+  loadLocalGeneration,
+  verifyLocalGeneration,
+} from './local-runtime-generation.mjs';
 
 const exec = promisify(execFile);
 const here = import.meta.dirname;
@@ -108,14 +113,18 @@ const definitions = {
     command: 'loadConfig · destino local',
     checks: ['Build de la rama actual', 'URL y puerto de loopback'],
   },
-  private: {
-    id: 'private',
-    title: 'Preparar acceso privado',
+  runtime: {
+    id: 'runtime',
+    title: 'Generar runtime local',
     description:
-      'Para login y HMAC, configura OAuth en el YAML privado y selecciona sus rutas en Configuración. Abre o crea el sobre en Secretos; su contraseña se recordará para el runtime. Puedes continuar solo con el saludo público.',
-    command: 'Consulta docs/desarrollo-local.md',
-    manual: true,
-    checks: ['Configuración OAuth', 'Fichero cifrado y variables del runtime preparados'],
+      'Comprueba que las variables estén resueltas y que todos los secretos referenciados existan en el almacén desbloqueado. Después guarda el resultado efectivo con referencias y un sobre cifrado propio para el servidor.',
+    command: 'runtime.yaml + secrets.enc.json → .local/<entorno>/local/deployments/<generación>',
+    checks: [
+      'Configuración y almacén guardados',
+      'Variables válidas y secretos referenciados disponibles',
+      'Contraseña propia por generación',
+      'Aplicación detenida',
+    ],
   },
   tests: {
     id: 'tests',
@@ -160,9 +169,9 @@ const definitions = {
   },
 };
 const plans = {
-  install: ['prepare', 'dependencies', 'build', 'config', 'private'],
-  update: ['prepare', 'build', 'config', 'private'],
-  test: ['prepare', 'build', 'config', 'tests', 'private', 'smoke', 'accept'],
+  install: ['prepare', 'dependencies', 'build', 'config', 'runtime'],
+  update: ['prepare', 'build', 'config', 'runtime'],
+  test: ['prepare', 'build', 'config', 'tests', 'runtime', 'smoke', 'accept'],
 };
 
 export function createLocalController({
@@ -173,15 +182,32 @@ export function createLocalController({
   checkout = gitCheckout,
   configReader,
   smokeCheck = smoke,
+  requireRuntimeGeneration = true,
+  verifyRuntime = async () => {},
 } = {}) {
+  if (publicOnly) throw new LocalError('El modo de saludo público se ha retirado.', 400);
   const safeEnv = publicEnvironment(env);
   // Values stay in child-process memory; they are never included in API snapshots or logs.
   const profiles = new Map();
+  const generations = new Map();
+  const runtimePasswords = new Map();
+  const startPermissions = new Set();
+  const controllerPlans = Object.fromEntries(
+    Object.entries(plans).map(([name, steps]) => [
+      name,
+      requireRuntimeGeneration ? steps : steps.filter((step) => step !== 'runtime'),
+    ]),
+  );
+  async function generationFor(environment) {
+    if (!generations.has(environment))
+      generations.set(environment, await loadLocalGeneration(root, environment));
+    return generations.get(environment);
+  }
   let resetWhileRunning = false;
   const profile = () => profiles.get(deploymentEnvironment(info?.branch)) || {};
   const profileEnv = () => ({
     ...safeEnv,
-    ...(publicOnly ? {} : localProfileEnvironment(profile(), root)),
+    ...localProfileEnvironment(profile(), root),
   });
   let processKind = 'install',
     job = null,
@@ -392,7 +418,10 @@ export function createLocalController({
       ? await configReader()
       : JSON.parse(
           await run(process.execPath, [resolve(here, 'config-worker.mjs'), root], {
-            env: childEnv(),
+            env: {
+              ...childEnv(),
+              WEB_TEMPLATE_UNIFIED_SECRETS_FILE: resolve(root, '.local/local/secrets.enc.json'),
+            },
             capture: true,
             timeout: 15000,
           }),
@@ -416,7 +445,7 @@ export function createLocalController({
       status: 'pending',
       reason:
         job?.status === 'failed' &&
-        ['prepare', 'dependencies', 'build', 'config', 'private'].includes(job.step)
+        ['prepare', 'dependencies', 'build', 'config', 'runtime'].includes(job.step)
           ? 'La última comprobación falló. Revisa el error o fuerza el arranque.'
           : 'Preparación sin verificar. Completa instalación o actualización, o fuerza el arranque.',
     };
@@ -454,6 +483,14 @@ export function createLocalController({
   }
   async function start(force = false) {
     if (application) throw new LocalError('La aplicación ya está arrancada.');
+    if (requireRuntimeGeneration) {
+      const artifact = force ? await identity(false).catch(() => null) : null;
+      const generation = await generationFor(
+        artifact?.environment || deploymentEnvironment(info?.branch),
+      );
+      if (!generation || !startPermissions.delete(generation.generation))
+        throw new LocalError('Desbloquea el almacén unificado y vuelve a pulsar Encender.');
+    }
     applicationError = null;
     forced = force;
     let runtimeEnv;
@@ -463,7 +500,7 @@ export function createLocalController({
       const environment = artifact?.environment || deploymentEnvironment(info?.branch);
       runtimeEnv = {
         ...safeEnv,
-        ...(publicOnly ? {} : localProfileEnvironment(profiles.get(environment) || {}, root)),
+        ...localProfileEnvironment(profiles.get(environment) || {}, root),
         WEB_TEMPLATE_ROOT: root,
         WEB_TEMPLATE_DESTINATION: 'local',
         ...(artifact
@@ -497,7 +534,36 @@ export function createLocalController({
         probe.listen(config.port, config.host, () => probe.close(resolvePort));
       });
     const runtimeProfile = profiles.get(runtimeEnv.WEB_TEMPLATE_ENVIRONMENT) || profile();
-    if (!publicOnly && runtimeProfile['secrets.password']) {
+    if (requireRuntimeGeneration) {
+      const environment =
+        runtimeEnv.WEB_TEMPLATE_ENVIRONMENT || deploymentEnvironment(info?.branch);
+      const generation = await generationFor(environment);
+      if (!generation)
+        throw new LocalError(
+          'Genera la configuración y los secretos del runtime antes de arrancar.',
+        );
+      await verifyRuntime(generation);
+      await verifyLocalGeneration(generation);
+      const password = runtimePasswords.get(generation.generation);
+      if (!password)
+        throw new LocalError(
+          'Desbloquea el almacén unificado para abrir esta generación del runtime.',
+        );
+      delete runtimeEnv.WEB_TEMPLATE_PRIVATE_CONFIG;
+      delete runtimeEnv.WEB_TEMPLATE_RESOURCES_FILE;
+      delete runtimeEnv.WEB_TEMPLATE_UNIFIED_SECRETS_FILE;
+      runtimeEnv.WEB_TEMPLATE_RUNTIME_CONFIG = generation.runtimeFile;
+      runtimeEnv[generation.keyEnv] = password;
+      if (config?.paths) {
+        config.paths.configurationFiles = [
+          { label: 'Resultado efectivo del runtime', path: generation.runtimeFile },
+        ];
+        config.paths.secretFile = generation.secretFile;
+      }
+    } else {
+      runtimeEnv.WEB_TEMPLATE_UNIFIED_SECRETS_FILE = resolve(root, '.local/local/secrets.enc.json');
+    }
+    if (!requireRuntimeGeneration && runtimeProfile['secrets.password']) {
       // Resolve the key variable privately; custom providers may name it differently.
       const result = JSON.parse(
         await run(process.execPath, [resolve(here, 'config-worker.mjs'), root, 'secret-key'], {
@@ -601,7 +667,8 @@ export function createLocalController({
       armed = null;
       config = null;
       buildRequired = true;
-      for (const step of ['config', 'tests', 'start', 'smoke', 'accept']) completed.delete(step);
+      for (const step of ['config', 'runtime', 'tests', 'start', 'smoke', 'accept'])
+        completed.delete(step);
       if (profileEnv().WEB_TEMPLATE_PRIVATE_CONFIG)
         log(
           'La salida del build privado se omite; se mostrará el resultado y su código de salida.',
@@ -625,6 +692,20 @@ export function createLocalController({
     } else if (id === 'config') {
       await validate();
       log(`Perfil ${config.project} / ${config.environment} / local válido.`, 'success');
+    } else if (id === 'runtime') {
+      await validate();
+      const generation = await generationFor(config.environment);
+      if (!generation) throw new LocalError('Genera primero los ficheros del runtime local.');
+      await verifyRuntime(generation);
+      await verifyLocalGeneration(generation);
+      if (!runtimePasswords.has(generation.generation))
+        throw new LocalError(
+          'Falta la contraseña de esta generación. Desbloquea el almacén unificado.',
+        );
+      log(
+        `Runtime generado: ${generation.runtimeFile} · ${generation.count} secretos referenciados.`,
+        'success',
+      );
     } else if (id === 'tests') {
       await validate();
       await run(process.execPath, [resolve(root, 'scripts/test.mjs'), 'app'], {
@@ -656,23 +737,15 @@ export function createLocalController({
         'Smoke público correcto: identidad y assets coherentes. El flujo privado queda pendiente.',
         'success',
       );
-    } else if (id === 'private') {
-      if (!['public', 'prepared'].includes(body.confirmation))
-        throw new LocalError(
-          'Selecciona acceso privado preparado o continuar solo con el saludo público.',
-          400,
-        );
-      log(
-        body.confirmation === 'prepared'
-          ? 'Usuario: acceso privado preparado (pendiente de verificar en la aplicación).'
-          : 'Usuario: continuar con la demo pública; login y HMAC quedan pendientes.',
-      );
     } else if (id === 'accept') {
       if (!applicationReady || !completed.has('smoke'))
         throw new LocalError('Arranca el servidor y completa el smoke antes de aceptar el flujo.');
-      if (publicOnly || !config?.authConfigured)
+      if (
+        !config?.authConfigured ||
+        (requireRuntimeGeneration && (await generationFor(config.environment))?.publicOnly)
+      )
         throw new LocalError(
-          'El flujo privado sigue pendiente. Selecciona el YAML de OAuth, prepara los secretos y vuelve a arrancar la aplicación.',
+          'El flujo privado sigue pendiente. Prepara OAuth y los secretos, genera un runtime privado y vuelve a arrancar la aplicación.',
         );
       if (body.confirmation !== 'verified')
         throw new LocalError(
@@ -685,7 +758,7 @@ export function createLocalController({
   function launch(id, body = {}, control = false) {
     if (closing || job?.status === 'running')
       throw new LocalError('Hay una operación en curso. Espera a que termine.');
-    const plan = plans[processKind];
+    const plan = controllerPlans[processKind];
     if (
       !control &&
       !['smoke', 'accept'].includes(id) &&
@@ -697,7 +770,7 @@ export function createLocalController({
     if (body.force !== undefined && (id !== 'start' || !control || body.force !== 'true'))
       throw new LocalError('Arranque forzado inválido.', 400);
     if (
-      ['prepare', 'dependencies', 'build', 'config', 'private', 'tests'].includes(id) &&
+      ['prepare', 'dependencies', 'build', 'config', 'runtime', 'tests'].includes(id) &&
       application
     )
       throw new LocalError('Apaga el servidor desde la cabecera para continuar.');
@@ -727,7 +800,10 @@ export function createLocalController({
             manual: Boolean(definitions[id].manual),
             ...(body.confirmation ? { confirmation: body.confirmation } : {}),
           });
-          if (id === 'private' && ['build', 'config'].every((step) => completed.has(step))) {
+          if (
+            id === (requireRuntimeGeneration ? 'runtime' : 'config') &&
+            ['build', 'config'].every((step) => completed.has(step))
+          ) {
             armed = { branch: info.branch, revision: info.revision };
             log(
               'Sistema armado para lanzar el servidor. Puedes encenderlo desde la cabecera.',
@@ -737,7 +813,7 @@ export function createLocalController({
           log(`${definitions[id].title}: completado.`, 'success');
         },
         (error) => {
-          if (['prepare', 'dependencies', 'build', 'config', 'private'].includes(id)) armed = null;
+          if (['prepare', 'dependencies', 'build', 'config', 'runtime'].includes(id)) armed = null;
           active.status = 'failed';
           active.error =
             error instanceof LocalError
@@ -756,10 +832,21 @@ export function createLocalController({
   }
   async function snapshot() {
     if (!info || !job || job.status !== 'running') await refresh();
+    const environment = deploymentEnvironment(info?.branch);
+    let generation = null,
+      runtimeGenerationError = null;
+    if (requireRuntimeGeneration && environment) {
+      try {
+        generation = await generationFor(environment);
+      } catch {
+        runtimeGenerationError =
+          'No se pudo cargar la selección del runtime local. Genera el runtime de nuevo.';
+      }
+    }
     return {
       checkout: info,
       process: processKind,
-      steps: plans[processKind].map((id) => ({
+      steps: controllerPlans[processKind].map((id) => ({
         ...definitions[id],
         completed: completed.get(id) || null,
       })),
@@ -782,7 +869,14 @@ export function createLocalController({
       logs: [...logs],
       terminal: terminal.snapshot(),
       history: [...records],
-      publicOnly,
+      runtimeGenerationError,
+      runtimeGeneration: generation && {
+        ...generation,
+        signature: undefined,
+        runtimeVersion: undefined,
+        secretVersion: undefined,
+        keyReady: runtimePasswords.has(generation.generation),
+      },
     };
   }
   function select(process) {
@@ -797,6 +891,8 @@ export function createLocalController({
     closing = true;
     await terminate(currentChild);
     await stop();
+    runtimePasswords.clear();
+    startPermissions.clear();
   }
   function resize(cols, rows) {
     const size = terminalDimensions(cols, rows);
@@ -810,11 +906,6 @@ export function createLocalController({
   }
   const activity = () => ({ busy: job?.status === 'running', running: Boolean(application) });
   async function secretFile() {
-    if (publicOnly)
-      throw new LocalError(
-        'El editor del fichero del runtime está desactivado en modo público.',
-        403,
-      );
     await refresh();
     requireBranch();
     // Resolve from the same profile as the application, independently of build identity.
@@ -858,6 +949,34 @@ export function createLocalController({
       'secrets.password': password,
     });
   }
+  async function stageRuntime(template, encoded, signature, password) {
+    if (activity().busy || activity().running)
+      throw new LocalError(
+        'Detén la aplicación y espera a que termine la operación antes de generar el runtime.',
+      );
+    const metadata = await saveLocalGeneration(root, template, encoded, signature);
+    const previous = generations.get(template.environment);
+    if (previous) runtimePasswords.delete(previous.generation);
+    generations.set(template.environment, metadata);
+    runtimePasswords.set(metadata.generation, password);
+    startPermissions.clear();
+    completed.delete('runtime');
+    armed = null;
+  }
+  async function setRuntimePassword(environment, generation, password) {
+    if (activity().busy || activity().running)
+      throw new LocalError(
+        'Espera a que termine la operación y detén la aplicación antes de abrir el runtime.',
+      );
+    startPermissions.clear();
+    const current = await generationFor(environment);
+    if (!current || current.generation !== generation)
+      throw new LocalError('La generación seleccionada cambió. Recarga Local.');
+    if (current.publicOnly)
+      throw new LocalError('El modo de saludo público se ha retirado. Genera el runtime de nuevo.');
+    runtimePasswords.set(generation, password);
+    startPermissions.add(generation);
+  }
   return {
     snapshot,
     select,
@@ -868,5 +987,7 @@ export function createLocalController({
     secretFile,
     configure,
     setSecretPassword,
+    stageRuntime,
+    setRuntimePassword,
   };
 }

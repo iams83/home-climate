@@ -2,7 +2,7 @@
 # Los proveedores y sus parámetros se eligen en destinations/.
 schemaVersion: 1
 project:
-  name: web-template-project
+  name: web-template
 app:
   apiPath: /api
   # Montaje predeterminado; deployments/ puede seleccionar una subcarpeta.

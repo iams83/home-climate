@@ -2,8 +2,8 @@
 # Passenger usa su socket; host/port permiten verificar el paquete con Node.
 runtime:
   mode: passenger
-  host: 127.0.0.1
-  port: 3000
+  host: lavandadev.com
+  port: 80
 services:
   secrets:
     provider: file
@@ -16,9 +16,9 @@ services:
     provider: mysql
     connectionSecret: mysql.connection
     # Sustituir por la base asignada en el YAML privado de cada instalación.
-    database: '${project.name}-${environment}'
+    database: '${project.name}_${environment}'
     connectionLimit: 5
   auth:
     provider: google
-    clientId: ''
+    clientId: 721026182938-aa1u4fv0n7f6honu4q9pj1es5lfp0bd9.apps.googleusercontent.com
     clientSecret: google.clientSecret

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { createRequire } from 'node:module';
 import { SecretVault, validateSecretValues } from '../utils/deploy-assistant/vault-model.mjs';
 import { encryptSecrets, decryptSecrets } from '../apps/backend/dist/secrets.js';
@@ -24,6 +27,442 @@ const fixture = {
   'google.clientSecret': 'fixture-OAuth-value',
   'sftp.password': 'fixture-SFTP-value',
 };
+
+async function runtimeVaultUI() {
+  const source = await readFile(
+    new URL('../utils/deploy-assistant/vault.ts', import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const environment = {
+    context: {
+      environment: 'dev',
+      context: 'fixture-dev',
+      csrf: 'fixture-csrf',
+      configurationVersion: 7,
+    },
+    metadata: { provider: 'file', file: '/private/fixture.enc.json', configured: true },
+    destination: 'local',
+    calls: [],
+    failure: '',
+    pending: null,
+    vaults: [],
+    active: false,
+    handlers: {},
+    fields: {},
+    exists: false,
+  };
+  class Vault {
+    constructor() {
+      environment.vaults.push(this);
+    }
+    unlocked = false;
+    dirty = false;
+    entries = { fixture: 'fixture-private-value' };
+    lock() {
+      this.unlocked = this.dirty = false;
+    }
+    value(name) {
+      return this.entries[name] || 'fixture-private-value';
+    }
+    names(query = '') {
+      return Object.keys(this.entries).filter((name) => name.includes(query));
+    }
+    put(name, value) {
+      this.entries[name] = value;
+      this.dirty = true;
+    }
+    remove(name) {
+      delete this.entries[name];
+      this.dirty = true;
+    }
+    async unlock() {
+      this.unlocked = true;
+    }
+    async create() {
+      this.entries = {};
+      this.unlocked = this.dirty = true;
+    }
+  }
+  const dialog = {
+    innerHTML: '',
+    open: false,
+    showModal() {
+      this.open = true;
+    },
+    close() {
+      this.open = false;
+    },
+    querySelector: (selector) => environment.fields[selector] || null,
+    addEventListener: () => {},
+  };
+  environment.dialog = dialog;
+  const exports = {};
+  runInNewContext(outputText, {
+    exports,
+    require: () => ({
+      SecretVault: Vault,
+      deploymentContext: () => environment.context,
+      refreshDeployment: async () => {},
+      savedRuntimePassword: async () => '',
+      rememberRuntimePassword: async () => {},
+      setUnifiedSource: (source) => {
+        environment.source = source;
+      },
+      unifiedSource: () => environment.source,
+      sourceChanged: () => {},
+      unifiedSecret: (name) => {
+        if (!environment.source.unlocked()) throw new Error('Desbloquea el almacén unificado.');
+        return environment.source.value(name);
+      },
+    }),
+    document: {
+      querySelector: () => dialog,
+      addEventListener: (name, callback) => (environment.handlers[name] ||= []).push(callback),
+    },
+    window: { addEventListener: () => {} },
+    setInterval: () => {},
+    fetch: async (url, options) => {
+      environment.calls.push({ url, options });
+      if (url === '/api/configuration/secrets') {
+        if (environment.pending) await environment.pending;
+        return {
+          ok: !environment.failure,
+          json: async () =>
+            environment.failure ? { error: environment.failure } : { ...environment.metadata },
+        };
+      }
+      if (url.endsWith('/state')) return { ok: true, json: async () => ({ csrf: 'fixture-csrf' }) };
+      return {
+        ok: true,
+        json: async () => ({
+          path: environment.metadata.file,
+          version: 'missing',
+          reference: 'fixture',
+          exists: environment.exists,
+          encoded: environment.exists ? 'fixture-encrypted-envelope' : '',
+        }),
+      };
+    },
+  });
+  exports.setupVault({
+    redraw: () => {},
+    icon: () => '',
+    escape: (s) => s,
+    active: () => environment.active,
+    localActive: () => environment.destination === 'local',
+    remoteActive: () => environment.destination === 'dinahosting',
+    remoteTarget: () => '',
+  });
+  return { ui: exports, environment };
+}
+
+test('UI Secretos: explica la pérdida de contraseña y solo crea desde cero después de borrar y recargar', async () => {
+  const { ui, environment: e } = await runtimeVaultUI();
+  e.exists = true;
+  await ui.openLocalVault();
+  const click = (action) => ui.vaultClick({ dataset: { vaultAction: action } });
+  let html = ui.renderLocalVault();
+  assert.match(html, /borrar manualmente este fichero/);
+  assert.match(html, /\/private\/fixture.enc.json/);
+  assert.match(html, /Perderás todos sus secretos/);
+  assert.doesNotMatch(html, /data-vault-action="new"/);
+  await click('cancel');
+  await click('new');
+  assert.equal(e.dialog.open, false);
+  await click('unlock');
+  assert.match(e.dialog.innerHTML, /borrar manualmente este fichero/);
+  await click('cancel');
+  e.exists = false;
+  await click('reload-local');
+  html = ui.renderLocalVault();
+  assert.match(html, /contraseña nueva para empezar de cero/);
+  assert.match(html, /data-vault-action="new"/);
+  await click('new');
+  assert.equal(e.dialog.open, true);
+  assert.match(e.dialog.innerHTML, /Repite la contraseña/);
+  e.fields['#vault-password'] = { value: password };
+  e.fields['#vault-repeat'] = { value: password };
+  const form = {
+    id: 'vault-form',
+    dataset: { vaultScope: 'local:', vaultForm: 'new' },
+    querySelectorAll: () => [],
+    querySelector: (selector) => e.fields[selector],
+  };
+  for (const callback of [...e.handlers.submit])
+    await callback({ target: form, preventDefault() {} });
+  assert.equal(e.source.unlocked(), true);
+  assert.equal(e.source.dirty(), true);
+  assert.deepEqual(e.vaults[0].entries, {});
+  assert.match(ui.renderLocalVault(), /Cambios sin guardar/);
+  assert.ok(e.calls.every(({ options }) => !options?.body?.includes(password)));
+});
+
+test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir un valor sin crear entradas vacías', async () => {
+  const { ui, environment: e } = await runtimeVaultUI();
+  e.metadata.references = [
+    { name: 'fixture', usages: [{ destination: 'local', environment: 'dev' }] },
+    { name: 'main.oauth', usages: [{ destination: 'dinahosting', environment: 'main' }] },
+    {
+      name: 'local.oauth',
+      usages: [
+        { destination: 'local', environment: 'dev' },
+        { destination: 'local', environment: 'main' },
+      ],
+    },
+  ];
+  await ui.openLocalVault();
+  e.vaults[0].unlocked = true;
+  const click = (action) => ui.vaultClick({ dataset: { vaultAction: action } });
+  const select = (name) => ui.vaultClick({ dataset: { vaultEntry: name } });
+  let html = ui.renderLocalVault();
+  assert.match(html, /2 sin introducir/);
+  assert.match(html, /local.oauth<small>No introducido todavía/);
+  assert.deepEqual(e.source.names(), ['fixture']);
+  await select('local.oauth');
+  assert.match(ui.renderLocalVault(), /Solicitado por Local · dev, Local · main/);
+  await click('create-required');
+  assert.match(e.dialog.innerHTML, /<code>local.oauth<\/code>/);
+  assert.doesNotMatch(e.dialog.innerHTML, /id="vault-name"/);
+  await click('cancel');
+  assert.deepEqual(e.source.names(), ['fixture']);
+  await click('create-required');
+  e.fields['#vault-value'] = { value: 'fixture-new-private-value' };
+  const form = {
+    id: 'vault-form',
+    dataset: { vaultScope: 'local:', vaultForm: 'create-required' },
+    querySelectorAll: () => [],
+    querySelector: (selector) => e.fields[selector],
+  };
+  for (const callback of [...e.handlers.submit])
+    await callback({ target: form, preventDefault() {} });
+  assert.equal(e.source.value('local.oauth'), 'fixture-new-private-value');
+  html = ui.renderLocalVault();
+  assert.match(html, /1 sin introducir/);
+  assert.doesNotMatch(html, /local.oauth<small>No introducido todavía|fixture-new-private-value/);
+  assert.match(html, /Cambios sin guardar/);
+  e.metadata.references.push({
+    name: 'new.reference',
+    usages: [{ destination: 'aws', environment: 'main' }],
+  });
+  const previousNames = e.source.names();
+  const previousFileReads = e.calls.filter(({ url }) => url === '/api/local/secrets').length;
+  await click('refresh-references');
+  assert.deepEqual(e.source.names(), previousNames);
+  assert.equal(e.source.dirty(), true);
+  assert.match(ui.renderLocalVault(), /new.reference<small>No introducido todavía/);
+  assert.equal(e.calls.filter(({ url }) => url === '/api/local/secrets').length, previousFileReads);
+  assert.ok(e.calls.every(({ options }) => !options?.body?.includes('fixture-new-private-value')));
+  e.active = true;
+  for (const callback of [...e.handlers.change])
+    callback({
+      target: {
+        id: 'vault-file',
+        files: [{ name: 'extra.json', size: 2, text: async () => '{}' }],
+      },
+    });
+  await new Promise((done) => setImmediate(done));
+  e.vaults[1].unlocked = true;
+  assert.doesNotMatch(ui.renderVault(), /No introducido todavía|new.reference|local.oauth/);
+});
+
+test('explorador: mantiene sesiones independientes, confirma conflictos y conserva cambios al cancelar el cierre', async () => {
+  const { ui, environment: e } = await runtimeVaultUI();
+  e.active = true;
+  await ui.openLocalVault();
+  e.vaults[0].unlocked = true;
+  const click = (action) => ui.vaultClick({ dataset: { vaultAction: action } });
+  const select = (id) => ui.vaultClick({ dataset: { vaultDocument: id } });
+  const submit = async (mode, scope = 'general:file-1') => {
+    const form = {
+      id: 'vault-form',
+      dataset: { vaultScope: scope, vaultForm: mode },
+      querySelectorAll: () => [],
+      querySelector: (selector) => e.fields[selector],
+    };
+    for (const callback of [...e.handlers.submit])
+      await callback({ target: form, preventDefault() {} });
+  };
+  const file = { name: 'fixture-extra.json', size: 2, text: async () => '{}' };
+  for (const callback of [...e.handlers.change])
+    callback({ target: { id: 'vault-file', files: [file] } });
+  await new Promise((done) => setImmediate(done));
+  assert.equal(e.vaults.length, 2);
+  e.fields['#vault-password'] = { value: password };
+  await submit('unlock');
+  e.vaults[1].entries.fixture = 'fixture-additional-value';
+  assert.equal(ui.vaultContext().unlocked, true);
+  assert.ok(
+    ui.renderVaultSidebar().indexOf('Almacén unificado') <
+      ui.renderVaultSidebar().indexOf('fixture-extra.json'),
+  );
+  assert.equal(ui.previewRuntimeSecret('dinahosting', 'main', 'fixture'), 'fixture-private-value');
+  await click('copy-all');
+  assert.match(e.dialog.innerHTML, /Revisar conflictos/);
+  assert.equal(e.vaults[0].value('fixture'), 'fixture-private-value');
+  await click('cancel');
+  await click('copy-all');
+  await submit('copy');
+  assert.equal(e.vaults[0].value('fixture'), 'fixture-additional-value');
+  assert.equal(e.vaults[0].dirty, true);
+  e.vaults[1].dirty = true;
+  const closing = click('close');
+  await new Promise((done) => setImmediate(done));
+  assert.match(e.dialog.innerHTML, /Cambios sin guardar/);
+  await click('cancel');
+  await closing;
+  assert.equal(ui.vaultContext().dirty, true);
+  await select('unified');
+  assert.equal(ui.vaultContext().dirty, true);
+  ui.invalidateRuntimeVaults();
+  assert.equal(ui.vaultContext().unlocked, true);
+  await select('file-1');
+  e.vaults[1].dirty = false;
+  await click('close');
+  assert.doesNotMatch(ui.renderVaultSidebar(), /fixture-extra.json/);
+  assert.equal(ui.vaultContext().unlocked, true);
+});
+
+test('UI Secretos: todos los destinos abren el almacén central local', async () => {
+  for (const destination of ['local', 'dinahosting']) {
+    const { ui, environment } = await runtimeVaultUI();
+    environment.destination = destination;
+    const open = destination === 'local' ? ui.openLocalVault : ui.openDinahostingVault;
+    const render = destination === 'local' ? ui.renderLocalVault : ui.renderDinahostingVault;
+    await open();
+    assert.match(render(), /El fichero configurado aún no existe/);
+    assert.match(render(), /Crear fichero/);
+    const metadataCall = environment.calls[0];
+    assert.equal(JSON.parse(metadataCall.options.body).destination, 'local');
+    assert.equal(metadataCall.options.headers['X-CSRF-Token'], 'fixture-csrf');
+    assert.ok(environment.calls.some(({ url }) => url === '/api/local/secrets'));
+    environment.calls = [];
+    environment.metadata = { provider: 'aws-secrets-manager', secretId: 'fixture-aws-secret' };
+    await open();
+    assert.match(render(), /AWS Secrets Manager/);
+    assert.match(render(), /fixture-aws-secret/);
+    assert.match(render(), /todavía no está implementada/);
+    assert.doesNotMatch(render(), /Crear fichero|Descargar por SFTP|Crear secreto/);
+    assert.deepEqual(
+      environment.calls.map(({ url }) => url),
+      ['/api/configuration/secrets'],
+    );
+    environment.metadata = {
+      provider: 'file',
+      file: '/private/changed.enc.json',
+      configured: true,
+    };
+    await open();
+    assert.match(render(), /changed.enc.json/);
+    assert.doesNotMatch(render(), /AWS Secrets Manager/);
+  }
+});
+
+test('UI Secretos: falta SFTP y configuración inválida muestran el error sin abrir ficheros', async () => {
+  const { ui, environment } = await runtimeVaultUI();
+  environment.destination = 'dinahosting';
+  environment.metadata.configured = false;
+  await ui.openDinahostingVault();
+  assert.match(ui.renderDinahostingVault(), /Configura y aplica el acceso SFTP/);
+  assert.equal(environment.calls.length, 1);
+  ui.invalidateRuntimeVaults();
+  environment.failure = 'Faltan capas remotas';
+  await ui.openDinahostingVault();
+  assert.match(ui.renderDinahostingVault(), /Faltan capas remotas/);
+  assert.equal(environment.calls.length, 2);
+});
+
+test('UI Dinahosting: las vistas antiguas de Secretos remiten a Configuración', async () => {
+  const { ui: vault } = await runtimeVaultUI();
+  const source = await readFile(
+    new URL('../utils/deploy-assistant/dinahosting.ts', import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  });
+  const exports = {};
+  runInNewContext(outputText, {
+    exports,
+    require: () => ({
+      renderRuntimeConfiguration: () => 'fixture configuration editor',
+      renderDeploymentConfiguration: () => '',
+      renderDinahostingVault: vault.renderDinahostingVault,
+      setupTerminal: () => {},
+    }),
+    document: { querySelector: () => null },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        checkout: { branch: 'dev' },
+        targets: [],
+        steps: [],
+        history: [],
+        job: null,
+      }),
+    }),
+    setTimeout: () => {},
+    clearTimeout: () => {},
+  });
+  exports.setupDinahosting({
+    redraw: () => {},
+    active: () => true,
+    icon: () => '',
+    escape: (s) => s,
+    changeView: () => {},
+  });
+  await exports.refreshDinahosting();
+  const html = exports.renderDinahosting('secrets');
+  assert.doesNotMatch(html, /SECRETOS DEL RUNTIME DINAHOSTING/);
+  assert.match(html, /fixture configuration editor/);
+  assert.match(exports.renderDinahosting('config'), /fixture configuration editor/);
+});
+
+test('UI Secretos: descarta una consulta anterior al cambiar de entorno', async () => {
+  const { ui, environment } = await runtimeVaultUI();
+  let release;
+  environment.pending = new Promise((done) => {
+    release = done;
+  });
+  const loading = ui.openLocalVault();
+  await new Promise((done) => setImmediate(done));
+  environment.context = { ...environment.context, environment: 'main', context: 'fixture-main' };
+  ui.invalidateRuntimeVaults();
+  release();
+  await loading;
+  assert.doesNotMatch(ui.renderLocalVault(), /fixture.enc.json|Crear fichero/);
+  assert.equal(environment.calls.length, 1);
+});
+
+test('preview: siempre usa el unificado, también para AWS y otros entornos', async () => {
+  const { ui, environment } = await runtimeVaultUI();
+  await ui.openLocalVault();
+  const source = { provider: 'file', file: environment.metadata.file };
+  assert.throws(() => ui.previewRuntimeSecret('local', 'dev', 'fixture', source), /Desbloquea/);
+  environment.vaults[0].unlocked = true;
+  assert.equal(ui.previewRuntimeSecret('local', 'dev', 'fixture', source), 'fixture-private-value');
+  assert.equal(
+    ui.previewRuntimeSecret('local', 'main', 'fixture', source),
+    'fixture-private-value',
+  );
+  assert.equal(
+    ui.previewRuntimeSecret('local', 'dev', 'fixture', {
+      ...source,
+      file: '/different/fixture.enc.json',
+    }),
+    'fixture-private-value',
+  );
+  assert.equal(
+    ui.previewRuntimeSecret('dinahosting', 'dev', 'fixture', source),
+    'fixture-private-value',
+  );
+  assert.equal(
+    ui.previewRuntimeSecret('local', 'dev', 'fixture', { provider: 'aws-secrets-manager' }),
+    'fixture-private-value',
+  );
+});
 
 test(
   'gestor: abre sobres de la CLI y exporta sobres que lee el backend, sin normalizar contraseñas',

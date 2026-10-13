@@ -2,6 +2,7 @@ import * as oidc from 'openid-client';
 import type { Config } from '@web-template-project/config';
 import type { Identity } from '@web-template-project/contracts';
 import type { SecretStore } from './ports.js';
+import { resolveSecret } from './secrets.js';
 export type LoginTransaction = { state: string; nonce: string; verifier: string };
 export interface IdentityProvider {
   authorization(transaction: LoginTransaction, redirectUri: string): Promise<string>;
@@ -21,7 +22,7 @@ export class OidcProvider implements IdentityProvider {
         this.auth.provider === 'google' ? 'https://accounts.google.com' : this.auth.issuer;
       const clientSecret =
         this.auth.provider === 'google'
-          ? await this.secrets.get(this.auth.clientSecret)
+          ? await resolveSecret(this.auth.clientSecret, this.secrets)
           : undefined;
       return oidc.discovery(
         new URL(issuer),

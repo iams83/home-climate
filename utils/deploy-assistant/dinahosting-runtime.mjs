@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolve } from 'node:path';
 import { access } from 'node:fs/promises';
+import { digest } from './yaml-files.mjs';
 import { LocalError, publicEnvironment, gitCheckout, npmCli } from './local-runtime.mjs';
 import { createTerminalJournal, runPtyCommand, terminalDimensions } from './terminal-runtime.mjs';
 import {
@@ -19,6 +20,7 @@ import { downloadSecrets, uploadSecrets, remoteSecretReference } from './sftp-se
 import { remoteConfigurationPaths } from './config-paths.mjs';
 import { deploymentEnvironment } from './deployment-runtime.mjs';
 import { readRemoteYaml, saveRemoteYaml } from './yaml-files.mjs';
+import { validateEnvelope } from './local-secrets.mjs';
 const exec = promisify(execFile);
 const definitions = {
   prepare: {
@@ -48,6 +50,17 @@ const definitions = {
       'Revisa el YAML versionado del paquete y sus proveedores. Los valores privados se configuran en el hosting y no se incluyen en el paquete.',
     checks: ['Passenger', 'Proyecto y entorno del paquete'],
     command: 'loadConfig · paquete Node/Passenger',
+  },
+  runtime: {
+    title: 'Generar runtime Dinahosting',
+    description:
+      'Genera el resultado efectivo con referencias y un sobre cifrado con los secretos que necesita el servidor. Guarda una contraseña nueva en el almacén unificado; la publicación se realiza en el paso de subida.',
+    checks: [
+      'YAML y almacén guardados',
+      'Todas las referencias disponibles',
+      'Generación del entorno actual',
+    ],
+    command: 'Navegador · configuración efectiva y subconjunto cifrado',
   },
   hosting: {
     title: 'Preparar el hosting y las copias',
@@ -124,6 +137,7 @@ const plans = {
     'dependencies',
     'build',
     'config',
+    'runtime',
     'hosting',
     'connect',
     'compare',
@@ -137,6 +151,7 @@ const plans = {
     'prepare',
     'build',
     'config',
+    'runtime',
     'hosting',
     'connect',
     'compare',
@@ -156,6 +171,7 @@ export function createDinahostingController({
   sftpFactory = defaultSftp,
   manifestReader = packageManifest,
   configReader,
+  verifyRuntime,
   smokeCheck = smoke,
   guard = () => {},
   allowHttp = false,
@@ -164,6 +180,7 @@ export function createDinahostingController({
   const safeEnv = publicEnvironment(env),
     targets = new Map(),
     terminal = createTerminalJournal();
+  const processSteps = () => plans[processKind].filter((id) => id !== 'runtime' || branchManaged);
   let selected = '',
     secretsBusy = false,
     processKind = 'install',
@@ -206,6 +223,7 @@ export function createDinahostingController({
       if (info && (next.branch !== info.branch || next.revision !== info.revision)) {
         const runningJob = active() ? job : null;
         reset();
+        for (const target of targets.values()) delete target.runtime;
         job = runningJob;
         log('El checkout ha cambiado. Repite el proceso desde el inicio.', 'warn');
       }
@@ -284,6 +302,27 @@ export function createDinahostingController({
       selected = '';
       reset();
     }
+  }
+  function stageRuntime(body) {
+    requireIdle();
+    const current = target();
+    if (body.environment !== current.public.environment || body.destination !== 'dinahosting')
+      throw new LocalError('La generación pertenece a otro destino.', 409);
+    validateEnvelope(body.encoded);
+    const prefix =
+      current.public.remoteDir.replace(/\/$/, '') +
+      '/.local/' +
+      body.environment +
+      '/dinahosting/deployments/';
+    if (
+      !body.runtimeFile.startsWith(prefix) ||
+      !body.secretFile.startsWith(prefix) ||
+      body.runtimeFile.includes('/../') ||
+      body.secretFile.includes('/../')
+    )
+      throw new LocalError('Ruta de generación inválida.', 400);
+    current.runtime = { ...body, uploaded: false };
+    for (const id of ['runtime', 'upload', 'restart', 'smoke', 'accept']) completed.delete(id);
   }
   async function killChild() {
     if (!currentChild) return;
@@ -412,6 +451,11 @@ export function createDinahostingController({
     if (definitions[id]?.manual) {
       if (body.confirmation !== 'confirmed')
         throw new LocalError('Revisa las tareas manuales y confirma antes de continuar.');
+      if (id === 'restart' && branchManaged && !target().runtime?.uploaded)
+        throw new LocalError(
+          'Publica la configuración y el sobre del runtime antes de activar Passenger.',
+        );
+      if (id === 'restart' && target().runtime) await verifyRuntime?.(target().runtime.generation);
       return;
     }
     if (id === 'config') {
@@ -436,6 +480,18 @@ export function createDinahostingController({
         );
       return;
     }
+    if (id === 'runtime') {
+      if (!target().runtime)
+        throw new LocalError(
+          'Genera la configuración y los secretos del runtime desde el almacén unificado desbloqueado.',
+        );
+      await verifyRuntime?.(target().runtime.generation);
+      log(
+        'Runtime preparado para publicar. El YAML conserva las referencias y el sobre contiene solo los secretos del servidor.',
+        'success',
+      );
+      return;
+    }
     if (id === 'connect') {
       await withSftp(async (client, profile) => {
         const result = await client.exists(profile.remoteDir);
@@ -457,6 +513,9 @@ export function createDinahostingController({
       return;
     }
     if (id === 'upload') {
+      if (branchManaged && !target().runtime)
+        throw new LocalError('Genera el runtime desde Configuración antes de subir.');
+      if (target().runtime) await verifyRuntime?.(target().runtime.generation);
       if (
         !comparison ||
         comparison.id !== body.plan ||
@@ -474,6 +533,33 @@ export function createDinahostingController({
         `Subida completa: ${count} ficheros copiados/verificados. Los archivos adicionales se conservan.`,
         'success',
       );
+      const generated = target().runtime;
+      if (generated) {
+        await withSftp(async (client, profile) => {
+          const secretsTarget = { ...profile, secretFile: generated.secretFile };
+          const existing = await downloadSecrets(client, secretsTarget);
+          if (existing.exists && existing.version !== digest(Buffer.from(generated.encoded)))
+            throw new LocalError('El sobre de esta generación cambió. Genera un runtime nuevo.');
+          if (!existing.exists)
+            await uploadSecrets(client, secretsTarget, {
+              encoded: generated.encoded,
+              version: 'missing',
+              reference: remoteSecretReference(secretsTarget),
+            });
+          const configuration = await readRemoteYaml(client, generated.runtimeFile);
+          if (configuration.exists && configuration.version !== digest(Buffer.from(generated.yaml)))
+            throw new LocalError(
+              'La configuración de esta generación cambió. Genera un runtime nuevo.',
+            );
+          if (!configuration.exists)
+            await saveRemoteYaml(client, generated.runtimeFile, generated.yaml, 'missing');
+        });
+        generated.uploaded = true;
+        log(
+          'Configuración efectiva y subconjunto cifrado publicados en una generación nueva. La instalación anterior se conserva.',
+          'success',
+        );
+      }
       return;
     }
     if (id === 'smoke') {
@@ -514,7 +600,7 @@ export function createDinahostingController({
     requireIdle();
     guard(id);
     target();
-    const plan = plans[processKind];
+    const plan = processSteps();
     if (id !== 'probe' && !plan.includes(id)) throw new LocalError('Paso desconocido.', 400);
     if (id !== 'probe' && plan.slice(0, plan.indexOf(id)).some((step) => !completed.has(step)))
       throw new LocalError('Completa primero los pasos anteriores.');
@@ -597,7 +683,15 @@ export function createDinahostingController({
       progress,
       job: job && { ...job },
       secretsBusy,
-      steps: plans[processKind].map((id) => ({
+      runtimeGeneration: targets.get(selected)?.runtime
+        ? {
+            generation: targets.get(selected).runtime.generation,
+            runtimeFile: targets.get(selected).runtime.runtimeFile,
+            keyEnv: targets.get(selected).runtime.keyEnv,
+            uploaded: targets.get(selected).runtime.uploaded,
+          }
+        : null,
+      steps: processSteps().map((id) => ({
         id,
         ...definitions[id],
         completed: completed.get(id) || null,
@@ -697,6 +791,12 @@ export function createDinahostingController({
     if (targets.has(selected)) targets.get(selected).configurationReady = false;
   }
   return {
+    invalidateRuntime() {
+      requireIdle();
+      for (const target of targets.values()) delete target.runtime;
+      for (const id of ['runtime', 'upload', 'restart', 'smoke', 'accept']) completed.delete(id);
+    },
+    stageRuntime,
     configurationFiles,
     runtimeConfiguration,
     configurationPending,

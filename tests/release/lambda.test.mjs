@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
+import { loadConfig, runtimeSnapshot } from '../../packages/config/dist/index.js';
 test('bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)', async () => {
   const root = resolve(import.meta.dirname, '../..');
   const environment = (await readFile(resolve(root, 'release/aws/ENVIRONMENT'), 'utf8')).trim();
@@ -26,6 +27,16 @@ test('bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)
       auth: { issuer: 'https://cognito-idp.eu-west-1.amazonaws.com/test-pool', clientId: 'client' },
     },
   });
+  process.env.WEB_TEMPLATE_RUNTIME_CONFIGURATION = JSON.stringify(
+    runtimeSnapshot(
+      loadConfig({
+        rootDir: root,
+        environment,
+        destination: 'aws',
+        env: { WEB_TEMPLATE_RESOURCES: process.env.WEB_TEMPLATE_RESOURCES },
+      }),
+    ),
+  );
   const { handler } = await import(pathToFileURL(resolve(root, 'release/aws/index.mjs')).href);
   const event = (path) => ({
     version: '2.0',

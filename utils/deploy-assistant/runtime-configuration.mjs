@@ -5,7 +5,12 @@ import {
   loadLayers,
   mergeLayers,
   loadAwsDeployment,
+  resolveReferences,
+  collectSecretReferences,
+  secretNames,
+  configSchema,
 } from './configuration-library.mjs';
+import { validSecretName } from './vault-model.mjs';
 import { LocalError } from './local-runtime.mjs';
 import { configurationFilename, readYamlFile, saveYamlFile, digest } from './yaml-files.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
@@ -53,6 +58,7 @@ function origins(layers) {
 }
 export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
   const profiles = new Map();
+  const remotePrivateLayers = new Map();
   let pending = Promise.resolve();
   let saving = false;
   const profile = (destination, environment) => profiles.get(destination + '.' + environment) || {};
@@ -159,6 +165,16 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
         );
       }
     }
+    const privateFile = files.find((file) => file.id === 'private' && file.location === 'sftp');
+    if (privateFile?.selected && !Object.hasOwn(remoteDrafts, 'private')) {
+      const scope = destination + '.' + state.environment;
+      remotePrivateLayers.delete(scope);
+      if (privateFile.available && privateFile.exists)
+        remotePrivateLayers.set(scope, {
+          reference: reference(destination, state),
+          content: privateFile.content,
+        });
+    }
     return {
       files,
       reference: reference(destination, state),
@@ -166,7 +182,18 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       branch: state.branch,
     };
   }
-  function evaluate(destination, state, files) {
+  function evaluate(destination, state, files, { includeMount = true, preview = false } = {}) {
+    let value,
+      sourceOrigins = {};
+    const secretSource = (tree) => {
+      const secrets = tree?.services?.secrets;
+      return secrets?.provider === 'file' && typeof secrets.file === 'string'
+        ? {
+            provider: 'file',
+            file: destination === 'dinahosting' ? secrets.file : resolve(root, secrets.file),
+          }
+        : { provider: secrets?.provider };
+    };
     try {
       if (files.some((file) => !file.available))
         throw new LocalError(
@@ -174,14 +201,18 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
           400,
         );
       const layers = files.filter(
-        (file) => file.id !== 'catalog' && file.selected && (file.exists || file.content),
+        (file) =>
+          file.id !== 'catalog' &&
+          (includeMount || file.id !== 'deployment') &&
+          file.selected &&
+          (file.exists || file.content),
       );
       for (const file of files)
         if (!file.optional && !file.exists && !file.content)
           throw new LocalError(`${file.id}: falta el fichero obligatorio.`, 400);
-      const { origins: sourceOrigins } = origins(
+      ({ origins: sourceOrigins } = origins(
         layers.map((file) => ({ id: file.id, value: parseMap(file.content, file.id) })),
-      );
+      ));
       const values = profile(destination, state.environment);
       const privateFile = files.find((file) => file.id === 'private');
       const catalogFile = files.find((file) => file.id === 'catalog');
@@ -190,7 +221,14 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       const layerContents = Object.fromEntries(
         files
           .filter((file) => file.id !== 'catalog' && file.path)
-          .map((file) => [resolve(file.path), file.exists || file.content ? file.content : null]),
+          .map((file) => [
+            resolve(file.path),
+            !includeMount && file.id === 'deployment'
+              ? null
+              : file.exists || file.content
+                ? file.content
+                : null,
+          ]),
       );
       const options = {
         rootDir: root,
@@ -225,6 +263,24 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
         };
         tentative = true;
       }
+      if (preview) {
+        const loaded = loadLayers(options);
+        value = resolveReferences(loaded.raw, loaded.context, true);
+        // This view composes layers; only the complete result can satisfy the runtime schema.
+        // preview() independently validates all layers for saving.
+        if (!includeMount)
+          return {
+            valid: true,
+            partial: true,
+            tentative,
+            tentativeCatalog: tentative ? stringify(options.catalog) : '',
+            yaml: stringify(value),
+            origins: sourceOrigins,
+            errors: [],
+            value,
+            secretSource: secretSource(value),
+          };
+      }
       const config = loadConfig(options);
       if (destination === 'aws') loadAwsDeployment(options);
       const { rootDir, privateDir, ...effective } = config;
@@ -236,6 +292,7 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
         origins: sourceOrigins,
         errors: [],
         config,
+        ...(preview ? { value: effective, secretSource: secretSource(effective) } : {}),
       };
     } catch (cause) {
       // Schema errors are deliberately value-free; parser errors are sanitised above.
@@ -246,8 +303,9 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
         );
       return {
         valid: false,
-        yaml: '',
-        origins: {},
+        yaml: preview && value ? stringify(value) : '',
+        origins: preview ? sourceOrigins : {},
+        ...(preview ? { value, secretSource: secretSource(value) } : {}),
         errors: [
           safe
             ? cause.message
@@ -265,6 +323,8 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
   }
   async function preview(destination, state, body) {
     check(destination, state, body);
+    if (body.includeMount !== undefined && !['true', 'false'].includes(body.includeMount))
+      throw new LocalError('La opción Incluir montaje debe ser true o false.', 400);
     let drafts;
     try {
       drafts = JSON.parse(body.drafts || '{}');
@@ -287,7 +347,11 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
         file.content = drafts[file.id];
       }
     return {
-      ...evaluate(destination, state, loaded.files),
+      ...evaluate(destination, state, loaded.files, {
+        includeMount: body.includeMount !== 'false',
+        preview: true,
+      }),
+      saveValid: evaluate(destination, state, loaded.files).valid,
       files: loaded.files,
       reference: loaded.reference,
     };
@@ -303,6 +367,82 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
     for (const file of files)
       Object.assign(file, await readYamlFile(file.path), { available: true });
     return evaluate(destination, state, files);
+  }
+  async function secretReferences(state) {
+    const references = new Map(),
+      warnings = [];
+    for (const environment of ['dev', 'main']) {
+      for (const destination of ['local', 'dinahosting', 'aws']) {
+        const scope = { destination, environment };
+        let merged = {};
+        let files;
+        try {
+          files = descriptors(destination, { ...state, environment });
+        } catch {
+          warnings.push(
+            `${destination} · ${environment}: no se pudo consultar la selección de capas.`,
+          );
+          continue;
+        }
+        for (const file of files.filter((file) => file.selected && file.id !== 'catalog')) {
+          if (file.location !== 'local') {
+            const cached = remotePrivateLayers.get(destination + '.' + environment);
+            if (cached?.reference === reference(destination, { ...state, environment })) {
+              try {
+                merged = mergeLayers(merged, parseMap(cached.content, file.id));
+              } catch {
+                warnings.push(
+                  `${destination} · ${environment}: no se pudo consultar la capa ${file.label}.`,
+                );
+              }
+            } else
+              warnings.push(
+                `${destination} · ${environment}: abre su configuración para incluir la capa privada remota en esta lista.`,
+              );
+            continue;
+          }
+          try {
+            const loaded = await readYamlFile(file.path);
+            if (loaded.exists) merged = mergeLayers(merged, parseMap(loaded.content, file.id));
+            else if (!file.optional)
+              warnings.push(`${destination} · ${environment}: falta la capa ${file.label}.`);
+          } catch {
+            warnings.push(
+              `${destination} · ${environment}: no se pudo consultar la capa ${file.label}.`,
+            );
+          }
+        }
+        const names = new Set(collectSecretReferences(merged));
+        const logicalName = (value) => {
+          if (typeof value !== 'string') return;
+          try {
+            const resolved = resolveReferences(
+              value,
+              { environment, project: merged.project || {} },
+              true,
+            );
+            for (const name of secretNames(resolved)) if (validSecretName(name)) names.add(name);
+          } catch {
+            /* Incomplete configuration still exposes its explicit references above. */
+          }
+        };
+        if (merged.services?.auth?.provider === 'google')
+          logicalName(merged.services.auth.clientSecret);
+        if (merged.services?.database?.provider === 'mysql')
+          logicalName(merged.services.database.connectionSecret);
+        const demo = configSchema.shape.demo.safeParse(merged.demo);
+        if (demo.success) logicalName(demo.data.signingSecret);
+        for (const name of names) {
+          if (!validSecretName(name)) continue;
+          if (!references.has(name)) references.set(name, { name, usages: [] });
+          references.get(name).usages.push(scope);
+        }
+      }
+    }
+    return {
+      references: [...references.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      referenceWarnings: warnings,
+    };
   }
   const serial = (operation) => {
     const result = pending.then(async () => {
@@ -362,6 +502,11 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
             [result] = await remote.configurationFiles({
               target: state.environment,
               files: [{ path: file.path, content: drafts[file.id], version: versions[file.id] }],
+            });
+          if (file.location === 'sftp' && file.id === 'private')
+            remotePrivateLayers.set(destination + '.' + state.environment, {
+              reference: reference(destination, state),
+              content: drafts[file.id],
             });
           saved.push({ ...result, id: file.id });
         } catch (cause) {
@@ -433,6 +578,7 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
     preview,
     effective,
     publicEffective,
+    secretReferences,
     save,
     migration,
     profile,

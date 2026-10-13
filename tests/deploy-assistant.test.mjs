@@ -97,6 +97,7 @@ async function fixture(t, options = {}) {
   );
   const commands = [];
   controller = createLocalController({
+    requireRuntimeGeneration: false,
     root,
     env: { ...publicEnvironment(), TEST_PRIVATE_VALUE: fakeSecret },
     checkout: async () => ({ branch: 'dev', sha, dirty: false, revision: sha }),
@@ -128,7 +129,6 @@ async function run(controller, step, body = {}, control = false) {
 async function prepared(controller) {
   controller.select('update');
   for (const step of ['prepare', 'build', 'config']) await run(controller, step);
-  await run(controller, 'private', { confirmation: 'public' });
 }
 
 test('local: consultas simultáneas comparten un estado completo de dependencias', async (t) => {
@@ -289,8 +289,9 @@ test('local: puerto ajeno ocupado se conserva y no se adopta como proceso propio
   assert.equal(await (await fetch(config.url)).text(), 'otro proceso');
 });
 
-test('local: el modo público no permite acreditar el flujo autenticado', async (t) => {
-  const { controller } = await fixture(t, { publicOnly: true });
+test('local: sin OAuth no permite acreditar el flujo autenticado', async (t) => {
+  const { controller, config } = await fixture(t);
+  config.authConfigured = false;
   await prepared(controller);
   await run(controller, 'start', {}, true);
   await run(controller, 'smoke');
@@ -379,10 +380,14 @@ test('config worker: proyección explícita sin secretos ni mensajes de parser p
   const file = resolve(root, 'packages/config/dist/index.js');
   await writeFile(
     file,
-    `export function loadConfig() {return ${JSON.stringify({ rootDir: root, privateDir: resolve(root, '.local/local'), destination: 'local', project: { name: config.project }, environment: 'dev', app: { publicUrl: config.url, basePath: '/' }, runtime: { mode: 'node', host: config.host, port: config.port }, apiBase: '/api', privateValue: fakeSecret, services: { auth: { provider: 'google', clientId: '', clientSecret: 'google.clientSecret' }, database: { provider: 'nedb', file: 'fixture.db' }, files: { provider: 'local', directory: 'fixture-files' }, secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret } } })}}`,
+    `export { secretNames } from ${JSON.stringify(new URL('../packages/config/dist/index.js', import.meta.url).href)}; export function loadConfig() {return ${JSON.stringify({ rootDir: root, privateDir: resolve(root, '.local/local'), destination: 'local', project: { name: config.project }, environment: 'dev', app: { publicUrl: config.url, basePath: '/' }, runtime: { mode: 'node', host: config.host, port: config.port }, apiBase: '/api', privateValue: fakeSecret, services: { auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' }, database: { provider: 'nedb', file: 'fixture.db' }, files: { provider: 'local', directory: 'fixture-files' }, secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret } } })}}`,
   );
   const result = await exec(process.execPath, [worker, root], { env: publicEnvironment() });
   assert.equal(JSON.parse(result.stdout).project, config.project);
+  assert.deepEqual(JSON.parse(result.stdout).requiredSecrets, [
+    'demo.signingKey',
+    'google.clientSecret',
+  ]);
   assert.equal(result.stdout.includes(fakeSecret), false);
   await writeFile(
     file,
@@ -401,12 +406,12 @@ test('config worker: proyección explícita sin secretos ni mensajes de parser p
 test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan conservan preparación', async (t) => {
   const { controller } = await fixture(t);
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
-  let state = await run(controller, 'private', { confirmation: 'public' });
+  let state = await controller.snapshot();
   assert.equal(state.preparation.status, 'armed');
   assert.equal(state.application.running, false);
   assert.deepEqual(
     state.steps.map((s) => s.id),
-    ['prepare', 'dependencies', 'build', 'config', 'private'],
+    ['prepare', 'dependencies', 'build', 'config'],
   );
   assert.ok(state.logs.some((entry) => entry.text.includes('Sistema armado')));
   controller.select('update');
@@ -421,7 +426,7 @@ test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan 
   assert.equal(state.preparation.status, 'armed');
   assert.deepEqual(
     state.steps.map((s) => s.id),
-    ['prepare', 'build', 'config', 'private'],
+    ['prepare', 'build', 'config'],
   );
 });
 
@@ -553,7 +558,17 @@ async function localUI(state) {
   });
   const controls = { innerHTML: '', contains: () => false, querySelector: () => null };
   const footer = { textContent: '' };
-  const environment = { state, disconnected: false, editing: false, redraws: 0 };
+  const environment = {
+    state,
+    disconnected: false,
+    editing: false,
+    redraws: 0,
+    calls: [],
+    prepared: 0,
+    activated: 0,
+    dirty: false,
+    locked: false,
+  };
   const exports = {};
   const dependency = {
     renderRuntimeConfiguration: () => '<form data-runtime-editor>fixture draft</form>',
@@ -561,9 +576,18 @@ async function localUI(state) {
     deploymentProfile: () => ({ label: 'fixture' }),
     setupTerminal: () => {},
     renderLocalVault: () => 'fixture vault',
+    hasUnsavedConfiguration: () => environment.dirty,
+    prepareRuntime: async () => {
+      environment.prepared++;
+    },
+    activateLocalRuntime: async () => {
+      if (environment.locked) throw new Error('Desbloquea el almacén unificado.');
+      environment.activated++;
+    },
   };
   runInNewContext(outputText, {
     exports,
+    Error,
     require: () => dependency,
     document: {
       activeElement: null,
@@ -577,7 +601,8 @@ async function localUI(state) {
               ? {}
               : null,
     },
-    fetch: async () => {
+    fetch: async (url, options) => {
+      if (options?.body) environment.calls.push({ url, body: JSON.parse(options.body) });
       if (environment.disconnected) throw new Error('fixture disconnected');
       return { ok: true, json: async () => structuredClone(environment.state) };
     },
@@ -593,6 +618,33 @@ async function localUI(state) {
   await exports.refreshLocal();
   return { ui: exports, controls, footer, environment };
 }
+
+test('UI local: genera el runtime antes de completar el paso y abre la generación seleccionada al arrancar', async (t) => {
+  const { controller } = await fixture(t);
+  const state = {
+    ...(await controller.snapshot()),
+    csrf: 'fixture',
+    runtimeGeneration: { generation: 'fixture', keyReady: false, passwordName: 'fixture.password' },
+  };
+  const { ui, environment } = await localUI(state);
+  await ui.localClick({ dataset: { localRun: 'runtime' } });
+  assert.equal(environment.prepared, 1);
+  assert.equal(environment.calls.at(-1).url, '/api/local/run');
+  assert.equal(environment.calls.at(-1).body.step, 'runtime');
+  await ui.localClick({ dataset: { localControl: 'start' } });
+  assert.equal(environment.activated, 1);
+  assert.equal(environment.calls.at(-1).url, '/api/local/control');
+  environment.locked = true;
+  const beforeLocked = environment.calls.length;
+  await ui.localClick({ dataset: { localControl: 'start', localForce: 'true' } });
+  assert.equal(environment.calls.length, beforeLocked);
+  assert.match(ui.renderLocal('process'), /Desbloquea el almacén unificado/);
+  environment.dirty = true;
+  const length = environment.calls.length;
+  await ui.localClick({ dataset: { localRun: 'runtime' } });
+  assert.equal(environment.prepared, 1);
+  assert.equal(environment.calls.length, length);
+});
 
 test('UI local: switch y arranque forzado aparecen en todas las pestañas con preparación separada', async (t) => {
   const { controller } = await fixture(t);

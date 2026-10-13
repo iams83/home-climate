@@ -2,9 +2,11 @@
 
 [Índice](README.md) · [Proveedores y secretos](../desarrollo-local.md)
 
-Por defecto: destino **local**, entorno inferido de Git (**main → main; otras ramas → dev**), URL `http://localhost:3000`, Node, NeDB embebida, disco privado, sobre cifrado y Google directo. El saludo, health y Swagger arrancan sin credenciales; login y HMAC requieren completar Google y secretos.
+Por defecto: destino **local**, entorno inferido de Git (**main → main; otras ramas → dev**), URL `http://localhost:3000`, Node, NeDB embebida, disco privado, sobre cifrado y Google directo. Prepara Google y los secretos antes de arrancar. El saludo, health y Swagger son rutas públicas de la aplicación encendida.
 
-Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor-local): instalar/actualizar prepara el sistema y lo deja apagado; la cabecera controla el proceso y permite forzar un arranque sin preparación verificada. El checklist siguiente utiliza terminal. En ambos casos, smoke y aceptación se realizan con el servidor encendido.
+Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor-local): instalar/actualizar genera `runtime.yaml` y un subconjunto cifrado en `.local/<entorno>/local/deployments/<generación>/` y deja el sistema apagado. La cabecera reutiliza esa generación al arrancar; cada arranque, incluido el forzado, exige estos archivos y el almacén unificado desbloqueado. El checklist siguiente utiliza terminal. En ambos casos, smoke y aceptación se realizan con el servidor encendido.
+
+Para ejecutar desde terminal una generación preparada por el launcher, selecciona `WEB_TEMPLATE_RUNTIME_CONFIG` con su ruta `runtime.yaml` y proporciona privadamente la contraseña de esa generación mediante la variable `keyEnv` indicada. La contraseña está en `launcher.runtime.local.<entorno>.<generación>.password` del almacén unificado. No utilices la contraseña maestra para abrir el sobre del servidor. Conserva el entorno y la revisión del build.
 
 ## Primera instalación
 
@@ -28,8 +30,8 @@ Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor
 
   La rama main selecciona producción; cualquier otra rama selecciona desarrollo. Tras cambiar de rama, recompila. No hay carga automática de `.env`. Los valores base están en [config](../../config/base.yaml) y [destino local](../../config/destinations/local.yaml).
 
-- [ ] Para la demo completa, preparar el YAML privado y el sobre mediante [Configurar servicios](../desarrollo-local.md#configurar-servicios) y [Gestionar el sobre cifrado](../desarrollo-local.md#gestionar-el-sobre-cifrado). Necesita cliente Google, retorno `http://localhost:3000/api/auth/callback` y entradas `google.clientSecret` y `demo.signingKey`.
-- [ ] Seleccionar rutas/clave desde tu terminal privada; recompilar si cambian proyecto/entorno o montaje y arrancar desde esa misma terminal.
+- [ ] Para la demo completa, preparar el YAML privado y el sobre mediante [Configurar servicios](../desarrollo-local.md#configurar-servicios) y [Gestionar el sobre cifrado](../desarrollo-local.md#gestionar-el-sobre-cifrado). Necesita cliente Google, retorno `http://localhost:3000/api/auth/callback` y entradas `local.google.clientSecret` y `local.demo.signingKey`.
+- [ ] Seleccionar rutas/clave desde tu terminal privada; recompilar si cambia proyecto/entorno. El montaje se compone al arrancar y no participa en la compilación. Arrancar desde esa misma terminal.
 
   ```powershell
   npm.cmd start

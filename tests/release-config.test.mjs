@@ -21,6 +21,7 @@ async function fixture(t) {
 
 test('release copia solo las capas públicas permitidas a Node y Lambda', async (t) => {
   const root = await fixture(t);
+  await mkdir(resolve(root, 'config/deployments/dev'), { recursive: true });
   for (const file of [
     'private.example.yaml',
     'private.yaml',
@@ -56,7 +57,7 @@ test('release copia solo las capas públicas permitidas a Node y Lambda', async 
 
 test('release admite montajes ausentes y exige las capas obligatorias', async (t) => {
   const root = await fixture(t);
-  await rm(resolve(root, 'config/deployments'), { recursive: true });
+  await rm(resolve(root, 'config/deployments'), { recursive: true, force: true });
   const output = resolve(root, 'output');
   await copyPublicConfiguration(root, output);
   assert.deepEqual((await readdir(resolve(output, 'config'))).sort(), [
@@ -69,7 +70,7 @@ test('release admite montajes ausentes y exige las capas obligatorias', async (t
 });
 
 test('release rechaza enlaces en las rutas públicas antes de copiar contenidos', async (t) => {
-  for (const directory of ['config', 'config/environments', 'config/deployments/dev']) {
+  for (const directory of ['config', 'config/environments']) {
     const root = await fixture(t);
     const donor = resolve(root, 'public-donor');
     await mkdir(donor);

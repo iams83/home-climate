@@ -802,6 +802,16 @@ body[data-tone='secrets'] {
   color: #91a3bd;
   line-height: 1.6;
 }
+.vault-sidebar .vault-entry {
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+}
+.vault-sidebar .vault-entry span {
+  overflow-wrap: anywhere;
+}
 .vault-drop-zone {
   display: flex;
   flex-direction: column;
@@ -881,6 +891,18 @@ body[data-tone='secrets'] {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
+}
+.vault-entry-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.vault-entry.missing .vault-entry-label small {
+  color: #e2b56d;
+  font:
+    11px 'Segoe UI',
+    system-ui,
+    sans-serif;
 }
 .vault-value {
   white-space: pre-wrap;
@@ -1443,6 +1465,28 @@ dialog .dialog-actions {
 }
 .yaml-result {
   color: #b8d3b0;
+}
+.result-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+}
+.result-options legend {
+  padding-top: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.result-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.result-options input {
+  accent-color: var(--accent);
 }
 .yaml-origins {
   padding: 10px 12px;

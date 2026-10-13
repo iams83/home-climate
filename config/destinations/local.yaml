@@ -17,5 +17,7 @@ services:
   auth:
     provider: google
     # Completar el ID público en el YAML privado seleccionado.
-    clientId: ''
-    clientSecret: google.clientSecret
+    clientId: 721026182938-aa1u4fv0n7f6honu4q9pj1es5lfp0bd9.apps.googleusercontent.com
+    clientSecret: ${secret.local.google.clientSecret}
+demo:
+  signingSecret: '${secret.local.demo.signingKey}'

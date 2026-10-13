@@ -170,7 +170,5 @@ test('launcher: resuelve secreto del mismo perfil local en dev/main, respeta rut
     'config.privatefile': privateFile,
   });
   assert.equal(await alternate.secretFile(), resolve(root, 'custom/custom.enc.json'));
-  const publicController = createLocalController({ ...options, publicOnly: true });
-  t.after(() => publicController.close());
-  await assert.rejects(publicController.secretFile(), (e) => e.status === 403);
+  assert.throws(() => createLocalController({ ...options, publicOnly: true }), /se ha retirado/);
 });

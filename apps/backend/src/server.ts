@@ -2,11 +2,19 @@ import { createServer } from 'node:http';
 import { getRequestListener } from '@hono/node-server';
 import { loadConfig } from '@web-template-project/config';
 import { createApp } from './app.js';
+import { FileSecrets, AwsSecrets, resolveRuntimeConfiguration } from './secrets.js';
 declare global {
   var PhusionPassenger: { configure(options: { autoInstall: boolean }): void } | undefined;
 }
 export async function startServer() {
-  const config = loadConfig();
+  let config = loadConfig();
+  const source = config.services.secrets;
+  config = await resolveRuntimeConfiguration(
+    config,
+    source.provider === 'file'
+      ? new FileSecrets(source.file, source.keyEnv)
+      : new AwsSecrets(source.secretId),
+  );
   const application = createApp(config);
   globalThis.PhusionPassenger?.configure({ autoInstall: false });
   const server = createServer(getRequestListener(application.app.fetch));

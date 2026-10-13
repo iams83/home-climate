@@ -1,4 +1,5 @@
 import { createPool, type Pool, type PoolConnection, type PoolConfig } from 'mariadb';
+import { resolveSecret } from './secrets.js';
 import {
   assertExpiration,
   ConflictError,
@@ -103,7 +104,7 @@ export class MysqlRepository implements Repository {
     if (this.closed) return Promise.reject(new Error('Repositorio MySQL cerrado'));
     this.ready ??= (async () => {
       const options = connectionOptions(
-        await this.secrets.get(this.connectionSecret),
+        await resolveSecret(this.connectionSecret, this.secrets),
         this.database,
         this.connectionLimit,
       );

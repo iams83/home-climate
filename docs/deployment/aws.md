@@ -4,6 +4,8 @@
 
 Perfil predeterminado: Lambda Docker **linux/amd64**, DynamoDB, S3, Secrets Manager y Cognito; frontend S3 privado/CloudFront y API `/api` bajo el mismo dominio. Cada rama dev/main tiene plataforma, pipeline, imágenes y datos propios; cuenta/región, zona DNS y toolkit CDK se comparten. La primera publicación real sigue pendiente.
 
+Este checklist describe los comandos existentes. El [proceso diseñado para el launcher](../aws.md#diseño-del-proceso-aws-del-launcher), todavía pendiente de implementación, coordinará la primera instalación de todos los recursos propios, incluidos ambos CodePipeline, y conservará la publicación automática desde dev/main. Añadirá [Tear down](../aws.md#tear-down) por entorno, con inventario y elección entre conservar o eliminar datos; no hay todavía un comando de retirada del proyecto. Preparar los dos entornos no implica publicarlos simultáneamente: se acepta dev antes de continuar con main.
+
 ## Preparación — una vez por proyecto/cuenta
 
 - [ ] Personalizar el fork (hasta 27 caracteres), disponer de commits y ramas `dev` y `main` en el repositorio GitHub elegido.

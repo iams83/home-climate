@@ -21,20 +21,20 @@ Construye `release` desde Git (`main` → main; cualquier otra rama → dev), si
 
 Copia el **contenido de `release/node/`** al directorio de aplicación Node seleccionado en el panel. Usa `start.cjs` como archivo de arranque. El paquete incluye backend y dependencias JavaScript empaquetadas, frontend compilado, Swagger y YAML versionado. No requiere ejecutar `npm install` en el hosting. La verificación de artefacto arranca ese bundle con Passenger simulado desde otro directorio de trabajo y prueba raíz/subcarpeta.
 
-En el asistente, **Dinahosting → Configuración** muestra el entorno inferido de Git, las cuatro capas YAML del checkout y el YAML privado seleccionado del hosting. Permite editar, validar la mezcla en tiempo real y guardar el YAML privado/catálogo por SFTP; la URL y ruta del sobre de secretos proceden de esa mezcla. El apartado posterior **Acceso y despliegue** guarda host/puerto, carpeta, usuario, contraseña y huella en el fichero cifrado de despliegue. Las ramas auxiliares comparten dev. **Secretos** descarga y guarda el sobre cifrado por SFTP. Su contraseña validada se recuerda en `deployment.dinahosting.<entorno>.secrets.password` y se reutiliza en el navegador. Esa contraseña no se entrega a Passenger: configúrala en el panel, junto a las referencias de YAML/catálogo, y reinicia el proceso para aplicar los cambios.
+En **Dinahosting → Configuración**, revisa YAML y acceso SFTP; añade y guarda las referencias pendientes desde **Secretos**. Instalar/actualizar exige una generación vigente antes de subir; Test verifica la publicación existente sin generar, subir ni reiniciar. El plan se puede explorar sin conexión, con ejecución deshabilitada. El [launcher](../utils/deploy-assistant/README.md#secretos-del-runtime) detalla la creación del snapshot, subconjunto cifrado y clave independiente, que Passenger recibe privadamente.
 
 Configura en el proceso de Passenger las rutas de esa instalación. Este ejemplo de directorio privado corresponde a un paquete dev; para main utiliza su directorio propio:
 
 ```text
 WEB_TEMPLATE_DESTINATION=dinahosting
 WEB_TEMPLATE_PRIVATE_DIR=/ruta/privada/web-template-project/dev/dinahosting
-WEB_TEMPLATE_PRIVATE_CONFIG=/ruta/privada/web-template-project/dev/dinahosting/private.yaml
+WEB_TEMPLATE_RUNTIME_CONFIG=/RUTA_APP/.local/dev/dinahosting/deployments/GENERACION/runtime.yaml
 WEB_TEMPLATE_SECRETS_KEY=<entregada de forma privada>
 ```
 
 No hay puerto público de aplicación fijo para Passenger: el servidor escucha en el socket especial `passenger`. Sin Passenger, usa `runtime.host`/`runtime.port` para poder verificar el mismo paquete mediante Node.
 
-Ubica el directorio privado fuera de la carpeta pública y del paquete que reemplazarás. Su YAML selecciona URL pública, base asignada por el hosting, cliente OAuth y cualquier ruta particular. Guarda la conexión `mysql.connection`, secreto Google y secreto de demostración en el sobre cifrado. Ver [configuración local](desarrollo-local.md) para crearlo y renovarlo.
+El paso de subida publica `runtime.yaml` y `secrets.enc.json` en una carpeta nueva `.local/<entorno>/dinahosting/deployments/<generación>/` de la aplicación, con permisos 0600 y verificación. Configura la ruta y su clave en Passenger antes de reiniciar. Apache debe impedir cualquier acceso HTTP a esa carpeta. Los datos persistentes siguen en su raíz privada y no se reemplazan al publicar. Conserva generaciones anteriores para recuperar conjuntamente paquete, snapshot y contraseña. La configuración efectiva sustituye las capas del paquete, que ya no contiene montajes.
 
 Ejemplo de montaje:
 
@@ -45,33 +45,46 @@ app:
 services:
   database:
     provider: mysql
-    connectionSecret: mysql.connection
+    connectionSecret: ${secret.mysql.connection}
     database: BASE_ASIGNADA_DEV
     connectionLimit: 5
   auth:
     provider: google
     clientId: CLIENTE_GOOGLE_PUBLICO
-    clientSecret: google.clientSecret
+    clientSecret: ${secret.google.clientSecret}
 ```
 
 Registra `https://web-template-project.example.com/demo/api/auth/callback` en Google. URL y `basePath` deben coincidir. La API será `/demo/api`, Swagger `/demo/api/docs`. El frontend compilado con base relativa sirve en raíz o subcarpeta; si construyes con un `basePath` explícito en Vite, conserva ese montaje al publicar.
 
 El servidor adapta la etiqueta base del HTML al montaje, incluyendo rutas anidadas como `/demo/ruta/subruta`. No copies un index.html antiguo sin sus assets ni mezcles revisiones.
 
-Para main utiliza otra base, raíz privada y URL/retorno. Utiliza el nombre real de cada base; no basta con cambiar el entorno si ambos perfiles privados siguen apuntando a la misma. La integración optativa está en [desarrollo local](desarrollo-local.md). Programa la limpieza física de caducados, copias de seguridad y una restauración de prueba antes de producción.
+El explorador global permite abrir sobres antiguos como ficheros adicionales y copiar sus entradas al almacén unificado revisando conflictos. Esos ficheros no se convierten en fuentes del sistema. No hay una pestaña Secretos por destino. La exportación del launcher admite `provider: file`; la publicación a Secrets Manager sigue pendiente.
 
-Para mantener dos instalaciones crea dos aplicaciones Passenger con rutas/montajes propios y copia el paquete de dev a una, el de main a otra. Cada una necesita YAML/directorio privado, base SQL y URL/retorno propios. Copiar el mismo paquete a otra ruta crea otra instalación del mismo entorno. `services.files.directory` admite `../private/${environment}/files` relativo a la raíz de cada aplicación o una ruta absoluta, según [configuración](configuracion.md); una ruta absoluta idéntica compartiría datos.
+Los montajes preparados para esta instalación utilizan `https://lavandadev.com/web-template-dev` en dev y `https://lavandadev.com/web-template` en main, con carpetas SFTP `/home/lavandadev/www/web-template-dev` y `/home/lavandadev/www/web-template`. Confirma esas rutas al preparar las dos aplicaciones Passenger. Conservan el cliente Google público del destino; registra ambos retornos OAuth con sus prefijos.
 
-Las decisiones comunes del hosting están en `config/destinations/dinahosting.yaml` (Passenger, MySQL/MariaDB, disco, sobre y Google). Las URL/montajes de cada entorno están en `config/deployments/{dev,main}/dinahosting.yaml`; los ejemplos dev y main usan dominios distintos. Completa los valores particulares con el YAML privado. El asistente guarda exclusivamente el acceso SFTP en `deployment.dinahosting.<entorno>.sftp.uri`, con formato `sftp://usuario:contraseña@host[:puerto]/carpeta`, y la huella SSH verificada aparte; estos datos no llegan al runtime.
+Añade privadamente al almacén unificado las siguientes entradas, sustituyendo `<entorno>` por `dev` y por `main`:
+
+| Nombre                                      | Contenido                                                                                                                                                                    |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dinahosting.<entorno>.google.clientSecret` | Secreto del cliente Google configurado.                                                                                                                                      |
+| `dinahosting.<entorno>.mysql.connection`    | URI MySQL/MariaDB del entorno, con sus credenciales codificadas como componentes URL. Si incluye una base, debe coincidir con la siguiente entrada.                          |
+| `dinahosting.<entorno>.mysql.database`      | Nombre exacto de la base asignada por el hosting; debe ser distinta entre dev y main. No es una contraseña, pero se referencia desde el almacén para completar la plantilla. |
+| `dinahosting.<entorno>.demo.signingKey`     | Valor aleatorio independiente para la firma HMAC; puedes generarlo en el gestor.                                                                                             |
+| `dinahosting.<entorno>.sftp.user`           | Usuario SFTP, codificado como componente URL si contiene caracteres especiales.                                                                                              |
+| `dinahosting.<entorno>.sftp.password`       | Contraseña SFTP; el launcher la codifica antes de conectar.                                                                                                                  |
+
+Ambos montajes también referencian `dinahosting.sftp.fingerprint`: introduce la huella SSH verificada de `lavandadev.com` con formato `SHA256:…`. Es una clave pública de verificación, no una contraseña. Son trece entradas en total; estas referencias no crean valores ni ficheros de secretos. No se ha consultado el almacén real para comprobar si esos nombres ya existen.
+
+Cada exportación de runtime contiene solo sus cuatro entradas Google/SQL/firma. Las entradas SFTP y la huella se utilizan para publicar y quedan fuera del sobre del servidor. Guarda el almacén, recarga las capas del launcher y aplica la selección antes de generar el runtime de cada entorno. El entorno sigue derivándose de la rama Git.
+
+Dev/main necesitan dos aplicaciones Passenger, paquetes compilados desde sus respectivas ramas, bases y directorios privados distintos. Copiar el mismo paquete a otra ruta conserva su entorno. Las rutas relativas de ficheros parten de la raíz de cada aplicación; una ruta absoluta idéntica compartiría datos. Consulta [rutas](configuracion.md#variables-de-proceso) y [operación SQL](desarrollo-local.md#mysql-y-mariadb-desde-local) para caducidad, copias y restauración.
+
+Las decisiones comunes están en `config/destinations/dinahosting.yaml`. Las URL/montajes y el bloque `deployment` pertenecen a `config/deployments/{dev,main}/dinahosting.yaml` u otra capa de despliegue; la compilación no lee estos montajes. Completa particulares con YAML privado y referencias al almacén central. El snapshot excluye el bloque SFTP y los secretos exclusivos de publicación. El formulario `deployment.dinahosting.<entorno>.sftp.uri` antiguo se conserva para migración.
 
 ## Actualización y comprobación real
 
-Actualiza el contenido de la aplicación y reinicia desde el panel de Dinahosting. Conserva el directorio privado, archivos, base de datos y variables. Publica el bundle y su frontend juntos para conservar las referencias a assets.
+Sigue el [checklist](deployment/dinahosting.md#primera-publicación-y-cada-actualización): mantenimiento, copia SFTP verificada, selección de snapshot/clave y reinicio Passenger. La copia no es atómica ni borra archivos remotos; conserva variables y datos. Para recuperar, restaura juntos paquete, snapshot y clave anteriores.
 
-Utiliza la conexión SFTP del [asistente](deployment/dinahosting.md#asistente-sftp--configurar-la-instalación), que compara por SHA-256 y copia `release/node/` hacia el servidor sin borrar archivos remotos. Detén el sitio o activa mantenimiento durante la copia y reinicia solo después de completarla; el paquete incluye también `REVISION`, `ENVIRONMENT`, YAML y Swagger. El asistente verifica la copia y ejecuta smoke sobre la URL y revisión seleccionadas; Passenger, variables privadas y aceptación funcional siguen siendo tareas del usuario.
-
-Ejecuta `npm run smoke -- https://dominio[/subcarpeta]` desde tu equipo. Después comprueba en navegador login, dato, fichero y secreto; reinicia la aplicación y verifica que el dato/fichero siguen presentes, que el logout invalida la sesión y que dev/main mantienen sus usuarios/datos separados.
-
-El smoke compara la identidad/revisión del HTML y backend, y descarga los scripts/hojas de estilo. Para exigir una publicación concreta, añade `proyecto entorno revisión` al comando.
+Ejecuta `npm run smoke -- URL proyecto entorno revisión` y comprueba Google, nota, fichero y HMAC. Reinicia y verifica persistencia, logout/nuevo login y aislamiento dev/main. Health/smoke no acreditan SQL, Google ni secretos.
 
 Registra el resultado en [estado](estado.md). El test de Passenger es una simulación, no una prueba del hosting real.

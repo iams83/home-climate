@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, lstat } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { posix } from 'node:path';
@@ -11,6 +11,12 @@ import { createDinahostingController } from './dinahosting-runtime.mjs';
 import { createLocalSecretStore, secretFileReference } from './local-secrets.mjs';
 import { createRuntimeConfiguration, legacyRuntimeFields } from './runtime-configuration.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
+import { runtimeSnapshot, collectSecretReferences } from './configuration-library.mjs';
+import { stringify } from 'yaml';
+import { validateEnvelope } from './local-secrets.mjs';
+import { bundleConfigurationPreview } from './browser-assets.mjs';
+import { generationPaths } from './local-runtime-generation.mjs';
+import { digest } from './yaml-files.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -20,10 +26,13 @@ const assets = new Map([
   ['/dinahosting.js', ['dinahosting.ts', 'text/javascript; charset=utf-8']],
   ['/terminal.js', ['terminal.ts', 'text/javascript; charset=utf-8']],
   ['/vault.js', ['vault.ts', 'text/javascript; charset=utf-8']],
+  ['/secret-source.js', ['secret-source.ts', 'text/javascript; charset=utf-8']],
+  ['/runtime-export.js', ['runtime-export.ts', 'text/javascript; charset=utf-8']],
   ['/vault-model.mjs', ['vault-model.mjs', 'text/javascript; charset=utf-8']],
   ['/deployment.js', ['deployment.ts', 'text/javascript; charset=utf-8']],
   ['/sftp-uri.mjs', ['sftp-uri.mjs', 'text/javascript; charset=utf-8']],
   ['/configuration.js', ['configuration.ts', 'text/javascript; charset=utf-8']],
+  ['/configuration-preview.js', ['configuration-preview.ts', 'text/javascript; charset=utf-8']],
   ['/vendor/scrypt.js', ['node_modules/scrypt-js/scrypt.js', 'text/javascript; charset=utf-8']],
   [
     '/vendor/xterm.js',
@@ -63,17 +72,84 @@ function fields(body, allowed) {
   )
     throw new LocalError('Solicitud inválida.', 400);
 }
+function checkRuntimeReferences(value, path = '') {
+  if (typeof value === 'string') {
+    if (value.replace(/\$\{secret\.[a-zA-Z0-9_.-]+\}/g, '').includes('${'))
+      throw new LocalError(
+        `Referencia sin resolver o incompleta en ${path}. Revisa la configuración antes de generar el runtime.`,
+        409,
+      );
+  } else if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value))
+      checkRuntimeReferences(entry, path ? `${path}.${key}` : key);
+  }
+}
 export function createAssistantServer(options = {}) {
+  if (options.publicOnly) throw new LocalError('El modo de saludo público se ha retirado.', 400);
   const root = options.root || resolve(import.meta.dirname, '../..');
-  const controller = options.controller || createLocalController({ root, ...options });
+  const controller =
+    options.controller ||
+    createLocalController({
+      root,
+      ...options,
+      requireRuntimeGeneration: true,
+      verifyRuntime: async (generation) => {
+        const masterFile = resolve(root, '.local/local/secrets.enc.json');
+        const master = await lstat(masterFile).catch(() => null);
+        if (!master?.isFile() || master.isSymbolicLink())
+          throw new LocalError(
+            `El almacén unificado no está disponible: ${masterFile}. Crea y desbloquea el fichero desde Secretos y genera el runtime de nuevo.`,
+          );
+        const state = await git.state();
+        const effective = await runtimeConfiguration.effective('local', state);
+        if (
+          !effective.valid ||
+          generation.environment !== state.environment ||
+          generation.signature !== digest(runtimeSignature(effective.config, 'local', state))
+        )
+          throw new LocalError(
+            'La configuración o el contexto cambió. Genera el runtime local de nuevo.',
+          );
+      },
+    });
   const csrf = randomBytes(32).toString('base64url');
   const secretStore =
-    options.secretStore || createLocalSecretStore({ resolveFile: () => controller.secretFile() });
+    options.secretStore ||
+    createLocalSecretStore({ resolveFile: () => resolve(root, '.local/local/secrets.enc.json') });
   const remote =
     options.remoteController ||
     createDinahostingController({
       root,
       branchManaged: true,
+      verifyRuntime: async (generation) => {
+        const state = await git.state();
+        const effective = await runtimeConfiguration.effective('dinahosting', state);
+        if (
+          !stagedRuntime ||
+          stagedRuntime.generation !== generation ||
+          !effective.valid ||
+          stagedRuntime.signature !== runtimeSignature(effective.config, 'dinahosting', state)
+        )
+          throw new LocalError(
+            'La configuración o el acceso cambió. Genera el runtime de nuevo.',
+            409,
+          );
+      },
+      configReader: async () => {
+        const state = await git.state();
+        const effective = await runtimeConfiguration.effective('dinahosting', state);
+        if (!effective.valid)
+          throw new LocalError('Valida las capas del runtime antes de continuar.');
+        const c = effective.config;
+        return {
+          project: c.project.name,
+          environment: c.environment,
+          providers: Object.fromEntries(
+            Object.entries(c.services).map(([name, value]) => [name, value.provider]),
+          ),
+          requiredSecrets: collectSecretReferences(runtimeSnapshot(c).configuration),
+        };
+      },
       guard: (step) => {
         const state = controller.activity?.();
         if (state?.busy || (state?.running && ['dependencies', 'build'].includes(step)))
@@ -86,11 +162,7 @@ export function createAssistantServer(options = {}) {
     if (remote.activity().busy)
       throw new LocalError('Espera a que termine la operación Dinahosting.');
   };
-  const deploymentStore =
-    options.deploymentStore ||
-    createLocalSecretStore({
-      resolveFile: () => resolve(root, options.deploymentFile || '.local/deployment.enc.json'),
-    });
+  const deploymentStore = options.deploymentStore || secretStore;
   const git =
     options.gitManager ||
     createGitManager({
@@ -119,6 +191,15 @@ export function createAssistantServer(options = {}) {
         );
     },
   });
+  const runtimeExports = new Map();
+  let stagedRuntime;
+  const runtimeSignature = (config, destination, state) =>
+    stringify({
+      context: state.context,
+      configuration: runtimeSnapshot(config),
+      deployment: config.deployment || null,
+      profile: runtimeConfiguration.profile(destination, state.environment),
+    });
   async function adoptRuntime(destination, state, result) {
     if (!result.valid) {
       if (destination === 'dinahosting') remote.configurationPending?.();
@@ -161,8 +242,8 @@ export function createAssistantServer(options = {}) {
             ...(await git.state()),
             csrf,
             root,
-            configurationVersion: 2,
-            file: resolve(root, options.deploymentFile || '.local/deployment.enc.json'),
+            configurationVersion: 7,
+            file: resolve(root, '.local/local/secrets.enc.json'),
           });
           return;
         }
@@ -235,12 +316,172 @@ export function createAssistantServer(options = {}) {
             'content',
             'version',
             'legacy',
+            'includeMount',
+            'encoded',
+            'password',
           ]);
           const state = await git.check(body.context);
           if (!['local', 'dinahosting', 'aws'].includes(body.destination))
             throw new LocalError('Destino no disponible.', 400);
           let result;
-          if (path === '/api/configuration/load') {
+          if (path === '/api/configuration/runtime-template') {
+            if (body.destination === 'local') {
+              localGuard();
+              if (controller.activity?.().busy || controller.activity?.().running)
+                throw new LocalError(
+                  'Detén la aplicación y espera a que termine la operación antes de generar el runtime.',
+                );
+            }
+            const effective = await runtimeConfiguration.effective(body.destination, state);
+            if (!effective.valid) throw new LocalError(effective.errors.join(' '), 409);
+            if (
+              !['local', 'dinahosting'].includes(body.destination) ||
+              effective.config.services.secrets.provider !== 'file'
+            )
+              throw new LocalError(
+                'La generación del runtime requiere Local o Dinahosting con provider: file. La publicación AWS sigue pendiente.',
+                400,
+              );
+            const snapshot = runtimeSnapshot(effective.config);
+            checkRuntimeReferences(snapshot.configuration);
+            const generation = randomUUID();
+            const paths =
+              body.destination === 'local'
+                ? generationPaths(root, state.environment, generation)
+                : (() => {
+                    const connection = parseSftpUri(
+                      runtimeConfiguration.profile(body.destination, state.environment)['sftp.uri'],
+                    );
+                    const directory = posix.join(
+                      connection.remoteDir,
+                      '.local',
+                      state.environment,
+                      'dinahosting',
+                      'deployments',
+                      generation,
+                    );
+                    return {
+                      runtimeFile: posix.join(directory, 'runtime.yaml'),
+                      secretFile: posix.join(directory, 'secrets.enc.json'),
+                    };
+                  })();
+            snapshot.configuration.services.secrets.file = paths.secretFile;
+            const names = collectSecretReferences(snapshot.configuration);
+            const template = {
+              generation,
+              context: state.context,
+              environment: state.environment,
+              destination: body.destination,
+              yaml: stringify(snapshot),
+              names,
+              runtimeFile: paths.runtimeFile,
+              secretFile: snapshot.configuration.services.secrets.file,
+              keyEnv: snapshot.configuration.services.secrets.keyEnv,
+            };
+            runtimeExports.clear();
+            runtimeExports.set(generation, {
+              template,
+              signature: runtimeSignature(effective.config, body.destination, state),
+              expires: Date.now() + 30 * 60 * 1000,
+            });
+            result = template;
+          } else if (path === '/api/configuration/runtime-stage') {
+            const prepared = runtimeExports.get(body.reference);
+            if (
+              !prepared ||
+              prepared.expires < Date.now() ||
+              prepared.template.context !== state.context ||
+              prepared.template.destination !== body.destination
+            )
+              throw new LocalError(
+                'La generación caducó o cambió el contexto. Genera el runtime de nuevo.',
+                409,
+              );
+            const effective = await runtimeConfiguration.effective(body.destination, state);
+            if (
+              !effective.valid ||
+              runtimeSignature(effective.config, body.destination, state) !== prepared.signature
+            )
+              throw new LocalError('La configuración cambió. Genera el runtime de nuevo.', 409);
+            try {
+              validateEnvelope(body.encoded);
+            } catch {
+              throw new LocalError('Sobre cifrado inválido.', 400);
+            }
+            if (body.destination === 'local') {
+              localGuard();
+              if (
+                typeof body.password !== 'string' ||
+                Buffer.byteLength(body.password) < 16 ||
+                Buffer.byteLength(body.password) > 1024
+              )
+                throw new LocalError('Contraseña de generación inválida.', 400);
+              await controller.stageRuntime(
+                prepared.template,
+                body.encoded,
+                prepared.signature,
+                body.password,
+              );
+            } else {
+              if (body.password !== undefined)
+                throw new LocalError('Dinahosting no recibe la contraseña de la generación.', 400);
+              remote.stageRuntime({ ...prepared.template, encoded: body.encoded });
+              stagedRuntime = {
+                generation: prepared.template.generation,
+                signature: prepared.signature,
+              };
+            }
+            runtimeExports.delete(body.reference);
+            result = {
+              generation: prepared.template.generation,
+              runtimeFile: prepared.template.runtimeFile,
+              keyEnv: prepared.template.keyEnv,
+              count: prepared.template.names.length,
+            };
+          } else if (path === '/api/configuration/runtime-key') {
+            if (body.destination !== 'local') throw new LocalError('Destino no disponible.', 400);
+            validateProfile({ 'secrets.password': body.password });
+            if (!body.password || Buffer.byteLength(body.password) < 16)
+              throw new LocalError('Contraseña de generación inválida.', 400);
+            await controller.setRuntimePassword(state.environment, body.reference, body.password);
+            result = { ok: true };
+          } else if (path === '/api/configuration/connection') {
+            const effective = await runtimeConfiguration.publicEffective(body.destination, state);
+            if (!effective.valid) throw new LocalError(effective.errors.join(' '), 409);
+            result = { connection: effective.config?.deployment || null };
+          } else if (path === '/api/configuration/secrets') {
+            if (body.destination === 'local') {
+              json(200, {
+                provider: 'file',
+                environment: state.environment,
+                file: resolve(root, '.local/local/secrets.enc.json'),
+                configured: true,
+                ...(await runtimeConfiguration.secretReferences(state)),
+              });
+              return;
+            }
+            const effective = await runtimeConfiguration.effective(body.destination, state);
+            await adoptRuntime(body.destination, state, effective);
+            if (!effective.valid) throw new LocalError(effective.errors.join(' '), 409);
+            const secrets = effective.config.services.secrets;
+            result = {
+              provider: secrets.provider,
+              environment: state.environment,
+              ...(secrets.provider === 'file'
+                ? {
+                    file:
+                      body.destination === 'dinahosting'
+                        ? secrets.file
+                        : resolve(root, secrets.file),
+                    configured:
+                      body.destination !== 'dinahosting' ||
+                      Boolean(
+                        runtimeConfiguration.profile('dinahosting', state.environment)['sftp.uri'],
+                      ),
+                  }
+                : { secretId: secrets.secretId }),
+            };
+          } else if (path === '/api/configuration/load') {
             result = await runtimeConfiguration.load(body.destination, state);
             const effective = await runtimeConfiguration.preview(body.destination, state, {
               ...result,
@@ -262,6 +503,9 @@ export function createAssistantServer(options = {}) {
             delete result.files;
           } else if (path === '/api/configuration/save') {
             result = await runtimeConfiguration.save(body.destination, state, body);
+            runtimeExports.clear();
+            stagedRuntime = undefined;
+            remote.invalidateRuntime?.();
             if (body.destination === 'local')
               controller.configure(
                 state.environment,
@@ -399,7 +643,6 @@ export function createAssistantServer(options = {}) {
           fields(body, ['step', 'confirmation']);
           if (
             body.confirmation !== undefined &&
-            !(body.step === 'private' && ['public', 'prepared'].includes(body.confirmation)) &&
             !(body.step === 'accept' && body.confirmation === 'verified')
           )
             throw new LocalError('Confirmación inválida.', 400);
@@ -419,7 +662,9 @@ export function createAssistantServer(options = {}) {
       if (!asset || !['GET', 'HEAD'].includes(request.method))
         throw new LocalError('Ruta no encontrada.', 404);
       let body = await readFile(new URL(asset[0], import.meta.url), 'utf8');
-      if (asset[0].endsWith('.ts')) body = stripTypeScriptTypes(body);
+      if (asset[0] === 'configuration-preview.ts') {
+        body = await bundleConfigurationPreview(body);
+      } else if (asset[0].endsWith('.ts')) body = stripTypeScriptTypes(body);
       response.writeHead(200, { 'Content-Type': asset[1] });
       response.end(request.method === 'HEAD' ? undefined : body);
     } catch (error) {
@@ -439,15 +684,7 @@ export function createAssistantServer(options = {}) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  let deploymentFile;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--deployment-file' && args[i + 1] && !args[i + 1].startsWith('--'))
-      deploymentFile = args[++i];
-    else if (args[i] !== '--public-only')
-      throw new Error(
-        'Uso: node utils/deploy-assistant/server.mjs [--public-only] [--deployment-file ruta]',
-      );
-  }
+  if (args.length) throw new Error('Uso: node utils/deploy-assistant/server.mjs');
   try {
     await Promise.all([
       readFile(new URL('node_modules/node-pty/package.json', import.meta.url)),
@@ -462,10 +699,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     );
     process.exit(1);
   }
-  const assistant = createAssistantServer({
-    publicOnly: args.includes('--public-only'),
-    deploymentFile,
-  });
+  const assistant = createAssistantServer();
   assistant.server.listen(4317, '127.0.0.1', () =>
     console.log('Deploy Assistant: http://127.0.0.1:4317'),
   );

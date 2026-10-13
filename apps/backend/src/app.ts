@@ -16,6 +16,7 @@ import {
   type Identity,
 } from '@web-template-project/contracts';
 import { createServices, type Services } from './runtime.js';
+import { resolveSecret } from './secrets.js';
 import { ConflictError, HttpError } from './ports.js';
 import { OidcProvider, type IdentityProvider, type LoginTransaction } from './oidc.js';
 import { swaggerHtml, swaggerInitializer, swaggerAsset } from './swagger.js';
@@ -351,7 +352,10 @@ export function createApp(
     async (c) => {
       const user = owner(c),
         challenge = token();
-      const proof = createHmac('sha256', await services.secrets.get('demo.signingKey'))
+      const proof = createHmac(
+        'sha256',
+        await resolveSecret(config.demo.signingSecret, services.secrets),
+      )
         .update(`${config.project.name}:${config.environment}:${user}:${challenge}`)
         .digest('hex');
       return c.json({ configured: true as const, challenge, proof }, 200);

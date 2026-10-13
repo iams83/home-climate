@@ -10,7 +10,9 @@ services:
   auth:
     provider: google
     clientId: CLIENT_ID_GOOGLE
-    clientSecret: google.clientSecret
+    clientSecret: '${secret.local.google.clientSecret}'
+demo:
+  signingSecret: '${secret.local.demo.signingKey}'
 # Si la instalación usa otras rutas, añadir dentro de services:
 #  secrets:
 #    provider: file
@@ -25,6 +27,6 @@ services:
 # Para MySQL/MariaDB, añade dentro de services (al mismo nivel que auth):
 #  database:
 #    provider: mysql
-#    connectionSecret: mysql.connection
+#    connectionSecret: '${secret.local.mysql.connection}'
 #    database: NOMBRE_REAL_DE_TU_BASE
 #    connectionLimit: 5

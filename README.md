@@ -2,7 +2,7 @@
 
 Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, documentos y secretos. El repositorio admite NeDB, DynamoDB y MySQL/MariaDB. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
 
-**Desarrollo incompleto.** La demo y el asistente Local/Dinahosting están implementados y las comprobaciones pasan en dev/main. Faltan la aceptación real de Dinahosting/AWS y el proceso AWS del asistente, que sigue simulado. Consulta [estado y siguiente trabajo](docs/estado.md).
+**Trabajo aún a medias.** Local está validado por el usuario. Dinahosting tiene implementación y pruebas simuladas, pero falta publicar y aceptar el hosting real. AWS tiene CDK/pipelines; el proceso del launcher y su tear down solo están diseñados. Consulta [estado y siguiente trabajo](docs/estado.md).
 
 ## Inicio local
 
@@ -10,24 +10,19 @@ Requiere Node **22.16 o superior**. Ejecuta los comandos desde la raíz del repo
 
 ```sh
 npm ci
-npm run build
-npm start
+npm ci --prefix utils/deploy-assistant
+node utils/deploy-assistant/server.mjs
 ```
 
-Abre [la web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/docs) o [el contrato OpenAPI](http://localhost:3000/api/openapi.json). El saludo y la documentación funcionan sin credenciales. Local utiliza NeDB embebida y disco; para login y operaciones privadas configura Google o Cognito y el sobre de secretos siguiendo [desarrollo local](docs/desarrollo-local.md).
+Abre el [launcher](http://127.0.0.1:4317), crea/desbloquea el almacén unificado y añade las referencias pendientes desde **Secretos**. Revisa **Local → Configuración**, ejecuta **Primera instalación** y enciende **Servidor local**. El launcher genera la configuración y el sobre cifrado usados por el servidor; no arranca sin desbloquear el almacén. Local utiliza NeDB y disco, sin cuenta AWS. El login requiere un cliente Google real con su retorno configurado.
+
+Con el servidor encendido: [web](http://localhost:3000), [Swagger UI](http://localhost:3000/api/docs) y [OpenAPI](http://localhost:3000/api/openapi.json). Para arrancar por terminal, sigue [desarrollo local](docs/desarrollo-local.md#configurar-servicios).
 
 `npm run dev` compila una vez y observa el servidor; después de editar TypeScript del backend hay que recompilar. `npm run dev:frontend` inicia Vite con HMR en el puerto 5173 y proxy a la API. Completa OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`.
 
 ## Asistente de despliegue
 
-La web local de [utils/deploy-assistant](utils/deploy-assistant/README.md) permite editar/validar YAML, gestionar secretos y ejecutar los pasos de Local/Dinahosting. AWS permite configurar; su proceso está simulado. El entorno deriva de Git: main → main; otras ramas → dev.
-
-```sh
-npm ci --prefix utils/deploy-assistant
-node utils/deploy-assistant/server.mjs
-```
-
-Abre <http://127.0.0.1:4317> y desbloquea el fichero de despliegue o continúa con configuración temporal. En Local, instalar/actualizar deja el sistema **armado y apagado**; el switch de la cabecera enciende y apaga el servidor. **Forzar arranque** permite intentar ejecutar un build sin preparación verificada. Sigue la [guía del asistente](utils/deploy-assistant/README.md) para configuración, secretos y comprobación.
+La [guía del launcher](utils/deploy-assistant/README.md) describe el editor YAML, el almacén unificado `.local/local/secrets.enc.json`, las generaciones de runtime y la publicación SFTP. Instalar/actualizar Local deja el servidor **armado y apagado**; el switch reutiliza la generación preparada. En Local/Dinahosting, main → main y otras ramas → dev; AWS sigue las ramas remotas dev/main.
 
 ## Documentación
 

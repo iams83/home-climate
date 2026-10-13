@@ -12,8 +12,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { NedbRepository } from '../../apps/backend/dist/nedb-repository.js';
 import { smoke } from '../../scripts/smoke.mjs';
 import { publicConfigurationFiles } from '../../scripts/release-config.mjs';
+import { loadBuildConfig } from '../../packages/config/dist/index.js';
 test('artefacto sin node_modules/privados; AWS solo API', async () => {
   for (const kind of ['node', 'aws']) {
+    const output = resolve(root, 'release', kind);
+    const manifest = JSON.parse(await readFile(resolve(output, 'package.json'), 'utf8'));
+    const environment = (await readFile(resolve(output, 'ENVIRONMENT'), 'utf8')).trim();
+    const config = loadBuildConfig({ rootDir: output, environment, env: {} });
+    assert.equal(manifest.name, config.project.name);
     const entries = await readdir(resolve(root, 'release', kind));
     assert.ok(!entries.includes('node_modules'));
     assert.ok(!entries.includes('.local'));

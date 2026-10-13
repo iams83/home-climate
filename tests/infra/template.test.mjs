@@ -73,6 +73,19 @@ test('CloudFront /api y /api/* separados de SPA, sin caché, Lambda imagen y zon
   const resources = Object.values(t.toJSON().Resources),
     dist = resources.find((r) => r.Type === 'AWS::CloudFront::Distribution').Properties
       .DistributionConfig;
+  const variables = resources.find((r) => r.Type === 'AWS::Lambda::Function').Properties.Environment
+    .Variables;
+  const snapshot = JSON.parse(variables.WEB_TEMPLATE_RUNTIME_CONFIGURATION);
+  assert.equal(snapshot.environment, 'dev');
+  assert.equal(snapshot.destination, 'aws');
+  assert.equal(snapshot.configuration.app.publicUrl, c.raw.app.publicUrl);
+  assert.equal(snapshot.configuration.infrastructure, undefined);
+  assert.equal(snapshot.configuration.deployment, undefined);
+  assert.match(snapshot.configuration.services.secrets.secretId, /\$\{resources\./);
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(variables)) < 4096,
+    'El entorno Lambda debe caber en su límite',
+  );
   assert.deepEqual(
     dist.CacheBehaviors.map((b) => b.PathPattern),
     ['/api', '/api/*'],

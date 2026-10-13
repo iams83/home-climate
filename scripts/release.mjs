@@ -2,11 +2,13 @@ import { build } from 'esbuild';
 import { mkdir, cp, writeFile, rm, readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { copyPublicConfiguration } from './release-config.mjs';
+import { loadBuildConfig } from '../packages/config/dist/index.js';
 const root = resolve(import.meta.dirname, '..');
 const revision = (await readFile(resolve(root, '.generated/REVISION'), 'utf8')).trim();
 const environment = (await readFile(resolve(root, '.generated/ENVIRONMENT'), 'utf8')).trim();
 if (!revision) throw new Error('Falta la revisión del build');
 if (!['dev', 'main'].includes(environment)) throw new Error('Falta el entorno del build');
+const { project } = loadBuildConfig({ rootDir: root, environment });
 const banner =
   "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);";
 const shared = {
@@ -32,7 +34,7 @@ for (const kind of ['node', 'aws']) {
     resolve(output, 'package.json'),
     JSON.stringify(
       {
-        name: 'web-template-project',
+        name: project.name,
         version: '0.1.0',
         private: true,
         type: 'module',

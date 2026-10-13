@@ -274,14 +274,13 @@ function navigate(destination: Destination, view: View = 'config') {
   render();
   if (destination === 'local') void refreshLocal();
   if (destination === 'local' && view === 'secrets') void openLocalVault();
-  if (destination === 'dinahosting' && view === 'secrets' && dinahostingContext().id)
-    void openDinahostingVault();
+  if (destination === 'dinahosting' && view === 'secrets') void openDinahostingVault();
   if (destination === 'dinahosting') void refreshDinahosting();
 }
 function renderSidebar() {
   return `<aside class="sidebar"><div class="sidebar-heading">DESPLIEGUES<button data-action="about" aria-label="Información del asistente">${icon('more')}</button></div>
     <nav class="destination-list" aria-label="Entornos de despliegue">${(['local', 'dinahosting', 'aws'] as Destination[]).map((d) => `<button class="nav-item destination-item ${state.destination === d ? 'active' : ''}" data-destination="${d}" aria-current="${state.destination === d ? 'page' : 'false'}">${icon({ local: 'monitor', dinahosting: 'server', aws: 'cloud' }[d])}<span>${labels[d]}</span>${state.destination === d ? icon('chevron') : ''}</button>`).join('')}</nav>
-    <div class="section-label">DETALLES DEL DESPLIEGUE</div><nav aria-label="Vistas del despliegue">${(['config', 'process', 'secrets', 'history'] as View[]).map((v) => `<button class="nav-item ${state.view === v ? 'active' : ''}" data-view="${v}">${icon({ process: 'play', config: 'settings', secrets: 'key', history: 'clock' }[v])}${viewLabels[v]}${v === 'secrets' && state.destination === 'aws' ? '<span class="count">3</span>' : ''}</button>`).join('')}</nav>
+    <div class="section-label">DETALLES DEL DESPLIEGUE</div><nav aria-label="Vistas del despliegue">${(['config', 'process', 'history'] as View[]).map((v) => `<button class="nav-item ${state.view === v ? 'active' : ''}" data-view="${v}">${icon({ process: 'play', config: 'settings', secrets: 'key', history: 'clock' }[v])}${viewLabels[v]}${v === 'secrets' && state.destination === 'aws' ? '<span class="count">3</span>' : ''}</button>`).join('')}</nav>
     <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Configuración editable. Proceso y secretos AWS simulados.' : 'Local y Dinahosting ejecutan pasos reales. AWS permite configurar; su proceso sigue simulado.'}</div></aside>`;
 }
 function renderHeading() {
@@ -574,6 +573,7 @@ document.addEventListener('click', async (event) => {
     state.section = 'secrets';
     location.hash = 'secrets';
     render();
+    void openLocalVault();
     return;
   }
   if (button.dataset.action === 'deployments') {
@@ -598,10 +598,10 @@ document.addEventListener('click', async (event) => {
   const d = button.dataset;
   if (d.destination) return navigate(d.destination as Destination);
   if (d.view) {
-    state.view = d.view as View;
+    state.view = d.view === 'secrets' ? 'config' : (d.view as View);
     render();
     if (state.destination === 'local' && state.view === 'secrets') void openLocalVault();
-    if (state.destination === 'dinahosting' && state.view === 'secrets' && dinahostingContext().id)
+    if (state.destination === 'dinahosting' && state.view === 'secrets')
       void openDinahostingVault();
     return;
   }
@@ -717,8 +717,7 @@ setupDeployment({
       if (state.destination === 'aws') render();
       if (!ready || state.section !== 'deployments' || state.view !== 'secrets') return;
       if (state.destination === 'local') void openLocalVault();
-      if (state.destination === 'dinahosting' && dinahostingContext().id)
-        void openDinahostingVault();
+      if (state.destination === 'dinahosting') void openDinahostingVault();
     });
   },
 });
