@@ -58,7 +58,7 @@ test('rutas de configuración: perfil local, ramas, capas aplicadas y proveedore
     const c = loadConfig({ rootDir: root, environment, destination: 'local', env: {} });
     const paths = configurationPaths(c);
     assert.equal(paths.root, root);
-    assert.equal(paths.secretFile, resolve(root, '.local/local/secrets.enc.json'));
+    assert.equal(paths.secretFile, resolve(root, `.local/${environment}/local/secrets.enc.json`));
     assert.equal(
       paths.databaseFile,
       resolve(root, `.local/local/${c.project.name}-${environment}.db`),
@@ -99,11 +99,11 @@ test('worker local: rutas del perfil privado y catálogo, sin revelar sus valore
   const resourcesFile = resolve(root, 'fixture-catalog.yaml');
   await writeFile(
     privateFile,
-    'services:\n  secrets:\n    provider: file\n    file: secrets/custom.enc.json\n    keyEnv: TEST_UNUSED_KEY\n  files:\n    provider: local\n    directory: ../fixture-files\n  database:\n    provider: nedb\n    file: fixture-data/dev.db\n  auth:\n    provider: google\n    clientId: fictional-private-field-not-forwarded\n    clientSecret: ${secret.google.clientSecret}\n',
+    'services:\n  secrets:\n    provider: file\n    keyEnv: TEST_UNUSED_KEY\n  files:\n    provider: local\n    directory: ../fixture-files\n  database:\n    provider: nedb\n    file: fixture-data/dev.db\n  auth:\n    provider: google\n    clientId: fictional-private-field-not-forwarded\n    clientSecret: ${secret.google.clientSecret}\n',
   );
   await writeFile(
     resolve(root, 'config/deployments/dev/local.yaml'),
-    'app:\n  publicUrl: http://localhost:3000\n  basePath: /\n',
+    'app:\n  publicUrl: http://localhost:3000\n',
   );
   await writeFile(
     resourcesFile,
@@ -123,7 +123,7 @@ test('worker local: rutas del perfil privado y catálogo, sin revelar sus valore
   );
   const paths = JSON.parse(stdout).paths;
   assert.deepEqual(JSON.parse(stdout).requiredSecrets, ['demo.signingKey', 'google.clientSecret']);
-  assert.equal(paths.secretFile, resolve(root, 'secrets/custom.enc.json'));
+  assert.equal(paths.secretFile, resolve(root, '.local/dev/local/secrets.enc.json'));
   assert.equal(paths.databaseFile, resolve(root, 'fixture-data/dev.db'));
   assert.equal(paths.filesDirectory, resolve(root, '../fixture-files'));
   assert.equal(paths.configurationFiles.find((f) => f.label === 'YAML privado').path, privateFile);
@@ -165,11 +165,11 @@ test('worker Dinahosting: rutas portables del paquete se trasladan al destino SF
   );
   const paths = JSON.parse(stdout).paths;
   assert.equal(paths.root, '.');
-  assert.equal(paths.secretFile, '.local/dev/dinahosting/secrets.enc.json');
+  assert.equal(paths.secretFile, '.local/secrets.enc.json');
   assert.ok(!stdout.includes(root));
   const remote = remoteConfigurationPaths(paths, '/hosting/app/dev');
-  assert.equal(remote.secretFile, '/hosting/app/dev/.local/dev/dinahosting/secrets.enc.json');
-  assert.equal(remote.filesDirectory, '/hosting/app/dev/.local/dev/dinahosting/files');
+  assert.equal(remote.secretFile, '/hosting/app/dev/.local/secrets.enc.json');
+  assert.equal(remote.filesDirectory, '/hosting/app/dev/.local/files');
   assert.equal(remote.databaseFile, null);
   assert.equal(remote.configurationFiles[0].path, '/hosting/app/dev/config/base.yaml');
   assert.equal(
@@ -179,7 +179,7 @@ test('worker Dinahosting: rutas portables del paquete se trasladan al destino SF
   );
   await writeFile(
     resolve(bundle, 'config/destinations/dinahosting.yaml'),
-    'runtime:\n  mode: passenger\napp:\n  publicUrl: https://fixture.example\nservices:\n  files:\n    provider: local\n    directory: /hosting/private/files\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: google.clientSecret\n  database:\n    provider: nedb\n    file: /hosting/private/database.db\n  secrets:\n    provider: file\n    file: /hosting/private/secrets.enc.json\n    keyEnv: TEST_UNUSED_KEY\n',
+    'runtime:\n  mode: passenger\napp:\n  publicUrl: https://fixture.example\nservices:\n  files:\n    provider: local\n    directory: /hosting/private/files\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: google.clientSecret\n  database:\n    provider: nedb\n    file: /hosting/private/database.db\n  secrets:\n    provider: file\n    keyEnv: TEST_UNUSED_KEY\n',
   );
   const absoluteResult = await exec(
     process.execPath,
@@ -192,5 +192,5 @@ test('worker Dinahosting: rutas portables del paquete se trasladan al destino SF
   );
   assert.equal(absolute.filesDirectory, '/hosting/private/files');
   assert.equal(absolute.databaseFile, '/hosting/private/database.db');
-  assert.equal(absolute.secretFile, '/hosting/private/secrets.enc.json');
+  assert.equal(absolute.secretFile, '/another/hosting/application/dev/.local/secrets.enc.json');
 });

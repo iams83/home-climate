@@ -1,7 +1,6 @@
 # Dominio y retornos adicionales propios de AWS main.
 app:
   publicUrl: https://web-template-project.lavandadev.net
-  basePath: /
 infrastructure:
   aws:
     cognitoCallbacks: []

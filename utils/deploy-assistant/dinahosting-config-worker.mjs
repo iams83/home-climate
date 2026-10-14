@@ -16,7 +16,7 @@ try {
   process.stdout.write(
     JSON.stringify({
       project: c.project.name,
-      environment: c.environment,
+      environment: c.deployment.environment,
       paths: configurationPaths(c, { portable: true, sourceServices: layers.raw.services }),
       providers: {
         auth: c.services.auth.provider,

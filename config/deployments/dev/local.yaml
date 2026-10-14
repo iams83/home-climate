@@ -1,4 +1,3 @@
 # Se ejecuta el checkout actual. Dev/main utilizan el mismo servidor local.
 app:
   publicUrl: http://localhost:3000
-  basePath: /

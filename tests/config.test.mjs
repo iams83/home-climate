@@ -2,14 +2,454 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   loadConfig,
+  loadBuildConfig,
+  loadAwsDeployment,
   mergeLayers,
   publicConfig,
   secretNames,
+  runtimeSnapshot,
+  resolveReferences,
 } from '../packages/config/dist/index.js';
 import { mkdtemp, cp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
+
+test('contexto y URLs calculadas: una ubicación canónica, referencias y snapshots antiguos compatibles', () => {
+  const privateFile = resolve(root, 'fixture-context-tree.yaml');
+  const options = { rootDir: root, environment: 'dev', destination: 'local', env: {} };
+  const c = loadConfig({
+    ...options,
+    privateFile,
+    layerContents: {
+      [privateFile]:
+        'app:\n  publicUrl: http://localhost:4100/demo\nservices:\n  auth:\n    clientId: ${deployment.environment}-${deployment.destination}-${environment}-${config.deployment.environment}-${config.app.origin}${config.app.apiBase}\n',
+    },
+  });
+  assert.deepEqual(c.deployment, { environment: 'dev', destination: 'local' });
+  assert.equal(c.app.origin, 'http://localhost:4100');
+  assert.equal(c.app.apiBase, '/demo/api');
+  assert.equal(c.services.auth.clientId, 'dev-local-dev-dev-http://localhost:4100/demo/api');
+  for (const field of ['environment', 'destination', 'deploymentId', 'origin', 'apiBase'])
+    assert.equal(Object.hasOwn(c, field), false);
+  const snapshot = runtimeSnapshot(c);
+  assert.equal(snapshot.environment, undefined);
+  assert.equal(snapshot.destination, undefined);
+  assert.deepEqual(snapshot.deployment, c.deployment);
+  const reload = (s) =>
+    loadConfig({ ...options, env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(s) } });
+  assert.deepEqual(reload(snapshot).deployment, c.deployment);
+  const old = structuredClone(snapshot);
+  old.environment = old.deployment.environment;
+  old.destination = old.deployment.destination;
+  delete old.deployment;
+  delete old.configuration.app.origin;
+  delete old.configuration.app.apiBase;
+  assert.equal(reload(old).app.origin, c.app.origin);
+  assert.equal(reload(old).app.apiBase, c.app.apiBase);
+  for (const field of ['origin', 'apiBase']) {
+    const altered = structuredClone(snapshot);
+    altered.configuration.app[field] = 'http://fixture.invalid';
+    assert.throws(() => reload(altered), new RegExp(`app.${field}: el snapshot no coincide`));
+  }
+  const altered = structuredClone(snapshot);
+  altered.deployment.environment = 'main';
+  assert.throws(() => reload(altered), /otro entorno\/destino/);
+  assert.throws(
+    () =>
+      loadConfig({
+        ...options,
+        layerContents: {
+          [resolve(root, 'config/deployments/dev/local.yaml')]: 'deployment: null\n',
+        },
+      }),
+    /deployment: invalid_type/,
+  );
+  altered.deployment.environment = 'dev';
+  altered.environment = 'main';
+  assert.throws(() => reload(altered), /otro entorno\/destino/);
+  for (const field of ['origin', 'apiBase'])
+    assert.throws(
+      () =>
+        resolveReferences('${config.app.' + field + '}', {
+          config: {
+            app: { publicUrl: 'http://localhost/${config.app.' + field + '}', apiPath: '/api' },
+          },
+        }),
+      /Referencia circular/,
+    );
+});
+
+test('contexto y URLs calculadas: sobrescrituras prohibidas en las cinco capas de todos los destinos', () => {
+  const privateFile = resolve(root, 'fixture-context-readonly.yaml');
+  for (const destination of ['local', 'dinahosting', 'aws'])
+    for (const path of [
+      'config/base.yaml',
+      'config/environments/dev.yaml',
+      `config/destinations/${destination}.yaml`,
+      `config/deployments/dev/${destination}.yaml`,
+      'fixture-context-readonly.yaml',
+    ])
+      for (const [section, field] of [
+        ['deployment', 'environment'],
+        ['deployment', 'destination'],
+        ['app', 'origin'],
+        ['app', 'apiBase'],
+      ])
+        assert.throws(
+          () =>
+            loadConfig({
+              rootDir: root,
+              environment: 'dev',
+              destination,
+              privateFile,
+              env: {},
+              layerContents: {
+                [resolve(root, path)]: `${section}:\n  ${field}: null\n`,
+                ...(resolve(root, path) !== privateFile ? { [privateFile]: '{}\n' } : {}),
+              },
+            }),
+          new RegExp(`${section}.${field}: solo lectura`),
+        );
+});
+
+test('AWS: resuelve referencias de configuración al validar dominio y callbacks de CDK', () => {
+  const privateFile = resolve(root, 'fixture-aws-graph.yaml');
+  const options = { rootDir: root, environment: 'dev', env: {} };
+  const baseline = loadAwsDeployment(options);
+  const c = loadAwsDeployment({
+    ...options,
+    privateFile,
+    layerContents: {
+      [privateFile]:
+        'app:\n  publicUrl: https://${config.project.name}-dev.${config.infrastructure.aws.dns.zoneName}\ninfrastructure:\n  aws:\n    cognitoCallbacks:\n      - ${config.app.publicUrl}/api/auth/callback\n',
+    },
+  });
+  assert.equal(c.raw.app.publicUrl, baseline.raw.app.publicUrl);
+  assert.deepEqual(c.infrastructure.aws.cognitoCallbacks, [
+    baseline.raw.app.publicUrl + '/api/auth/callback',
+  ]);
+});
+
+test('config.*: cadenas, valores finales, números y booleanos conservan sus tipos', () => {
+  const config = {
+    a: '${config.b}/files',
+    b: '${config.c}',
+    c: '${environment}',
+    n: 3000,
+    bool: false,
+  };
+  const context = { config, environment: 'dev' };
+  assert.equal(resolveReferences('${config.a}', context), 'dev/files');
+  assert.equal(resolveReferences('${config.n}', context), 3000);
+  assert.equal(resolveReferences('${config.bool}', context), false);
+  assert.equal(resolveReferences('${config.app.basePath}', { config: { app: {} } }), '/');
+  assert.throws(
+    () =>
+      resolveReferences('${config.app.basePath}', {
+        config: { app: { publicUrl: 'http://localhost/${config.app.basePath}' } },
+      }),
+    /Referencia circular/,
+  );
+  assert.equal(
+    resolveReferences('port=${config.n}; flag=${config.bool}', context),
+    'port=3000; flag=false',
+  );
+  const privateFile = resolve(root, 'fixture-graph.yaml');
+  const c = loadConfig({
+    rootDir: root,
+    environment: 'dev',
+    env: {},
+    privateFile,
+    layerContents: {
+      [privateFile]:
+        'runtime:\n  port: 4100\napp:\n  publicUrl: http://localhost:${config.runtime.port}/demo\nservices:\n  files:\n    directory: ${config.app.basePath}/files\n  auth:\n    clientId: file\n  secrets:\n    provider: ${config.services.auth.clientId}\n    keyEnv: FIXTURE_KEY\n',
+    },
+  });
+  assert.equal(c.app.apiBase, '/demo/api');
+  assert.equal(c.services.files.directory, resolve('/demo/files'));
+  assert.equal(c.services.secrets.provider, 'file');
+  assert.equal(c.services.secrets.file, resolve(root, '.local/dev/local/secrets.enc.json'));
+});
+
+test('config.*: ciclos, campos ausentes, mapas y claves reservadas fallan sin mostrar valores', () => {
+  for (const [config, expression, pattern] of [
+    [{ a: '${config.b}', b: '${config.a}' }, '${config.a}', /Referencia circular/],
+    [{ a: '${config.a}' }, '${config.a}', /Referencia circular/],
+    [{ a: 'fixture-value' }, '${config.missing}', /Referencia sin resolver: config.missing/],
+    [{ a: { private: 'fixture-private' } }, '${config.a}', /Referencia no escalar/],
+    [{}, '${config.__proto__.x}', /Referencia no permitida/],
+  ])
+    assert.throws(
+      () => resolveReferences(expression, { config }),
+      (error) =>
+        pattern.test(error.message) && !/fixture-value|fixture-private/.test(error.message),
+    );
+  const expansion = { v0: 'abcdefgh' };
+  for (let n = 1; n < 20; n++)
+    expansion['v' + n] = '${config.v' + (n - 1) + '}${config.v' + (n - 1) + '}';
+  assert.throws(
+    () => resolveReferences('${config.v19}', { config: expansion }),
+    /demasiado compleja/,
+  );
+});
+
+test('config.*: las referencias indirectas a secretos siguen prohibidas en campos públicos y proveedores', () => {
+  const config = {
+    services: {
+      auth: {
+        clientId: '${config.services.auth.clientSecret}',
+        clientSecret: '${secret.fixture.password}',
+      },
+    },
+  };
+  const context = { config };
+  assert.equal(
+    resolveReferences(config, context).services.auth.clientId,
+    '${secret.fixture.password}',
+  );
+  for (const field of [
+    'app.publicUrl',
+    'app.homeDir',
+    'project.name',
+    'services.secrets.file',
+    'services.auth.provider',
+  ])
+    assert.throws(
+      () => resolveReferences('${config.services.auth.clientId}', context, false, field),
+      (error) =>
+        /Referencia de secreto no admitida/.test(error.message) &&
+        !error.message.includes('password'),
+    );
+});
+
+test('deployment.id: pendiente solo en editor, UUID fijado en snapshot y ausente del frontend', () => {
+  const deploymentId = '6c38a2ee-f0b0-4ea0-b6d9-662aefb77700';
+  const options = {
+    rootDir: root,
+    environment: 'dev',
+    env: {},
+    layerContents: {
+      [resolve(root, 'config/deployments/dev/local.yaml')]:
+        'app:\n  publicUrl: http://localhost:3000\nservices:\n  files:\n    directory: .local/runtime/${deployment.id}/files\n',
+    },
+  };
+  assert.throws(() => loadConfig(options), /Referencia sin resolver: deployment.id/);
+  const pending = loadConfig({ ...options, pendingDeployment: true });
+  assert.equal(pending.deployment.id, '${deployment.id}');
+  assert.ok(pending.services.files.directory.includes('${deployment.id}'));
+  assert.throws(
+    () =>
+      resolveReferences(
+        'sftp://fixture.example/${deployment.id}',
+        { pendingDeployment: true },
+        false,
+        'deployment.url',
+      ),
+    /acceso de publicación/,
+  );
+  const c = loadConfig({ ...options, deploymentId });
+  const snapshot = runtimeSnapshot(c);
+  assert.deepEqual(snapshot.deployment, {
+    environment: 'dev',
+    destination: 'local',
+    id: deploymentId,
+  });
+  assert.equal(snapshot.configuration.deployment, undefined);
+  const loaded = loadConfig({
+    rootDir: root,
+    environment: 'dev',
+    env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+  });
+  assert.equal(loaded.deployment.id, deploymentId);
+  assert.equal(loaded.services.files.directory, c.services.files.directory);
+  assert.ok(!JSON.stringify(publicConfig(loaded)).includes(deploymentId));
+  snapshot.deployment.id = 'invalid-id';
+  assert.throws(
+    () =>
+      loadConfig({
+        rootDir: root,
+        environment: 'dev',
+        env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+      }),
+    /deployment.id: metadatos inválidos/,
+  );
+});
+
+test('deployment.id: se rechaza su declaración en las cinco capas de todos los destinos', () => {
+  const privateFile = resolve(root, 'fixture-readonly-id.yaml');
+  for (const destination of ['local', 'dinahosting', 'aws'])
+    for (const path of [
+      'config/base.yaml',
+      'config/environments/dev.yaml',
+      `config/destinations/${destination}.yaml`,
+      `config/deployments/dev/${destination}.yaml`,
+      'fixture-readonly-id.yaml',
+    ])
+      assert.throws(
+        () =>
+          loadConfig({
+            rootDir: root,
+            environment: 'dev',
+            destination,
+            env: {},
+            privateFile,
+            layerContents: {
+              [resolve(root, path)]: 'deployment:\n  id: null\n',
+              ...(resolve(root, path) !== privateFile ? { [privateFile]: '{}\n' } : {}),
+            },
+          }),
+        /deployment.id: solo lectura/,
+      );
+});
+
+test('basePath se deriva de publicUrl y es de solo lectura en todas las capas y destinos', () => {
+  for (const destination of ['local', 'dinahosting', 'aws']) {
+    const privateFile = resolve(root, 'fixture-basepath.yaml');
+    for (const path of [
+      resolve(root, 'config/base.yaml'),
+      resolve(root, 'config/environments/dev.yaml'),
+      resolve(root, `config/destinations/${destination}.yaml`),
+      resolve(root, `config/deployments/dev/${destination}.yaml`),
+      privateFile,
+    ])
+      for (const value of ['/', '/wrong', 'null'])
+        assert.throws(
+          () =>
+            loadConfig({
+              rootDir: root,
+              destination,
+              environment: 'dev',
+              privateFile,
+              env: {},
+              layerContents: {
+                [path]: `app:\n  basePath: ${value}\n`,
+                ...(path !== privateFile ? { [privateFile]: '{}\n' } : {}),
+              },
+            }),
+          /app.basePath: solo lectura/,
+        );
+  }
+  for (const [url, basePath] of [
+    ['http://localhost:3000', '/'],
+    ['http://localhost:3000/nested/app/', '/nested/app'],
+  ]) {
+    const c = loadConfig({
+      rootDir: root,
+      environment: 'dev',
+      env: {},
+      layerContents: {
+        [resolve(root, 'config/deployments/dev/local.yaml')]: `app:\n  publicUrl: ${url}\n`,
+      },
+    });
+    assert.equal(c.app.basePath, basePath);
+    assert.equal(c.app.apiBase, (basePath === '/' ? '' : basePath) + '/api');
+    const snapshot = runtimeSnapshot(c);
+    snapshot.configuration.app.basePath = '/wrong';
+    assert.throws(
+      () =>
+        loadConfig({
+          rootDir: root,
+          environment: 'dev',
+          env: {
+            WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot),
+          },
+        }),
+      /app.basePath: el snapshot no coincide/,
+    );
+  }
+});
+
+test('Dinahosting exige homeDir absoluto en despliegue; compilación no carga el montaje', () => {
+  const deployment = resolve(root, 'config/deployments/dev/dinahosting.yaml');
+  const options = { rootDir: root, destination: 'dinahosting', environment: 'dev', env: {} };
+  for (const home of ['', 'relative/app', '/srv/../app']) {
+    const layers = {
+      [deployment]: `app:\n  publicUrl: https://fixture.example\n${home ? `  homeDir: ${home}\n` : ''}`,
+    };
+    assert.throws(() => loadConfig({ ...options, layerContents: layers }), /app.homeDir/);
+    assert.equal(loadBuildConfig({ ...options, layerContents: layers }).app.basePath, '/');
+  }
+  for (const path of ['base.yaml', 'environments/dev.yaml', 'destinations/dinahosting.yaml'])
+    assert.throws(
+      () =>
+        loadConfig({
+          ...options,
+          layerContents: {
+            [resolve(root, 'config', path)]: 'app:\n  homeDir: /srv/app\n',
+          },
+        }),
+      /app.homeDir: solo se permite/,
+    );
+  const c = loadConfig({
+    ...options,
+    previewRoot: '/sftp/app',
+    layerContents: {
+      [deployment]:
+        'app:\n  publicUrl: https://fixture.example\n  homeDir: /passenger/app\nservices:\n  database:\n    provider: nedb\n    file: .local/database.db\n',
+    },
+  });
+  assert.equal(c.services.database.file, '/passenger/app/.local/database.db');
+  assert.equal(c.services.files.directory, '/passenger/app/.local/files');
+  assert.equal(runtimeSnapshot(c).configuration.services.database.file, '.local/database.db');
+  assert.equal(publicConfig(c).homeDir, undefined);
+});
+
+for (const destination of ['local', 'dinahosting'])
+  test(`${destination}: file es calculado; rechaza su declaración en cualquier capa y admite snapshots`, () => {
+    const privateFile = resolve(root, 'fixture-readonly.yaml');
+    for (const environment of ['dev', 'main']) {
+      const options = { rootDir: root, environment, destination, env: {} };
+      const c = loadConfig(options);
+      assert.equal(
+        c.services.secrets.file,
+        destination === 'dinahosting'
+          ? resolve(c.app.homeDir, '.local/secrets.enc.json')
+          : resolve(root, `.local/${environment}/local/secrets.enc.json`),
+      );
+      for (const path of [
+        resolve(root, 'config/base.yaml'),
+        resolve(root, `config/environments/${environment}.yaml`),
+        resolve(root, `config/destinations/${destination}.yaml`),
+        resolve(root, `config/deployments/${environment}/${destination}.yaml`),
+        privateFile,
+      ])
+        for (const value of [
+          'forbidden-path.enc.json',
+          'null',
+          JSON.stringify(c.services.secrets.file),
+        ])
+          assert.throws(
+            () =>
+              loadConfig({
+                ...options,
+                privateFile,
+                layerContents: {
+                  [path]: `services:\n  secrets:\n    file: ${value}\n`,
+                  ...(path !== privateFile ? { [privateFile]: '{}\n' } : {}),
+                },
+              }),
+            (error) =>
+              /services.secrets.file: solo lectura en (Local|Dinahosting)/.test(error.message) &&
+              !error.message.includes('forbidden-path'),
+          );
+      const snapshot = runtimeSnapshot(c);
+      snapshot.configuration.services.secrets.file = 'generated/fixture.enc.json';
+      const runtime = loadConfig({
+        ...options,
+        env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+      });
+      assert.equal(
+        runtime.services.secrets.file,
+        resolve(c.app.homeDir ?? root, 'generated/fixture.enc.json'),
+      );
+      const inherited = loadConfig({
+        ...options,
+        env: { WEB_TEMPLATE_UNIFIED_SECRETS_FILE: 'ignored.enc.json' },
+      });
+      assert.equal(inherited.services.secrets.file, c.services.secrets.file);
+    }
+  });
 
 test('referencias secret: configuración sin descifrar, proyección pública y nombres lógicos', () => {
   const privateFile = resolve(root, 'fixture-reference.yaml');
@@ -92,7 +532,7 @@ test('capas: entorno conserva su política, cada destino define proveedores y ca
       ['file', 'file', 'aws-secrets-manager'],
     );
     assert.ok(configurations.every((c) => c.app.sessionSeconds === 28800));
-    assert.ok(configurations.every((c) => c.apiBase === '/api'));
+    assert.ok(configurations.every((c) => c.app.apiBase === '/api'));
     assert.equal(configurations[0].app.publicUrl, 'http://localhost:3000');
     assert.equal(
       configurations[1].app.publicUrl,
@@ -123,17 +563,23 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
   });
   assert.notEqual(c.services.database.file, main.services.database.file);
   assert.equal(c.privateDir, main.privateDir);
-  assert.equal(c.services.secrets.file, main.services.secrets.file);
+  assert.notEqual(c.services.secrets.file, main.services.secrets.file);
   assert.equal(c.services.files.directory, main.services.files.directory);
-  assert.equal(resolve(c.services.secrets.file), resolve(root, '.local/local/secrets.enc.json'));
-  assert.ok(main.services.database.file.endsWith('/web-template-project-main.db'));
+  assert.equal(c.services.secrets.file, resolve(root, '.local/dev/local/secrets.enc.json'));
+  assert.equal(main.services.secrets.file, resolve(root, '.local/main/local/secrets.enc.json'));
+  assert.notEqual(c.services.secrets.file, resolve(root, '.local/local/secrets.enc.json'));
+  assert.equal(
+    main.services.database.file,
+    resolve(root, '.local/local/web-template-project-main.db'),
+  );
   const dina = loadConfig({
     rootDir: root,
     destination: 'dinahosting',
     env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
   });
   assert.equal(dina.services.database.provider, 'mysql');
-  assert.equal(dina.privateDir, resolve(root, '.local/dev/dinahosting'));
+  assert.equal(dina.privateDir, resolve(dina.app.homeDir, '.local'));
+  assert.equal(dina.services.secrets.file, resolve(dina.app.homeDir, '.local/secrets.enc.json'));
   assert.equal(dina.services.database.connectionSecret, 'mysql.connection');
   const dinaMain = loadConfig({
     rootDir: root,
@@ -143,12 +589,83 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
   });
   assert.notEqual(dina.services.database.database, dinaMain.services.database.database);
   assert.notEqual(dina.privateDir, dinaMain.privateDir);
-  assert.equal(c.apiBase, '/api');
+  assert.equal(c.app.apiBase, '/api');
   const p = JSON.stringify(publicConfig(c));
   assert.ok(!p.includes('connectionSecret'));
   assert.ok(!p.includes('privateDir'));
   assert.ok(!p.includes('keyEnv'));
 });
+test('file: resuelve rutas desde la aplicación y conserva la generación al heredar el almacén central', () => {
+  const destination = resolve(root, 'config/destinations/dinahosting.yaml');
+  const config = loadConfig({
+    rootDir: root,
+    environment: 'dev',
+    destination: 'dinahosting',
+    previewRoot: '/hosting/app',
+    env: {},
+    layerContents: {
+      [resolve(root, 'config/deployments/dev/dinahosting.yaml')]:
+        'app:\n  publicUrl: https://fixture.example/app/\n  homeDir: /passenger/app\n',
+      [destination]: `runtime:\n  mode: passenger\nservices:\n  secrets:\n    provider: file\n    keyEnv: FIXTURE_KEY\n  files:\n    provider: local\n    directory: files\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: fixture\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: google.clientSecret\n`,
+    },
+  });
+  assert.equal(config.services.secrets.file, '/passenger/app/.local/secrets.enc.json');
+  assert.equal(config.app.basePath, '/app');
+  assert.equal(config.services.files.directory, '/passenger/app/files');
+  const snapshot = runtimeSnapshot(config);
+  assert.equal(snapshot.configuration.services.secrets.file, '.local/secrets.enc.json');
+  snapshot.configuration.services.secrets.file = '.local/runtime/fixture/secrets.enc.json';
+  const relocated = resolve(root, 'fixture-relocated-application');
+  snapshot.configuration.app.homeDir = relocated;
+  const loaded = loadConfig({
+    rootDir: relocated,
+    environment: 'dev',
+    destination: 'dinahosting',
+    env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+  });
+  assert.equal(
+    loaded.services.secrets.file,
+    resolve(relocated, '.local/runtime/fixture/secrets.enc.json'),
+  );
+  snapshot.deployment.destination = 'local';
+  delete snapshot.configuration.app.homeDir;
+  const local = loadConfig({
+    rootDir: relocated,
+    environment: 'dev',
+    env: {
+      WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot),
+      WEB_TEMPLATE_UNIFIED_SECRETS_FILE: resolve(root, '.local/local/secrets.enc.json'),
+    },
+  });
+  assert.equal(local.services.secrets.file, loaded.services.secrets.file);
+});
+test('Dinahosting: snapshots file permanecen dentro del directorio de despliegue', () => {
+  const c = loadConfig({ rootDir: root, environment: 'dev', destination: 'dinahosting', env: {} });
+  const snapshot = runtimeSnapshot(c);
+  assert.equal(snapshot.configuration.services.secrets.file, '.local/secrets.enc.json');
+  for (const path of [
+    '/private/fixture.enc.json',
+    'C:/private/fixture.enc.json',
+    'C:\\private\\fixture.enc.json',
+    '../fixture.enc.json',
+    '.local/../../fixture.enc.json',
+    './fixture.enc.json',
+    'file://fixture.enc.json',
+  ]) {
+    snapshot.configuration.services.secrets.file = path;
+    assert.throws(
+      () =>
+        loadConfig({
+          rootDir: root,
+          environment: 'dev',
+          destination: 'dinahosting',
+          env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+        }),
+      /services.secrets.file: debe ser una ruta relativa/,
+    );
+  }
+});
+
 test('cambio de proveedor reemplaza parámetros; listas se reemplazan', () => {
   assert.deepEqual(
     mergeLayers(
@@ -200,19 +717,16 @@ test('subcarpeta, capas privadas explícitas y errores sin revelar valores', asy
   const dir = await mkdtemp(resolve(tmpdir(), 'template-config-'));
   await cp(resolve(root, 'config'), resolve(dir, 'config'), { recursive: true });
   const privateFile = resolve(dir, 'private.yaml');
-  await writeFile(
-    privateFile,
-    'app:\n  publicUrl: http://localhost:3000/demo\n  basePath: /demo/\n',
-  );
+  await writeFile(privateFile, 'app:\n  publicUrl: http://localhost:3000/demo\n');
   const c = loadConfig({ rootDir: dir, privateFile, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } });
-  assert.equal(c.apiBase, '/demo/api');
+  assert.equal(c.app.apiBase, '/demo/api');
   await writeFile(privateFile, 'project:\n  name: another-project\n');
   const another = loadConfig({
     rootDir: dir,
     privateFile,
     env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
   });
-  assert.ok(another.services.database.file.endsWith('/another-project-dev.db'));
+  assert.equal(another.services.database.file, resolve(dir, '.local/local/another-project-dev.db'));
   assert.notEqual(another.services.database.file, c.services.database.file);
   await writeFile(
     privateFile,

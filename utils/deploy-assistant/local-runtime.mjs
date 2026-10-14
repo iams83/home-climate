@@ -118,7 +118,8 @@ const definitions = {
     title: 'Generar runtime local',
     description:
       'Comprueba que las variables estén resueltas y que todos los secretos referenciados existan en el almacén desbloqueado. Después guarda el resultado efectivo con referencias y un sobre cifrado propio para el servidor.',
-    command: 'runtime.yaml + secrets.enc.json → .local/<entorno>/local/deployments/<generación>',
+    command:
+      'runtime.yaml + secrets.enc.json → .local/<entorno>/local/deployments/${deployment.id}',
     checks: [
       'Configuración y almacén guardados',
       'Variables válidas y secretos referenciados disponibles',
@@ -418,10 +419,7 @@ export function createLocalController({
       ? await configReader()
       : JSON.parse(
           await run(process.execPath, [resolve(here, 'config-worker.mjs'), root], {
-            env: {
-              ...childEnv(),
-              WEB_TEMPLATE_UNIFIED_SECRETS_FILE: resolve(root, '.local/local/secrets.enc.json'),
-            },
+            env: childEnv(),
             capture: true,
             timeout: 15000,
           }),
@@ -560,8 +558,6 @@ export function createLocalController({
         ];
         config.paths.secretFile = generation.secretFile;
       }
-    } else {
-      runtimeEnv.WEB_TEMPLATE_UNIFIED_SECRETS_FILE = resolve(root, '.local/local/secrets.enc.json');
     }
     if (!requireRuntimeGeneration && runtimeProfile['secrets.password']) {
       // Resolve the key variable privately; custom providers may name it differently.
@@ -978,6 +974,14 @@ export function createLocalController({
     startPermissions.add(generation);
   }
   return {
+    async previewDeploymentId(environment, signature) {
+      try {
+        const generation = await generationFor(environment);
+        return generation?.signature === signature ? generation.generation : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     snapshot,
     select,
     launch,

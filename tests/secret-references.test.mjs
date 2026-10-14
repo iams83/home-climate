@@ -1,6 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveSecret, AwsSecrets } from '../apps/backend/dist/secrets.js';
+import {
+  resolveSecret,
+  resolveRuntimeConfiguration,
+  AwsSecrets,
+} from '../apps/backend/dist/secrets.js';
+import { loadConfig } from '../packages/config/dist/index.js';
+import { resolve } from 'node:path';
+
+test('runtime Dinahosting: rutas compuestas con secretos se resuelven desde homeDir', async () => {
+  const rootDir = resolve(import.meta.dirname, '..');
+  const homeDir = resolve(rootDir, 'fixture-passenger-home');
+  const config = loadConfig({
+    rootDir,
+    destination: 'dinahosting',
+    environment: 'dev',
+    env: {},
+    layerContents: {
+      [resolve(rootDir, 'config/deployments/dev/dinahosting.yaml')]:
+        `app:\n  publicUrl: https://fixture.example/app\n  homeDir: ${JSON.stringify(homeDir)}\nservices:\n  files:\n    directory: \${secret.storage}/files\n  database:\n    provider: nedb\n    file: \${secret.storage}/database.db\n`,
+    },
+  });
+  const runtime = await resolveRuntimeConfiguration(config, {
+    get: async (name) => (name === 'storage' ? '.local/data' : 'fictional-value'),
+  });
+  assert.equal(runtime.services.files.directory, resolve(homeDir, '.local/data/files'));
+  assert.equal(runtime.services.database.file, resolve(homeDir, '.local/data/database.db'));
+  assert.equal(config.services.files.directory, '${secret.storage}/files');
+});
 
 test('secret: resuelve strings compuestos una sola vez y conserva la sintaxis antigua', async () => {
   const values = {

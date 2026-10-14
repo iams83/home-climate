@@ -10,18 +10,18 @@ const escape = (text: string) =>
   );
 
 export function swaggerHtml(config: Config): string {
-  const docs = escape(`${config.apiBase}/docs`);
+  const docs = escape(`${config.app.apiBase}/docs`);
   const home = escape(config.app.basePath === '/' ? '/' : `${config.app.basePath}/`);
   return `<!doctype html>
 <html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${config.project.name} · Swagger UI</title><link rel="stylesheet" href="${docs}/swagger-ui.css"></head>
-<body><nav><a href="${home}">Volver a la web</a> · <a href="${escape(config.apiBase)}/auth/login">Iniciar sesión</a></nav>
+<body><nav><a href="${home}">Volver a la web</a> · <a href="${escape(config.app.apiBase)}/auth/login">Iniciar sesión</a></nav>
 <div id="swagger-ui"></div><script src="${docs}/swagger-ui-bundle.js"></script><script src="${docs}/swagger-initializer.js"></script></body></html>`;
 }
 
 export function swaggerInitializer(config: Config): string {
   return `window.addEventListener('DOMContentLoaded', () => {
-  const api = ${JSON.stringify(config.apiBase)};
+  const api = ${JSON.stringify(config.app.apiBase)};
   window.ui = SwaggerUIBundle({
     url: api + '/openapi.json',
     dom_id: '#swagger-ui',

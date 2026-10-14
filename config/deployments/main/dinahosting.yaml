@@ -1,8 +1,9 @@
 # Instalación main (producción), con aplicación y base distintas de dev.
 # Añadir las entradas dinahosting.main.* al almacén unificado desde el launcher.
 app:
+  # Ruta de esta aplicación vista desde Passenger (puede diferir de SFTP).
+  homeDir: /home/lavandadev/www/web-template
   publicUrl: https://lavandadev.com/web-template
-  basePath: /web-template
 services:
   database:
     connectionSecret: '${secret.dinahosting.main.mysql.connection}'

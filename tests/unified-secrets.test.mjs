@@ -126,7 +126,8 @@ test('build: ignora montaje, YAML privado y snapshots, sin necesitar catálogo n
     },
     layerContents: {
       [resolve(root, 'config/deployments/dev/local.yaml')]: 'bad YAML: [',
-      [resolve(root, 'config/destinations/local.yaml')]: 'app:\n  basePath: /build\n',
+      [resolve(root, 'config/destinations/local.yaml')]:
+        'app:\n  publicUrl: https://build.example.invalid/build\n',
     },
   };
   assert.equal(loadBuildConfig(options).app.basePath, '/build');
@@ -139,6 +140,7 @@ test('build: ignora montaje, YAML privado y snapshots, sin necesitar catálogo n
 test('snapshot: conserva referencias, declara la demo y excluye secretos de publicación', async () => {
   const c = loadConfig({ rootDir: root, environment: 'dev', destination: 'local', env: {} });
   c.deployment = {
+    ...c.deployment,
     provider: 'sftp_copy',
     url: 'sftp://${secret.publish.user}@example.invalid/app',
     password: '${secret.publish.password}',

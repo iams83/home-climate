@@ -1,5 +1,5 @@
 import { readFileSync, existsSync } from 'node:fs';
-import { resolve, posix } from 'node:path';
+import { resolve, posix, relative, sep, isAbsolute } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { execFileSync } from 'node:child_process';
@@ -112,7 +112,10 @@ export const configSchema = z
       .object({
         publicUrl: z.string().url(),
         basePath: nonempty,
+        homeDir: nonempty.optional(),
         apiPath: z.literal('/api'),
+        apiBase: nonempty,
+        origin: z.string().url(),
         sessionSeconds: z.number().int().min(60).max(86400).default(28800),
       })
       .strict(),
@@ -130,27 +133,67 @@ export const configSchema = z
       .default({ signingSecret: '${secret.demo.signingKey}' }),
     deployment: z
       .object({
-        provider: z.literal('sftp_copy'),
-        url: nonempty,
+        environment: environmentSchema,
+        destination: z.enum(['local', 'dinahosting', 'aws']),
+        id: z.union([z.string().uuid(), z.literal('${deployment.id}')]).optional(),
+        provider: z.literal('sftp_copy').optional(),
+        url: nonempty.optional(),
         password: nonempty.optional(),
         fingerprint: z.string().optional(),
       })
       .strict()
-      .optional(),
+      .refine(
+        (value) =>
+          !['provider', 'url', 'password', 'fingerprint'].some((key) =>
+            Object.hasOwn(value, key),
+          ) ||
+          (value.provider === 'sftp_copy' && typeof value.url === 'string'),
+        'El acceso SFTP requiere provider y url',
+      ),
     infrastructure: infrastructureSchema.optional(),
   })
   .strict();
 export type Config = z.infer<typeof configSchema> & {
-  environment: 'dev' | 'main';
-  destination: 'local' | 'dinahosting' | 'aws';
   rootDir: string;
   privateDir: string;
-  apiBase: string;
-  origin: string;
 };
 type Map = Record<string, unknown>;
 function isMap(value: unknown): value is Map {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+export function assertEditableConfiguration(
+  value: unknown,
+  destination: string,
+  layer: string,
+  deploymentLayer = false,
+): void {
+  if (isMap(value) && isMap(value.deployment))
+    for (const field of ['id', 'environment', 'destination'])
+      if (Object.hasOwn(value.deployment, field))
+        throw new Error(
+          `Configuración inválida: deployment.${field}: solo lectura (${layer}). Lo calcula el launcher o el paquete.`,
+        );
+  if (isMap(value) && isMap(value.app)) {
+    for (const field of ['basePath', 'apiBase', 'origin'])
+      if (Object.hasOwn(value.app, field))
+        throw new Error(
+          `Configuración inválida: app.${field}: solo lectura. Elimina este campo de la capa ${layer}; se calcula desde app.publicUrl y app.apiPath.`,
+        );
+    if (Object.hasOwn(value.app, 'homeDir') && !deploymentLayer)
+      throw new Error(
+        `Configuración inválida: app.homeDir: solo se permite en Montaje o YAML privado (${layer}).`,
+      );
+  }
+  if (
+    ['local', 'dinahosting'].includes(destination) &&
+    isMap(value) &&
+    isMap(value.services) &&
+    isMap(value.services.secrets) &&
+    Object.hasOwn(value.services.secrets, 'file')
+  )
+    throw new Error(
+      `Configuración inválida: services.secrets.file: solo lectura en ${destination === 'local' ? 'Local' : 'Dinahosting'}. Elimina este campo de la capa ${layer}; la ruta se calcula automáticamente.`,
+    );
 }
 function assertSafe(value: unknown): void {
   if (isMap(value))
@@ -211,6 +254,22 @@ export function runtimeSnapshot(config: Config) {
       demo: config.demo,
     }),
   ) as z.infer<typeof configSchema>;
+  if (config.deployment.destination === 'dinahosting' && config.app.homeDir) {
+    const portable = (value: string) => {
+      if (value.includes('${secret.')) return value;
+      const path =
+        config.app.homeDir!.startsWith('/') && value.startsWith('/')
+          ? posix.relative(config.app.homeDir!, value)
+          : relative(config.app.homeDir!, value).split(sep).join('/');
+      return path === '..' || path.startsWith('../') ? value : path || '.';
+    };
+    if (configuration.services.secrets.provider === 'file')
+      configuration.services.secrets.file = portable(configuration.services.secrets.file);
+    if (configuration.services.files.provider === 'local')
+      configuration.services.files.directory = portable(configuration.services.files.directory);
+    if (configuration.services.database.provider === 'nedb')
+      configuration.services.database.file = portable(configuration.services.database.file);
+  }
   const reference = (value: string) =>
     value.includes('${secret.') ? value : '${secret.' + value + '}';
   if (configuration.services.auth.provider === 'google')
@@ -220,7 +279,14 @@ export function runtimeSnapshot(config: Config) {
       configuration.services.database.connectionSecret,
     );
   configuration.demo.signingSecret = reference(configuration.demo.signingSecret);
-  return { environment: config.environment, destination: config.destination, configuration };
+  return {
+    deployment: {
+      environment: config.deployment.environment,
+      destination: config.deployment.destination,
+      ...(config.deployment.id ? { id: config.deployment.id } : {}),
+    },
+    configuration,
+  };
 }
 export function resolveReferences(
   value: unknown,
@@ -228,39 +294,108 @@ export function resolveReferences(
   preserveSecrets = false,
   path = '',
 ): unknown {
-  if (typeof value === 'string')
-    return value.replace(/\$\{([^}]+)\}/g, (_, key: string) => {
-      if (/^secret\.[a-zA-Z0-9_.-]+$/.test(key)) {
-        if (
-          preserveSecrets ||
-          (path.startsWith('services.') &&
-            !path.startsWith('services.secrets.') &&
-            !path.endsWith('.provider')) ||
-          path === 'demo.signingSecret' ||
-          path.startsWith('deployment.')
-        )
+  const cache = new Map<string, unknown>();
+  let visits = 0;
+  function reference(key: string, stack: string[]): unknown {
+    if (
+      !/^(environment|project\.name|paths\.privateDir|deployment\.(id|environment|destination)|resources\.[a-zA-Z0-9_.-]+|config\.[a-zA-Z0-9_.-]+)$/.test(
+        key,
+      ) ||
+      key.split('.').some((part) => ['__proto__', 'prototype', 'constructor'].includes(part))
+    )
+      throw new Error(`Referencia no permitida: ${key}`);
+    if (stack.includes(key)) throw new Error(`Referencia circular: ${[...stack, key].join(' → ')}`);
+    if (stack.length >= 64 || ++visits > 10000) throw new Error('Referencia demasiado compleja');
+    if (cache.has(key)) return cache.get(key);
+    let result: unknown = context;
+    for (const part of key.split('.'))
+      result =
+        result && typeof result === 'object' && Object.hasOwn(result, part)
+          ? (result as Map)[part]
+          : undefined;
+    if (key === 'deployment.id' && result === undefined && context.pendingDeployment === true)
+      return '${deployment.id}';
+    if (['config.app.basePath', 'config.app.apiBase', 'config.app.origin'].includes(key)) {
+      const tree = context.config;
+      const url =
+        isMap(tree) && isMap(tree.app) && tree.app.publicUrl === undefined
+          ? undefined
+          : reference('config.app.publicUrl', [...stack, key]);
+      result = derivedAppValues(
+        url,
+        key === 'config.app.apiBase' &&
+          isMap(tree) &&
+          isMap(tree.app) &&
+          tree.app.apiPath !== undefined
+          ? reference('config.app.apiPath', [...stack, key])
+          : '/api',
+      )[key.split('.').at(-1)! as 'basePath' | 'apiBase' | 'origin'];
+      if (result === undefined) throw new Error(`Referencia sin resolver: ${key}`);
+    } else {
+      if (result === undefined) throw new Error(`Referencia sin resolver: ${key}`);
+      if (!['string', 'number', 'boolean'].includes(typeof result))
+        throw new Error(`Referencia no escalar: ${key}`);
+      result = visit(result, '', [...stack, key], false);
+    }
+    cache.set(key, result);
+    return result;
+  }
+  function visit(item: unknown, field: string, stack: string[], validate = true): unknown {
+    if (typeof item === 'string') {
+      const replace = (key: string): unknown => {
+        if (/^secret\.[a-zA-Z0-9_.-]+$/.test(key)) {
           return '${' + key + '}';
-        throw new Error(`Referencia de secreto no admitida en ${path}`);
+        }
+        return reference(key, stack);
+      };
+      const exact = item.match(/^\$\{([^}]+)\}$/);
+      const resolved = exact
+        ? replace(exact[1]!)
+        : item.replace(/\$\{([^}]+)\}/g, (_, key: string) => String(replace(key)));
+      if (typeof resolved === 'string') {
+        if (resolved.length > 128 * 1024) throw new Error('Referencia demasiado compleja');
+        if (
+          validate &&
+          !preserveSecrets &&
+          resolved.includes('${secret.') &&
+          !(
+            (field.startsWith('services.') &&
+              !field.startsWith('services.secrets.') &&
+              !field.endsWith('.provider')) ||
+            field === 'demo.signingSecret' ||
+            field.startsWith('deployment.')
+          )
+        )
+          throw new Error(`Referencia de secreto no admitida en ${field}`);
+        if (
+          validate &&
+          field.startsWith('deployment.') &&
+          field !== 'deployment.id' &&
+          resolved.includes('${deployment.id}')
+        )
+          throw new Error(
+            `Referencia sin resolver: deployment.id en ${field}. El acceso de publicación necesita un destino definido antes de generar runtime.`,
+          );
+        let remaining = resolved.replace(/\$\{secret\.[a-zA-Z0-9_.-]+\}/g, '');
+        if (context.pendingDeployment === true)
+          remaining = remaining.replace(/\$\{deployment\.id\}/g, '');
+        if (remaining.includes('${'))
+          throw new Error(`Referencia sin resolver o incompleta en ${field || 'configuración'}`);
       }
-      if (!/^(environment|project\.name|paths\.privateDir|resources\.[a-zA-Z0-9_.]+)$/.test(key))
-        throw new Error(`Referencia no permitida: ${key}`);
-      let result: unknown = context;
-      for (const part of key.split('.')) result = isMap(result) ? result[part] : undefined;
-      if (typeof result !== 'string') throw new Error(`Referencia sin resolver: ${key}`);
-      return result;
-    });
-  if (Array.isArray(value))
-    return value.map((item, index) =>
-      resolveReferences(item, context, preserveSecrets, `${path}.${index}`),
-    );
-  if (isMap(value))
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [
-        k,
-        resolveReferences(v, context, preserveSecrets, path ? `${path}.${k}` : k),
-      ]),
-    );
-  return value;
+      return resolved;
+    }
+    if (Array.isArray(item))
+      return item.map((entry, index) => visit(entry, `${field}.${index}`, stack, validate));
+    if (isMap(item))
+      return Object.fromEntries(
+        Object.entries(item).map(([key, entry]) => [
+          key,
+          visit(entry, field ? `${field}.${key}` : key, stack, validate),
+        ]),
+      );
+    return item;
+  }
+  return visit(value, path, []);
 }
 export type LoadOptions = {
   rootDir?: string;
@@ -277,7 +412,33 @@ export type LoadOptions = {
   previewPrivateDir?: string;
   includeMount?: boolean;
   runtimeFile?: string;
+  /** Internal launcher preview path; never accepted from editable YAML layers. */
+  runtimeSecretsFile?: string;
+  deploymentId?: string;
+  /** Editor only: keep deployment.id symbolic until generation. */
+  pendingDeployment?: boolean;
 };
+export function derivedBasePath(publicUrl: unknown): string {
+  if (publicUrl === undefined) return '/';
+  if (typeof publicUrl !== 'string')
+    throw new Error('Configuración inválida: app.publicUrl: invalid_type');
+  try {
+    return normalizeBasePath(new URL(publicUrl).pathname) || '/';
+  } catch {
+    throw new Error('Configuración inválida: app.publicUrl: URL o ruta inválida');
+  }
+}
+function derivedAppValues(publicUrl: unknown, apiPath: unknown) {
+  if (apiPath !== '/api') throw new Error('Configuración inválida: app.apiPath: invalid_value');
+  if (typeof publicUrl === 'string' && publicUrl.includes('${secret.'))
+    throw new Error('Referencia de secreto no admitida en app.publicUrl');
+  const basePath = derivedBasePath(publicUrl);
+  return {
+    basePath,
+    apiBase: `${basePath === '/' ? '' : basePath}${apiPath}`,
+    ...(typeof publicUrl === 'string' ? { origin: new URL(publicUrl).origin } : {}),
+  };
+}
 export function loadLayers(options: LoadOptions = {}) {
   const env = options.env ?? process.env;
   const rootDir = resolve(options.rootDir ?? env.WEB_TEMPLATE_ROOT ?? process.cwd());
@@ -288,7 +449,7 @@ export function loadLayers(options: LoadOptions = {}) {
   const destination = z
     .enum(['local', 'dinahosting', 'aws'])
     .parse(options.destination ?? env.WEB_TEMPLATE_DESTINATION ?? 'local');
-  const privateDir = resolve(
+  let privateDir = resolve(
     options.privateDir ??
       env.WEB_TEMPLATE_PRIVATE_DIR ??
       (destination === 'local'
@@ -296,15 +457,29 @@ export function loadLayers(options: LoadOptions = {}) {
         : resolve(rootDir, '.local', environment, destination)),
   );
   let raw: unknown = {};
+  let deploymentId = options.deploymentId;
+  if (deploymentId !== undefined && !z.string().uuid().safeParse(deploymentId).success)
+    throw new Error('Configuración inválida: deployment.id: identificador inválido');
+  const privateFile = options.privateFile ?? env.WEB_TEMPLATE_PRIVATE_CONFIG;
   const readLayer = (path: string, optional = false): Map => {
+    let value: unknown;
     if (!options.layerContents || !Object.hasOwn(options.layerContents, path))
-      return yaml(path, optional);
-    const content = options.layerContents[path];
-    if (content === null && optional) return {};
-    if (typeof content !== 'string') throw new Error(`Falta capa obligatoria: ${path}`);
-    const value: unknown = parse(content, { maxAliasCount: 0 });
+      value = yaml(path, optional);
+    else {
+      const content = options.layerContents[path];
+      if (content === null && optional) return {};
+      if (typeof content !== 'string') throw new Error(`Falta capa obligatoria: ${path}`);
+      value = parse(content, { maxAliasCount: 0 });
+    }
     assertSafe(value);
     if (!isMap(value)) throw new Error('Se requiere un mapa YAML');
+    assertEditableConfiguration(
+      value,
+      destination,
+      path,
+      path.startsWith(resolve(rootDir, 'config/deployments') + sep) ||
+        Boolean(privateFile && path === resolve(privateFile)),
+    );
     return value;
   };
   const runtimeFile = options.runtimeFile ?? env.WEB_TEMPLATE_RUNTIME_CONFIG;
@@ -314,9 +489,32 @@ export function loadLayers(options: LoadOptions = {}) {
       ? yaml(resolve(rootDir, runtimeFile))
       : (JSON.parse(runtimeJSON!) as Map);
     assertSafe(snapshot);
+    let snapshotDeployment: {
+      environment?: 'dev' | 'main';
+      destination?: 'local' | 'dinahosting' | 'aws';
+      id?: string;
+    } = {};
+    if (snapshot.deployment !== undefined) {
+      const metadata = z
+        .object({
+          environment: environmentSchema.optional(),
+          destination: z.enum(['local', 'dinahosting', 'aws']).optional(),
+          id: z.string().uuid().optional(),
+        })
+        .strict()
+        .safeParse(snapshot.deployment);
+      if (!metadata.success || (deploymentId && deploymentId !== metadata.data.id))
+        throw new Error(
+          'Configuración inválida: deployment.id: metadatos inválidos o incompatibles',
+        );
+      deploymentId = metadata.data.id;
+      snapshotDeployment = metadata.data;
+    }
     if (
-      snapshot.environment !== environment ||
-      snapshot.destination !== destination ||
+      (snapshotDeployment.environment ?? snapshot.environment) !== environment ||
+      (snapshotDeployment.destination ?? snapshot.destination) !== destination ||
+      (snapshot.environment !== undefined && snapshot.environment !== environment) ||
+      (snapshot.destination !== undefined && snapshot.destination !== destination) ||
       !isMap(snapshot.configuration)
     )
       throw new Error('La configuración efectiva pertenece a otro entorno/destino');
@@ -333,16 +531,41 @@ export function loadLayers(options: LoadOptions = {}) {
         !path.includes(`${resolve(rootDir, 'config/deployments')}`)
       )
         raw = mergeLayers(raw, readLayer(path, optional));
-  const privateFile = options.privateFile ?? env.WEB_TEMPLATE_PRIVATE_CONFIG;
   if (privateFile && !runtimeFile && !runtimeJSON)
     raw = mergeLayers(raw, readLayer(resolve(privateFile), Boolean(options.layerContents)));
   if (!isMap(raw)) throw new Error('Configuración inválida');
-  const project = z.object({ name: slugSchema }).parse(raw.project);
+  if (raw.deployment !== undefined && !isMap(raw.deployment))
+    throw new Error('Configuración inválida: deployment: invalid_type');
   let catalog = options.catalog;
   if (!catalog && env.WEB_TEMPLATE_RESOURCES)
     catalog = JSON.parse(env.WEB_TEMPLATE_RESOURCES) as Map;
   if (!catalog && env.WEB_TEMPLATE_RESOURCES_FILE)
     catalog = yaml(resolve(env.WEB_TEMPLATE_RESOURCES_FILE));
+  const context: Map = {
+    environment,
+    project: raw.project,
+    paths: { privateDir: options.previewPrivateDir ?? privateDir },
+    resources: catalog?.resources ?? {},
+    deployment: { environment, destination, id: deploymentId },
+    pendingDeployment: options.pendingDeployment === true && !deploymentId,
+    config: {
+      ...raw,
+      deployment: {
+        ...(isMap(raw.deployment) ? raw.deployment : {}),
+        environment,
+        destination,
+        ...(deploymentId
+          ? { id: deploymentId }
+          : options.pendingDeployment
+            ? { id: '${deployment.id}' }
+            : {}),
+      },
+    },
+  };
+  const project = z
+    .object({ name: slugSchema })
+    .parse(resolveReferences(raw.project, context, false, 'project'));
+  context.project = project;
   if (
     catalog &&
     (catalog.project !== project.name ||
@@ -350,6 +573,64 @@ export function loadLayers(options: LoadOptions = {}) {
       catalog.destination !== destination)
   )
     throw new Error('El catálogo pertenece a otro proyecto/entorno/destino');
+  if (
+    ['local', 'dinahosting'].includes(destination) &&
+    !runtimeFile &&
+    !runtimeJSON &&
+    isMap(raw.services) &&
+    isMap(raw.services.secrets) &&
+    resolveReferences(
+      raw.services.secrets.provider,
+      context,
+      false,
+      'services.secrets.provider',
+    ) === 'file'
+  )
+    raw.services.secrets.file =
+      options.runtimeSecretsFile ??
+      (destination === 'dinahosting'
+        ? '.local/secrets.enc.json'
+        : posix.join('.local', environment, destination, 'secrets.enc.json'));
+  if (
+    destination === 'dinahosting' &&
+    isMap(raw.app) &&
+    typeof raw.app.homeDir === 'string' &&
+    !options.privateDir &&
+    !env.WEB_TEMPLATE_PRIVATE_DIR
+  ) {
+    context.paths = { privateDir: '${config.app.homeDir}/.local' };
+    const home = resolveReferences(raw.app.homeDir, context, false, 'app.homeDir') as string;
+    if (typeof home !== 'string')
+      throw new Error('Configuración inválida: app.homeDir: invalid_type');
+    privateDir = options.previewRoot ? posix.resolve(home, '.local') : resolve(home, '.local');
+    context.paths = { privateDir: privateDir };
+  }
+  if (isMap(raw.app)) {
+    const derived = derivedAppValues(
+      resolveReferences(raw.app.publicUrl, context, false, 'app.publicUrl'),
+      raw.app.apiPath === undefined
+        ? '/api'
+        : resolveReferences(raw.app.apiPath, context, false, 'app.apiPath'),
+    );
+    for (const [field, value] of Object.entries(derived)) {
+      if ((runtimeFile || runtimeJSON) && raw.app[field] !== undefined && raw.app[field] !== value)
+        throw new Error(
+          `Configuración inválida: app.${field}: el snapshot no coincide con app.publicUrl y app.apiPath`,
+        );
+      raw.app[field] = value;
+    }
+  }
+  raw.deployment = {
+    ...(isMap(raw.deployment) ? raw.deployment : {}),
+    environment,
+    destination,
+    ...(deploymentId
+      ? { id: deploymentId }
+      : options.pendingDeployment
+        ? { id: '${deployment.id}' }
+        : {}),
+  };
+  if (isMap(context.config)) context.config.deployment = raw.deployment;
   return {
     raw,
     project,
@@ -357,12 +638,8 @@ export function loadLayers(options: LoadOptions = {}) {
     destination,
     rootDir,
     privateDir,
-    context: {
-      environment,
-      project,
-      paths: { privateDir: options.previewPrivateDir ?? privateDir },
-      resources: catalog?.resources ?? {},
-    },
+    context,
+    deploymentId: deploymentId ?? (options.pendingDeployment ? '${deployment.id}' : undefined),
   };
 }
 export function loadConfig(options: LoadOptions = {}): Config {
@@ -374,13 +651,40 @@ export function loadConfig(options: LoadOptions = {}): Config {
       `Configuración inválida: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.code}`).join('; ')}`,
     );
   const c = parsed.data;
-  const unifiedFile = (options.env ?? process.env).WEB_TEMPLATE_UNIFIED_SECRETS_FILE;
-  if (c.services.secrets.provider === 'file' && loaded.destination === 'local' && unifiedFile)
-    c.services.secrets.file = unifiedFile;
+  if (loaded.destination === 'dinahosting') {
+    if (
+      !c.app.homeDir ||
+      !(options.previewRoot
+        ? posix.isAbsolute(c.app.homeDir)
+        : isAbsolute(c.app.homeDir) || posix.isAbsolute(c.app.homeDir)) ||
+      /[\x00-\x1f]/.test(c.app.homeDir) ||
+      c.app.homeDir.split(/[\\/]/).some((part) => part === '.' || part === '..')
+    )
+      throw new Error(
+        'Configuración inválida: app.homeDir: Dinahosting requiere un directorio absoluto del servidor, sin segmentos relativos',
+      );
+  } else if (c.app.homeDir !== undefined)
+    throw new Error('Configuración inválida: app.homeDir: solo se admite en Dinahosting');
+  const storageRoot = loaded.destination === 'dinahosting' ? c.app.homeDir! : loaded.rootDir;
+  const storagePath = (path: string) =>
+    options.previewRoot ? posix.resolve(storageRoot, path) : resolve(storageRoot, path);
+  if (
+    loaded.destination === 'dinahosting' &&
+    c.services.secrets.provider === 'file' &&
+    (posix.isAbsolute(c.services.secrets.file) ||
+      /[\\:]/.test(c.services.secrets.file) ||
+      posix.normalize(c.services.secrets.file) !== c.services.secrets.file ||
+      c.services.secrets.file.split('/').some((part) => part === '..'))
+  )
+    throw new Error(
+      'Configuración inválida: services.secrets.file: debe ser una ruta relativa dentro del directorio de despliegue Dinahosting.',
+    );
+  if (c.services.secrets.provider === 'file')
+    c.services.secrets.file = storagePath(c.services.secrets.file);
   if (c.services.files.provider === 'local' && !c.services.files.directory.includes('${secret.'))
-    c.services.files.directory = options.previewRoot
-      ? posix.resolve(options.previewRoot, c.services.files.directory)
-      : resolve(loaded.rootDir, c.services.files.directory);
+    c.services.files.directory = storagePath(c.services.files.directory);
+  if (c.services.database.provider === 'nedb' && !c.services.database.file.includes('${secret.'))
+    c.services.database.file = storagePath(c.services.database.file);
   const base = normalizeBasePath(c.app.basePath);
   const url = new URL(c.app.publicUrl);
   if (
@@ -407,12 +711,8 @@ export function loadConfig(options: LoadOptions = {}): Config {
   return {
     ...c,
     ...{
-      environment: loaded.environment,
-      destination: loaded.destination,
       rootDir: loaded.rootDir,
       privateDir: loaded.privateDir,
-      apiBase: `${base}/api`,
-      origin: url.origin,
     },
     app: { ...c.app, basePath: base || '/', publicUrl: url.href.replace(/\/$/, '') },
   };
@@ -426,6 +726,8 @@ export function loadBuildConfig(options: LoadOptions = {}) {
     privateFile: undefined,
     catalog: undefined,
     runtimeFile: undefined,
+    deploymentId: undefined,
+    pendingDeployment: false,
     env: {
       ...(options.env ?? process.env),
       WEB_TEMPLATE_PRIVATE_CONFIG: undefined,
@@ -447,7 +749,12 @@ export function loadBuildConfig(options: LoadOptions = {}) {
 }
 export function loadInfrastructure(options: LoadOptions = {}) {
   const loaded = loadLayers({ ...options, destination: 'aws' });
-  return { ...loaded, infrastructure: infrastructureSchema.parse(loaded.raw.infrastructure) };
+  return {
+    ...loaded,
+    infrastructure: infrastructureSchema.parse(
+      resolveReferences(loaded.raw.infrastructure, loaded.context, false, 'infrastructure'),
+    ),
+  };
 }
 /** Deployment constraints shared by CDK and the configuration editor. No AWS calls. */
 export function loadAwsDeployment(options: LoadOptions = {}) {
@@ -473,6 +780,7 @@ export function loadAwsDeployment(options: LoadOptions = {}) {
     throw new Error(
       'El prefijo proyecto-entorno supera 32 caracteres: elige un nombre Unix más corto.',
     );
+  c.raw.app = resolveReferences(c.raw.app, c.context, false, 'app');
   const rawApp = z.object({ publicUrl: z.url(), basePath: z.string() }).parse(c.raw.app);
   const publicUrl = new URL(rawApp.publicUrl);
   if (
@@ -496,10 +804,10 @@ export function loadAwsDeployment(options: LoadOptions = {}) {
 export function publicConfig(c: Config) {
   return {
     project: c.project.name,
-    environment: c.environment,
-    destination: c.destination,
+    environment: c.deployment.environment,
+    destination: c.deployment.destination,
     basePath: c.app.basePath,
-    apiBase: c.apiBase,
+    apiBase: c.app.apiBase,
     authProvider: c.services.auth.provider,
   };
 }

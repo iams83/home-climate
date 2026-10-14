@@ -23,6 +23,7 @@ const assets = new Map([
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.ts', 'text/javascript; charset=utf-8']],
   ['/local.js', ['local.ts', 'text/javascript; charset=utf-8']],
+  ['/plan-runner.js', ['plan-runner.ts', 'text/javascript; charset=utf-8']],
   ['/dinahosting.js', ['dinahosting.ts', 'text/javascript; charset=utf-8']],
   ['/terminal.js', ['terminal.ts', 'text/javascript; charset=utf-8']],
   ['/vault.js', ['vault.ts', 'text/javascript; charset=utf-8']],
@@ -143,11 +144,11 @@ export function createAssistantServer(options = {}) {
         const c = effective.config;
         return {
           project: c.project.name,
-          environment: c.environment,
+          environment: c.deployment.environment,
           providers: Object.fromEntries(
             Object.entries(c.services).map(([name, value]) => [name, value.provider]),
           ),
-          requiredSecrets: collectSecretReferences(runtimeSnapshot(c).configuration),
+          requiredSecrets: collectSecretReferences(snapshotFor(c).configuration),
         };
       },
       guard: (step) => {
@@ -183,6 +184,17 @@ export function createAssistantServer(options = {}) {
   const runtimeConfiguration = createRuntimeConfiguration({
     root,
     remote,
+    previewDeploymentId: async (destination, state, config) => {
+      if (destination === 'dinahosting')
+        return stagedRuntime?.signature === runtimeSignature(config, destination, state)
+          ? stagedRuntime.generation
+          : undefined;
+      if (destination !== 'local') return undefined;
+      return controller.previewDeploymentId?.(
+        state.environment,
+        digest(runtimeSignature(config, destination, state)),
+      );
+    },
     guard: () => {
       localGuard();
       if (controller.activity?.().busy || controller.activity?.().running)
@@ -193,10 +205,11 @@ export function createAssistantServer(options = {}) {
   });
   const runtimeExports = new Map();
   let stagedRuntime;
+  const snapshotFor = (config) => runtimeSnapshot(config);
   const runtimeSignature = (config, destination, state) =>
     stringify({
       context: state.context,
-      configuration: runtimeSnapshot(config),
+      configuration: snapshotFor(config),
       deployment: config.deployment || null,
       profile: runtimeConfiguration.profile(destination, state.environment),
     });
@@ -206,10 +219,17 @@ export function createAssistantServer(options = {}) {
       return;
     }
     const c = result.config;
-    if (destination === 'dinahosting' && remote.runtimeConfiguration)
+    const uri = runtimeConfiguration.profile(destination, state.environment)['sftp.uri'];
+    if (destination === 'dinahosting' && remote.runtimeConfiguration && uri)
       remote.runtimeConfiguration({
         url: c.app.publicUrl,
-        secretFile: c.services.secrets.provider === 'file' ? c.services.secrets.file : undefined,
+        secretFile:
+          c.services.secrets.provider === 'file'
+            ? posix.resolve(
+                parseSftpUri(uri).remoteDir,
+                runtimeSnapshot(c).configuration.services.secrets.file,
+              )
+            : undefined,
         fileSecrets: c.services.secrets.provider === 'file',
       });
   }
@@ -342,9 +362,13 @@ export function createAssistantServer(options = {}) {
                 'La generación del runtime requiere Local o Dinahosting con provider: file. La publicación AWS sigue pendiente.',
                 400,
               );
-            const snapshot = runtimeSnapshot(effective.config);
-            checkRuntimeReferences(snapshot.configuration);
             const generation = randomUUID();
+            const generated = await runtimeConfiguration.effective(body.destination, state, {
+              deploymentId: generation,
+            });
+            if (!generated.valid) throw new LocalError(generated.errors.join(' '), 409);
+            const snapshot = snapshotFor(generated.config);
+            checkRuntimeReferences(snapshot);
             const paths =
               body.destination === 'local'
                 ? generationPaths(root, state.environment, generation)
@@ -355,9 +379,7 @@ export function createAssistantServer(options = {}) {
                     const directory = posix.join(
                       connection.remoteDir,
                       '.local',
-                      state.environment,
-                      'dinahosting',
-                      'deployments',
+                      'runtime',
                       generation,
                     );
                     return {
@@ -365,7 +387,15 @@ export function createAssistantServer(options = {}) {
                       secretFile: posix.join(directory, 'secrets.enc.json'),
                     };
                   })();
-            snapshot.configuration.services.secrets.file = paths.secretFile;
+            snapshot.configuration.services.secrets.file =
+              body.destination === 'local'
+                ? paths.secretFile
+                : posix.relative(
+                    parseSftpUri(
+                      runtimeConfiguration.profile(body.destination, state.environment)['sftp.uri'],
+                    ).remoteDir,
+                    paths.secretFile,
+                  );
             const names = collectSecretReferences(snapshot.configuration);
             const template = {
               generation,
@@ -375,7 +405,18 @@ export function createAssistantServer(options = {}) {
               yaml: stringify(snapshot),
               names,
               runtimeFile: paths.runtimeFile,
-              secretFile: snapshot.configuration.services.secrets.file,
+              ...(body.destination === 'dinahosting'
+                ? {
+                    serverRuntimeFile: posix.join(
+                      generated.config.app.homeDir,
+                      '.local',
+                      'runtime',
+                      generation,
+                      'runtime.yaml',
+                    ),
+                  }
+                : {}),
+              secretFile: paths.secretFile,
               keyEnv: snapshot.configuration.services.secrets.keyEnv,
             };
             runtimeExports.clear();
@@ -434,7 +475,7 @@ export function createAssistantServer(options = {}) {
             runtimeExports.delete(body.reference);
             result = {
               generation: prepared.template.generation,
-              runtimeFile: prepared.template.runtimeFile,
+              runtimeFile: prepared.template.serverRuntimeFile ?? prepared.template.runtimeFile,
               keyEnv: prepared.template.keyEnv,
               count: prepared.template.names.length,
             };
@@ -493,7 +534,14 @@ export function createAssistantServer(options = {}) {
                 ),
               ),
             });
-            await adoptRuntime(body.destination, state, effective);
+            await adoptRuntime(
+              body.destination,
+              state,
+              body.destination === 'dinahosting' &&
+                effective.config?.deployment.id !== '${deployment.id}'
+                ? await runtimeConfiguration.effective(body.destination, state)
+                : effective,
+            );
             delete effective.config;
             delete effective.files;
             result = { ...result, ...effective };
@@ -583,7 +631,10 @@ export function createAssistantServer(options = {}) {
                 password: connection.password,
                 secretFile:
                   effective.valid && effective.config.services.secrets.provider === 'file'
-                    ? effective.config.services.secrets.file
+                    ? posix.resolve(
+                        connection.remoteDir,
+                        runtimeSnapshot(effective.config).configuration.services.secrets.file,
+                      )
                     : posix.join(privateDir, 'secrets.enc.json'),
                 configurationReady:
                   effective.valid &&
@@ -625,7 +676,7 @@ export function createAssistantServer(options = {}) {
           remote.forget();
           json(200, { ok: true });
         } else if (path === '/api/dinahosting/run') {
-          fields(body, ['step', 'confirmation', 'plan']);
+          fields(body, ['step', 'confirmation', 'plan', 'generation', 'password']);
           if (body.confirmation !== undefined && body.confirmation !== 'confirmed')
             throw new LocalError('Confirmación inválida.', 400);
           json(202, { job: remote.launch(body.step, body) });

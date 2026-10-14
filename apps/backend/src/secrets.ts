@@ -41,7 +41,12 @@ export async function resolveRuntimeConfiguration(
     )) as Config['services']),
   };
   if (services.files.provider === 'local')
-    services.files.directory = resolve(config.rootDir, services.files.directory);
+    services.files.directory = resolve(
+      config.app.homeDir ?? config.rootDir,
+      services.files.directory,
+    );
+  if (services.database.provider === 'nedb')
+    services.database.file = resolve(config.app.homeDir ?? config.rootDir, services.database.file);
   return { ...config, services };
 }
 const valuesSchema = z.record(z.string().regex(/^[a-zA-Z0-9_.-]+$/), z.string().min(1));

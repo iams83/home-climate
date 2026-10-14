@@ -38,12 +38,12 @@ try {
   process.stdout.write(
     JSON.stringify({
       project: c.project.name,
-      environment: c.environment,
+      environment: c.deployment.environment,
       url: c.app.publicUrl,
       host: c.runtime.host,
       port: c.runtime.port,
       basePath: c.app.basePath,
-      apiBase: c.apiBase,
+      apiBase: c.app.apiBase,
       paths: configurationPaths(c, { env: process.env }),
       providers: {
         auth: c.services.auth.provider,

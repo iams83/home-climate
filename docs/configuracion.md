@@ -20,15 +20,15 @@ Cada nivel contiene lo que conoce su ámbito:
 
 | Fichero                                       | Contenido inicial                                                                                                                                      |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `config/base.yaml`                            | Versión de esquema, proyecto, ruta API y montaje raíz predeterminado.                                                                                  |
+| `config/base.yaml`                            | Versión de esquema, proyecto y ruta API.                                                                                                               |
 | `config/environments/{dev,main}.yaml`         | Política de sesión independiente del destino; ambos conservan ocho horas.                                                                              |
 | `config/destinations/local.yaml`              | Node, NeDB, disco, sobre cifrado y Google; parámetros completos.                                                                                       |
 | `config/destinations/dinahosting.yaml`        | Passenger, MySQL/MariaDB, disco, sobre cifrado y Google; base parametrizada por proyecto/entorno.                                                      |
 | `config/destinations/aws.yaml`                | Lambda, DynamoDB, S3, Secrets Manager y Cognito; referencias al catálogo, cuenta/región, zona, repositorio y herramientas comunes.                     |
-| `config/deployments/<entorno>/<destino>.yaml` | URL y montaje de cada instalación; retornos adicionales Cognito en AWS. Las seis combinaciones están incluidas.                                        |
+| `config/deployments/<entorno>/<destino>.yaml` | URL y directorio app.homeDir de Dinahosting; retornos adicionales Cognito en AWS. Las seis combinaciones están incluidas.                              |
 | YAML privado seleccionado                     | Particularidades de la instalación: ID OAuth público, base asignada, URL/montaje o rutas reales. Los valores secretos pertenecen al sobre del runtime. |
 
-Los montajes Dinahosting dev/main están preparados para esta instalación; confirma sus rutas según [la guía del destino](dinahosting.md). AWS conserva marcadores públicos pendientes de personalizar y obtiene los identificadores reales del catálogo. Local utiliza la misma URL en ambas ramas porque ejecuta el checkout actual. El montaje es opcional si otra capa proporciona la URL; una mezcla sin URL válida falla.
+Los montajes Dinahosting dev/main están preparados para esta instalación; confirma sus rutas según [la guía del destino](dinahosting.md). AWS conserva marcadores públicos pendientes de personalizar y obtiene los identificadores reales del catálogo. Local utiliza la misma URL en ambas ramas porque ejecuta el checkout actual. El montaje es opcional si otra capa proporciona la URL y, en Dinahosting, app.homeDir; una mezcla sin URL válida falla.
 
 Los mapas se combinan; las listas y escalares se sustituyen. Si cambia `provider`, se reemplaza todo ese bloque: hay que aportar los campos del nuevo proveedor. Se resuelven referencias y se valida el resultado compuesto con un esquema estricto. Los campos desconocidos producen errores con ruta/código, sin imprimir su valor. CDK valida la parte de infraestructura por separado antes de disponer del catálogo.
 
@@ -61,28 +61,34 @@ Las opciones explícitas de `loadConfig/loadLayers` prevalecen sobre las variabl
 
 ## Variables de proceso
 
-No hay carga automática de `.env`. Define las variables en la terminal, Passenger o el mecanismo del despliegue.
+No hay carga automática de `.env`. Define las variables en la terminal, Passenger o el mecanismo del despliegue. Bajo Passenger, `start.cjs` exige destino y snapshot explícitos; el plan Dinahosting [configura SetEnv automáticamente por SFTP](dinahosting.md#crear-y-publicar-el-paquete) antes del reinicio manual.
 
-| Variable                             | Función y valor por defecto                                                                                                               |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `WEB_TEMPLATE_ROOT`                  | Raíz donde se busca `config/`; el cargador usa cwd si no se define. `start.cjs` la fija al directorio del paquete                         |
-| `WEB_TEMPLATE_ENVIRONMENT`           | Opcional para CI/pruebas; rama Git en local, archivo `ENVIRONMENT` en paquetes                                                            |
-| `WEB_TEMPLATE_DESTINATION`           | `local` por defecto; admite `local/dinahosting/aws`                                                                                       |
-| `WEB_TEMPLATE_PRIVATE_DIR`           | Raíz privada; por defecto `<raíz>/.local/local` para local; `<raíz>/.local/<entorno>/<destino>` para los demás destinos                   |
-| `WEB_TEMPLATE_PRIVATE_CONFIG`        | Archivo YAML privado explícito; no se lee solo por estar en la raíz privada                                                               |
-| `WEB_TEMPLATE_RUNTIME_CONFIG`        | Snapshot YAML de runtime; sustituye las capas y comprueba destino/entorno. Passenger lo selecciona al activar una generación.             |
-| `WEB_TEMPLATE_RUNTIME_CONFIGURATION` | Snapshot JSON equivalente, suministrado a Lambda por CDK.                                                                                 |
-| `WEB_TEMPLATE_UNIFIED_SECRETS_FILE`  | Compatibilidad para seleccionar el sobre central con `file`; el launcher no la entrega al servidor cuando usa una generación.             |
-| `WEB_TEMPLATE_SECRETS_KEY`           | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                                          |
-| `WEB_TEMPLATE_NEW_SECRETS_KEY`       | Nueva clave para la operación `secrets -- rekey`                                                                                          |
-| `WEB_TEMPLATE_RESOURCES`             | Catálogo JSON; prevalece sobre la variable de archivo                                                                                     |
-| `WEB_TEMPLATE_RESOURCES_FILE`        | Ruta de catálogo YAML/JSON                                                                                                                |
-| `APP_REVISION`                       | Revisión explícita para CI/pruebas; sin ella el build captura SHA Git y `-dirty`. El runtime valida que coincida con la revisión guardada |
-| `WEB_TEMPLATE_RUN_MYSQL_TESTS`       | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor                              |
+| Variable                             | Función y valor por defecto                                                                                                                                                                                                                                                     |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEB_TEMPLATE_ROOT`                  | Raíz donde se busca `config/`; el cargador usa cwd si no se define. `start.cjs` la fija al directorio del paquete                                                                                                                                                               |
+| `WEB_TEMPLATE_ENVIRONMENT`           | Opcional para CI/pruebas; rama Git en local, archivo `ENVIRONMENT` en paquetes                                                                                                                                                                                                  |
+| `WEB_TEMPLATE_DESTINATION`           | `local` por defecto; admite `local/dinahosting/aws`                                                                                                                                                                                                                             |
+| `WEB_TEMPLATE_PRIVATE_DIR`           | Raíz privada; por defecto `<raíz>/.local/local` para local; `<app.homeDir>/.local` en Dinahosting; `<raíz>/.local/<entorno>/aws` en AWS                                                                                                                                         |
+| `WEB_TEMPLATE_PRIVATE_CONFIG`        | Archivo YAML privado explícito; no se lee solo por estar en la raíz privada                                                                                                                                                                                                     |
+| `WEB_TEMPLATE_RUNTIME_CONFIG`        | Snapshot YAML de runtime; sustituye las capas y comprueba destino/entorno. Passenger lo selecciona al activar una generación.                                                                                                                                                   |
+| `WEB_TEMPLATE_RUNTIME_CONFIGURATION` | Snapshot JSON equivalente, suministrado a Lambda por CDK.                                                                                                                                                                                                                       |
+| `WEB_TEMPLATE_SECRETS_KEY`           | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                                                                                                                                                                                |
+| `WEB_TEMPLATE_SECRETS_KEY_FILE`      | Fichero JSON privado `{keyEnv, password}` leído por `start.cjs`; inyecta la clave directamente en el proveedor file sin modificar process.env y prevalece sobre una variable de clave anterior. El plan Dinahosting lo genera con permisos 0600; .htaccess solo guarda su ruta. |
+| `WEB_TEMPLATE_NEW_SECRETS_KEY`       | Nueva clave para la operación `secrets -- rekey`                                                                                                                                                                                                                                |
+| `WEB_TEMPLATE_RESOURCES`             | Catálogo JSON; prevalece sobre la variable de archivo                                                                                                                                                                                                                           |
+| `WEB_TEMPLATE_RESOURCES_FILE`        | Ruta de catálogo YAML/JSON                                                                                                                                                                                                                                                      |
+| `APP_REVISION`                       | Revisión explícita para CI/pruebas; sin ella el build captura SHA Git y `-dirty`. El runtime valida que coincida con la revisión guardada                                                                                                                                       |
+| `WEB_TEMPLATE_RUN_MYSQL_TESTS`       | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor                                                                                                                                                                    |
 
-Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas seleccionadas en variables se resuelven desde el cwd, no automáticamente desde `WEB_TEMPLATE_ROOT`. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`. En local esa raíz, el sobre cifrado y `files/` se comparten entre ramas; las bases NeDB conservan nombres distintos por entorno. Una ruta privada explícita sigue prevaleciendo sobre el valor por defecto.
+Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas de directorio privado, YAML privado y catálogo seleccionadas en variables se resuelven desde el cwd; el snapshot relativo parte de `WEB_TEMPLATE_ROOT`. Se recomienda seleccionar todas estas rutas como absolutas. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`. En local la raíz privada y `files/` se comparten entre ramas; las bases NeDB y los sobres de runtime se distinguen por entorno. Una ruta explícita para los datos sigue prevaleciendo sobre su valor por defecto.
 
-`services.files.directory` del proveedor `local` admite rutas relativas y absolutas. Las relativas se resuelven desde `rootDir` (`WEB_TEMPLATE_ROOT`, fijado por `start.cjs` a la raíz de la aplicación), no desde el cwd ni desde el directorio del YAML privado. Por ejemplo, `../private/${environment}/files` coloca los ficheros en un directorio hermano; `/home/USUARIO/private/dev/files` en Linux o `C:/datos/proyecto/dev/files` en Windows son rutas absolutas. Un directorio absoluto compartido por dos instalaciones comparte también sus ficheros: configura uno distinto por entorno y mantén los datos fuera del paquete/público.
+En Dinahosting, `app.homeDir` es obligatorio y absoluto: el directorio que ve el proceso Node/Passenger, equivalente a la carpeta de `deployment.url` vista por SFTP. Pueden tener nombres distintos si SFTP restringe su raíz. Se declara solo en Montaje o YAML privado; no se lee al compilar. Las rutas relativas de almacenamiento (`services.files.directory`, NeDB y el sobre cifrado) se resuelven desde `app.homeDir`, independientemente del cwd o de dónde esté el paquete. En Local parten de `rootDir` (`WEB_TEMPLATE_ROOT`). Las rutas de las capas YAML siguen partiendo de la raíz del proyecto.
+
+Los directorios de ficheros y NeDB admiten rutas absolutas para datos externos. El valor inicial Dinahosting para ficheros es `.local/files`; `${paths.privateDir}` equivale por defecto a `<app.homeDir>/.local`. Una ruta absoluta idéntica en dos instalaciones comparte datos: utiliza otra por entorno.
+
+En Local, `services.secrets.file` es calculado y de solo lectura: declararlo en Base, Entorno, Destino, Montaje o YAML privado produce un error, incluso si otra capa lo reemplaza o se declara el mismo valor. El resultado efectivo del launcher muestra `.local/<entorno>/local/deployments/${deployment.id}/secrets.enc.json`; al generar `runtime.yaml`, se fija el UUID concreto. El snapshot es la entrada que admite ese campo para ejecutar el servidor. Sin snapshot, el arranque manual calcula `.local/<entorno>/local/secrets.enc.json`. Ninguna de estas rutas apunta al almacén unificado `.local/local/secrets.enc.json`; la antigua variable `WEB_TEMPLATE_UNIFIED_SECRETS_FILE` ya no selecciona un sobre.
+
+En Dinahosting se aplica la misma regla de solo lectura y rechazo en las cinco capas. El resultado efectivo muestra `.local/runtime/${deployment.id}/secrets.enc.json`; el snapshot sustituye el marcador por el UUID. La ruta es relativa a `app.homeDir` y no admite rutas absolutas ni salidas de ese directorio. La transferencia la sitúa bajo la carpeta SFTP equivalente. Sin snapshot, el cargador calcula `.local/secrets.enc.json` dentro de `app.homeDir`. El launcher muestra para `WEB_TEMPLATE_RUNTIME_CONFIG` la ruta absoluta que ve Passenger, aunque sea distinta de SFTP.
 
 El build conserva entorno/revisión para frontend y backend; cambiarlos exige recompilar. El HTML solo incorpora identidad pública, sin secretos ni catálogo. Consulta el [contrato de revisión y smoke](deployment/README.md#revisión-que-se-publica) para selección Git, CI y paquetes sin Git.
 
@@ -96,7 +102,6 @@ project:
   name: web-template-project
 app:
   publicUrl: http://localhost:3000
-  basePath: /
   apiPath: /api
   sessionSeconds: 28800
 runtime:
@@ -107,7 +112,7 @@ runtime:
 
 Este fragmento muestra los campos comunes; un perfil completo también necesita `services`. El nombre comienza por letra minúscula y admite letras, números y guiones separadores, hasta 32 caracteres. Para AWS con dev/main usa **hasta 27**: el prefijo proyecto-entorno no puede superar 32.
 
-`publicUrl` incluye exactamente `basePath`, sin credenciales, consulta ni fragmento. HTTP solo se admite para localhost, 127.0.0.1 y [::1]. Un montaje `/demo` implica URL `https://dominio/demo` y API `/demo/api`; `apiPath` es siempre `/api`. CDK exige HTTPS, dominio esperado y montaje en raíz para AWS.
+`app.basePath` es calculado y de solo lectura en todos los destinos: se deriva del pathname de `app.publicUrl`, sin barra final, con `/` para raíz. Declararlo en cualquiera de las cinco capas falla aunque coincida; un snapshot debe mantener el valor derivado. Sin URL en las capas de compilación, el build usa raíz; Node adapta la base de assets al montaje del runtime. `publicUrl` no admite credenciales, consulta ni fragmento. HTTP solo se admite para localhost, 127.0.0.1 y [::1]. Un montaje `/demo` implica URL `https://dominio/demo` y API `/demo/api`; `apiPath` es siempre `/api`. CDK exige HTTPS, dominio esperado y montaje en raíz para AWS.
 
 `runtime.mode` admite node, passenger y lambda. Host/puerto son los del servidor Node; Passenger utiliza su socket cuando el proceso está bajo Passenger. `sessionSeconds` admite de 60 a 86400 segundos.
 
@@ -115,7 +120,7 @@ Este fragmento muestra los campos comunes; un perfil completo también necesita 
 
 | Bloque en services | provider              | Campos obligatorios                                                              |
 | ------------------ | --------------------- | -------------------------------------------------------------------------------- |
-| secrets            | `file`                | `file`, `keyEnv`                                                                 |
+| secrets            | `file`                | `keyEnv`; `file` calculado en Local/Dinahosting                                  |
 | secrets            | `aws-secrets-manager` | `secretId`                                                                       |
 | files              | `local`               | `directory`                                                                      |
 | files              | `s3`                  | `bucket`                                                                         |
@@ -155,11 +160,33 @@ La configuración se valida al cargarla, pero algunas conexiones y secretos se a
 
 Los bloques completos están en [local](../config/destinations/local.yaml), [Dinahosting](../config/destinations/dinahosting.yaml) y [AWS](../config/destinations/aws.yaml).
 
-Dinahosting selecciona `mysql` en su capa de destino con nombre `${project.name}-${environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
+Dinahosting selecciona `mysql` en su capa de destino con nombre `${project.name}_${environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
 
 ## Referencias y catálogo
 
-Solo se interpretan `${project.name}`, `${environment}`, `${paths.privateDir}` y `${resources.<ruta>}`. Sus valores deben ser cadenas. No se ejecutan expresiones ni expansiones arbitrarias de variables de entorno.
+El árbol efectivo agrupa el contexto en `deployment.environment`, `deployment.destination` y `deployment.id`; no añade `environment`, `destination`, `apiBase` ni `origin` en la raíz. Entorno/destino proceden del build o de la selección del cargador; `${environment}` se conserva como alias de `${deployment.environment}`. Declarar esos metadatos en una capa editable falla, incluso con su valor calculado o `null`.
+
+`app.basePath` y `app.origin` se calculan desde `app.publicUrl`; `app.apiBase` concatena el montaje con `app.apiPath` (`/api`). Los tres son de solo lectura y se pueden referenciar desde otros campos. Sin montaje ni URL, la vista parcial puede calcular basePath/apiBase, pero no origin. **Fuente** no incorpora estos campos calculados. Las respuestas públicas de la API mantienen su contrato existente.
+
+El snapshot guarda `deployment: {environment, destination, id?}` junto a `configuration`, excluyendo el acceso de publicación. Los snapshots antiguos con entorno/destino en la raíz y sin origin/apiBase siguen cargándose; los valores derivados declarados en un snapshot deben coincidir con su URL y los metadatos deben coincidir con el destino/entorno seleccionado.
+
+Se admiten `${project.name}`, `${environment}`, `${paths.privateDir}`, `${resources.<ruta>}`, `${deployment.environment}`, `${deployment.destination}`, `${deployment.id}`, `${config.<ruta>}` y las referencias `${secret.*}` descritas arriba. No se ejecutan expresiones ni se expanden variables de entorno arbitrarias.
+
+`${config.<ruta>}` consulta un campo escalar del árbol final tras combinar las capas. Resuelve cadenas de referencias y detecta ciclos, campos ausentes y claves reservadas; no copia mapas ni listas. Una referencia completa conserva el tipo de una cadena, número o booleano; dentro de un string lo convierte a texto. Los campos calculados, como `${config.app.basePath}`, `${config.app.apiBase}`, `${config.app.origin}` y `${config.services.secrets.file}`, también se pueden consultar. Las referencias indirectas a secretos siguen prohibidas en app/proyecto, selectores de proveedor y configuración del almacén.
+
+```yaml
+runtime:
+  port: 3000
+app:
+  publicUrl: http://localhost:${config.runtime.port}
+services:
+  files:
+    directory: .local/data/${config.project.name}
+```
+
+`${deployment.id}` es de solo lectura y no se declara en ninguna capa. El launcher asigna un UUID al generar cada runtime Local/Dinahosting; antes, Resultado efectivo conserva la referencia pendiente. La generación resuelve las referencias config/deployment y guarda el ID en `deployment.id` **del nivel superior del snapshot**, separado de `configuration` y del acceso de publicación, que se excluye. Las referencias secret se conservan para ejecución. Reiniciar o recuperar utiliza el ID guardado; generar de nuevo asigna otro. El cargador nunca crea IDs al arrancar ni al compilar; una referencia al ID sin metadatos ni contexto de generación falla. AWS no genera aún IDs desde el launcher. El acceso SFTP debe estar definido antes de generar runtime; sus campos no pueden depender de un ID pendiente.
+
+La ruta calculada del sobre utiliza el ID: `.local/runtime/${deployment.id}/secrets.enc.json` en Dinahosting y `.local/<entorno>/local/deployments/${deployment.id}/secrets.enc.json` en Local. Ese uso no convierte el campo en editable. Los snapshots anteriores sin ID pueden seguir cargándose si no tienen referencias al ID, pero el launcher puede exigir regenerarlos al cambiar el contrato de configuración.
 
 El catálogo contiene IDs reales asignados tras crear recursos. Ejemplo de forma, con valores ilustrativos:
 
@@ -181,7 +208,7 @@ resources:
 
 Se entrega mediante archivo YAML/JSON, JSON en variable o la opción explícita `catalog` del cargador. La prioridad es opción explícita → JSON en variable → archivo. Se rechaza un catálogo de otro proyecto, entorno o destino. Una referencia ausente falla; el catálogo no selecciona proveedores ni sobrescribe YAML.
 
-La carga de infraestructura utiliza los campos sin resolver de `infrastructure`, de modo que plataforma/foundation no necesitan recursos que aún no existen. La publicación lee los outputs de CloudFormation y pasa el catálogo real a Lambda.
+La carga de infraestructura resuelve solo `infrastructure` y los campos públicos necesarios para el dominio: plataforma/foundation no evalúan las referencias de servicios a recursos que aún no existen. Las referencias usadas por infraestructura deben estar disponibles al aprovisionar. La publicación lee los outputs de CloudFormation y pasa el catálogo real a Lambda.
 
 ## Aprovisionamiento y exposición pública
 

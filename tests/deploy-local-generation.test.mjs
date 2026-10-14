@@ -53,11 +53,11 @@ async function fixture(t) {
     await readFile(new URL('../config/base.yaml', import.meta.url), 'utf8'),
   );
   await writeFile(resolve(root, 'config/environments/dev.yaml'), '{}\n');
-  const destination = `runtime:\n  mode: node\n  host: 127.0.0.1\n  port: ${port}\nservices:\n  secrets:\n    provider: file\n    file: '\${paths.privateDir}/secrets.enc.json'\n    keyEnv: FIXTURE_GENERATION_KEY\n  database:\n    provider: nedb\n    file: '\${paths.privateDir}/fixture.db'\n  files:\n    provider: local\n    directory: '\${paths.privateDir}/files'\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: '\${secret.local.google.clientSecret}'\ndemo:\n  signingSecret: '\${secret.local.demo.signingKey}'\n`;
+  const destination = `runtime:\n  mode: node\n  host: 127.0.0.1\n  port: ${port}\nservices:\n  secrets:\n    provider: file\n    keyEnv: FIXTURE_GENERATION_KEY\n  database:\n    provider: nedb\n    file: '\${paths.privateDir}/fixture.db'\n  files:\n    provider: local\n    directory: '\${paths.privateDir}/files'\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: '\${secret.local.google.clientSecret}'\ndemo:\n  signingSecret: '\${secret.local.demo.signingKey}'\n`;
   await writeFile(resolve(root, 'config/destinations/local.yaml'), destination);
   await writeFile(
     resolve(root, 'config/deployments/dev/local.yaml'),
-    `app:\n  publicUrl: http://localhost:${port}\n  basePath: /\n`,
+    `app:\n  publicUrl: http://localhost:${port}\n`,
   );
   const configModule = new URL('../packages/config/dist/index.js', import.meta.url).href;
   const secretsModule = new URL('../apps/backend/dist/secrets.js', import.meta.url).href;
@@ -77,7 +77,7 @@ async function fixture(t) {
       const store=new FileSecrets(c.services.secrets.file,c.services.secrets.keyEnv);
       const server=createServer(async (req,res)=>{
         res.setHeader('Content-Type','application/json');
-        const reply={runtimeFile:process.env.WEB_TEMPLATE_RUNTIME_CONFIG,secretFile:c.services.secrets.file,environment:c.environment};
+        const reply={runtimeFile:process.env.WEB_TEMPLATE_RUNTIME_CONFIG,secretFile:c.services.secrets.file,environment:c.deployment.environment};
         if(req.url==='/fixture-secret') reply.value=await store.get('local.demo.signingKey');
         res.end(JSON.stringify(reply));
       });
@@ -120,7 +120,7 @@ async function fixture(t) {
         const c = loadConfig({ rootDir: root, environment: 'dev', destination: 'local', env: {} });
         return {
           project: c.project.name,
-          environment: c.environment,
+          environment: c.deployment.environment,
           url: c.app.publicUrl,
           host: c.runtime.host,
           port: c.runtime.port,
@@ -206,7 +206,26 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
   assert.equal((await api.snapshot()).preparation.status, 'armed');
   const yaml = await readFile(template.runtimeFile, 'utf8');
   assert.match(yaml, /\$\{secret.local.google.clientSecret\}/);
-  assert.doesNotMatch(yaml, /fixture:|deployment:|infrastructure:/);
+  assert.notEqual(template.secretFile, resolve(f.root, '.local/local/secrets.enc.json'));
+  const runtimeConfig = loadConfig({
+    rootDir: f.root,
+    environment: 'dev',
+    runtimeFile: template.runtimeFile,
+    env: { WEB_TEMPLATE_UNIFIED_SECRETS_FILE: resolve(f.root, '.local/local/secrets.enc.json') },
+  });
+  assert.equal(runtimeConfig.services.secrets.file, template.secretFile);
+  assert.equal(runtimeConfig.deployment.id, template.generation);
+  const editor = await (await api.configuration('load')).json();
+  const preview = await (
+    await api.configuration('preview', {
+      reference: editor.reference,
+      environment: 'dev',
+      drafts: '{}',
+    })
+  ).json();
+  assert.equal(preview.value.deployment.id, template.generation);
+  assert.equal(preview.value.services.secrets.file, template.secretFile);
+  assert.doesNotMatch(yaml, /fixture:|infrastructure:/);
   assert.deepEqual(decryptSecrets(await readFile(template.secretFile, 'utf8'), password), values);
   assert.match((await api.run('start', {}, true, 'failed')).job.error, /Desbloquea/);
   assert.equal(

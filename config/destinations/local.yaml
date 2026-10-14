@@ -6,7 +6,6 @@ runtime:
 services:
   secrets:
     provider: file
-    file: '${paths.privateDir}/secrets.enc.json'
     keyEnv: WEB_TEMPLATE_SECRETS_KEY
   files:
     provider: local

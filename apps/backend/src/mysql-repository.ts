@@ -86,7 +86,9 @@ function errno(error: unknown): unknown {
   return error && typeof error === 'object' && 'errno' in error ? error.errno : undefined;
 }
 function operationError(error: unknown): Error {
-  return error instanceof ConflictError ? error : new Error('Operación MySQL no disponible');
+  return error instanceof ConflictError
+    ? error
+    : new Error('Operación MySQL no disponible', { cause: error });
 }
 
 export class MysqlRepository implements Repository {
@@ -117,13 +119,13 @@ export class MysqlRepository implements Repository {
         );
         if (rows[0]?.ENGINE !== 'InnoDB') throw new Error();
         return pool;
-      } catch {
+      } catch (cause) {
         await pool.end().catch(() => {});
-        throw new Error('No se pudo inicializar el repositorio MySQL');
+        throw new Error('No se pudo inicializar el repositorio MySQL', { cause });
       }
-    })().catch(() => {
+    })().catch((cause) => {
       this.ready = undefined;
-      throw new Error('No se pudo inicializar el repositorio MySQL');
+      throw new Error('No se pudo inicializar el repositorio MySQL', { cause });
     });
     return this.ready;
   }

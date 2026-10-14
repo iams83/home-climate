@@ -5,5 +5,4 @@ project:
   name: web-template
 app:
   apiPath: /api
-  # Montaje predeterminado; deployments/ puede seleccionar una subcarpeta.
-  basePath: /
+  # basePath se calcula desde app.publicUrl; no se declara en las capas.

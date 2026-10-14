@@ -1,10 +1,11 @@
 import { renderRuntimeConfiguration, hasUnsavedConfiguration } from './configuration.js';
 import { prepareRuntime } from './runtime-export.js';
-import { renderDeploymentConfiguration } from './deployment.js';
+import { renderDeploymentConfiguration, deploymentError, reapplyDeployment } from './deployment.js';
 import { setupTerminal, mountTerminal, clearTerminal, type TerminalStream } from './terminal.js';
 import { renderConfigurationPaths, type ConfigurationPaths } from './local.js';
 import { renderDinahostingVault } from './vault.js';
 import { unifiedSecret } from './secret-source.js';
+import { createPlanRunner, isPlanRunning } from './plan-runner.js';
 type Target = {
   id: string;
   name: string;
@@ -41,6 +42,7 @@ type State = {
     runtimeFile: string;
     keyEnv: string;
     uploaded: boolean;
+    passengerConfigured?: boolean;
   } | null;
   csrf: string;
   checkout: { branch: string; revision: string; error: string | null };
@@ -74,7 +76,8 @@ let redraw: () => void,
 let changeView: (view: 'config' | 'process') => void;
 let poll: ReturnType<typeof setTimeout>;
 const target = () => data?.targets.find((t) => t.id === data?.selected);
-const busy = () => pending || data?.secretsBusy || data?.job?.status === 'running';
+const busy = () =>
+  pending || data?.secretsBusy || data?.job?.status === 'running' || isPlanRunning();
 const labels: Record<string, string> = {
   test: 'Test',
   install: 'Primera instalación',
@@ -140,6 +143,55 @@ async function post(path: string, body: Record<string, string>) {
       redraw();
   }
 }
+const sequence = createPlanRunner({
+  snapshot: () =>
+    data
+      ? {
+          key: `${data.checkout.branch}/${data.process}/${data.selected}`,
+          steps: data.steps,
+          job: data.job,
+          error: error || undefined,
+        }
+      : undefined,
+  refresh: refreshDinahosting,
+  execute: (step) => executeStep(step.id),
+  pauseReason: (step) =>
+    data?.steps.find((s) => s.id === step.id)?.manual || step.id === 'upload'
+      ? `Revisa y confirma «${step.title}» para continuar el plan.`
+      : undefined,
+  select: (step) => {
+    selectedStep = step.id;
+  },
+  changed: () => {
+    if (active()) redraw();
+  },
+});
+async function executeStep(id: string) {
+  if (id === 'passenger') {
+    const generation = data?.runtimeGeneration;
+    if (!generation?.uploaded) throw new Error('Publica primero la generación del runtime.');
+    const passwordName = `launcher.runtime.dinahosting.${target()?.environment}.${generation.generation}.password`;
+    return post('run', {
+      step: id,
+      generation: generation.generation,
+      password: unifiedSecret(passwordName),
+    });
+  }
+  if (id === 'runtime') {
+    if (hasUnsavedConfiguration())
+      throw new Error('Guarda la configuración antes de generar el runtime.');
+    pending = true;
+    error = '';
+    redraw();
+    try {
+      await prepareRuntime('dinahosting');
+    } finally {
+      pending = false;
+      redraw();
+    }
+  }
+  return post('run', { step: id });
+}
 const action = (mode: string, label: string, glyph: string, disabled = false, primary = false) =>
   `<button type="button" class="button ${primary ? 'primary' : 'quiet'}" data-dinahosting-action="${mode}" ${busy() || disabled ? 'disabled' : ''}>${icon(glyph)}${label}</button>`;
 function configView() {
@@ -174,7 +226,10 @@ function processView() {
       ([value, label]) =>
         `<button class="${data?.process === value ? 'active' : ''}" data-dinahosting-process="${value}" ${busy() ? 'disabled' : ''}>${label}</button>`,
     )
-    .join('')}</div></div>
+    .join(
+      '',
+    )}</div><button type="button" class="button primary" data-dinahosting-action="${sequence.state().running ? 'stop-plan' : 'run-plan'}" ${!sequence.state().running && (busy() || !target() || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment || hasUnsavedConfiguration()) ? 'disabled' : ''}>${icon(sequence.state().running ? 'stop' : 'play')}${sequence.state().running ? 'Detener secuencia' : sequence.state().status === 'waiting' ? 'Continuar plan' : 'Ejecutar plan'}</button></div>
+  ${sequence.state().message ? `<p class="notice ${sequence.state().status === 'failed' ? 'production' : ''}" role="${sequence.state().status === 'failed' ? 'alert' : 'status'}">${escape(sequence.state().message)}</p>` : ''}
   <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${labels[data.process]}</span><span>${target() ? 'SFTP' : 'PENDIENTE DE CONFIGURACIÓN'}</span></div><div class="step-list">${data.steps.map((s, i) => `<button class="step ${i === index ? 'selected' : ''} ${s.completed ? 'done' : ''}" data-dinahosting-step="${s.id}"><span class="step-number">${s.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(s.title)}</strong><small>${s.completed ? (s.completed.manual ? 'Confirmado por el usuario' : 'Completado') : s.manual ? 'Confirmación del usuario' : 'Comando / comprobación'}</small></span>${icon(s.manual ? 'external' : 'chevron')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso Dinahosting"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
   <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge">${step.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${data.steps.length}</div><h2>${escape(step.title)}</h2><p class="detail-description">${escape(step.description)}</p>${step.checks.map((check) => `<div class="check-row">${icon(step.completed ? 'check' : 'info')}${escape(check)}<span class="badge">${step.completed ? (step.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}<div class="command-block"><div class="command-label">OPERACIÓN DEL ASISTENTE · REAL</div><code>${escape(step.command)}</code></div>${blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}${data.progress && busy() ? `<p role="status">Archivos: ${data.progress.done} / ${data.progress.total}</p>` : ''}<div class="detail-actions">${next ? `<button class="button primary" data-dinahosting-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}${action('run', busy() ? 'Operación en curso…' : step.completed ? 'Repetir paso' : step.manual ? 'Revisar y confirmar' : 'Ejecutar este paso', step.manual ? 'check' : 'play', blocked || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment, !step.completed)}${target() ? `<a class="button quiet" href="${escape(target()!.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>` : ''}</div></div></section></div>${['compare', 'maintenance', 'upload'].includes(selectedStep) ? comparisonView() : ''}`;
 }
@@ -182,6 +237,7 @@ export function renderDinahosting(nextView: string) {
   view = nextView;
   if (!data) return '<div class="notice">Consultando Dinahosting…</div>' + configView();
   const current = target();
+  const profileError = deploymentError('dinahosting');
   const heading = `<header class="workspace-heading"><span class="field-label">DINAHOSTING · ENTORNO ${data.checkout.branch === 'main' ? 'MAIN' : 'DEV'}</span><div class="local-controls">${action('config', 'Configuración', 'settings')}</div></header>${current ? `<div class="target-strip"><div class="target-identity">${icon('server')}<div><strong>${escape(current.name)} <span class="badge accent">${escape(current.environment)}</span></strong><code>${escape(current.host)}:${escape(current.port)}${escape(current.remoteDir)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(data.checkout.branch)}</button></div>` : '<div class="notice">Configura el destino del entorno inferido de Git para continuar.</div>'}`;
   let content = '';
   if (view === 'config' || view === 'secrets') content = configView();
@@ -202,10 +258,14 @@ export function renderDinahosting(nextView: string) {
   else content = processView();
   return (
     heading +
+    (profileError ? `<p class="notice production" role="alert">${escape(profileError)}</p>` : '') +
+    (!current || profileError
+      ? `<div class="detail-actions">${action('apply-profile', 'Aplicar configuración de Dinahosting', 'refresh')}</div>`
+      : '') +
     (current && (data.checkout.branch === 'main' ? 'main' : 'dev') !== current.environment
       ? `<div class="notice production">El checkout está en ${escape(data.checkout.branch)}. Refresca la configuración del entorno actual para continuar.</div>`
       : '') +
-    (error && view !== 'config'
+    (error && view !== 'config' && error !== profileError
       ? `<div class="notice production" role="alert">${escape(error)}</div>`
       : '') +
     (data.checkout.error ? `<div class="notice">${escape(data.checkout.error)}</div>` : '') +
@@ -241,11 +301,24 @@ export async function dinahostingClick(button: HTMLButtonElement) {
     return true;
   }
   if (d.dinahostingProcess) {
+    if (busy()) return true;
+    sequence.reset();
     selectedStep = 'prepare';
     await post('select', { process: d.dinahostingProcess });
     return true;
   }
   const mode = d.dinahostingAction;
+  if (mode === 'stop-plan') {
+    sequence.stop();
+    return true;
+  }
+  if (mode === 'run-plan') {
+    if (!busy() && target() && !hasUnsavedConfiguration()) {
+      if (sequence.state().status === 'waiting') await sequence.resume();
+      else await sequence.start();
+    }
+    return true;
+  }
   if (mode === 'show-runtime-key') {
     const generation = data?.runtimeGeneration;
     if (!generation) return true;
@@ -261,6 +334,25 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   }
   if (!mode) return false;
   if (busy()) return true;
+  if (mode === 'apply-profile') {
+    if (hasUnsavedConfiguration()) {
+      error = 'Guarda los borradores antes de aplicar la configuración de Dinahosting.';
+      redraw();
+      return true;
+    }
+    pending = true;
+    redraw();
+    try {
+      await reapplyDeployment('dinahosting');
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'No se pudo aplicar Dinahosting.';
+    } finally {
+      pending = false;
+      await refreshDinahosting();
+      redraw();
+    }
+    return true;
+  }
   if (mode === 'config') {
     changeView('config');
     return true;
@@ -287,37 +379,36 @@ export async function dinahostingClick(button: HTMLButtonElement) {
     }
     if (step.id === 'runtime') {
       try {
-        if (hasUnsavedConfiguration())
-          throw new Error('Guarda la configuración antes de generar el runtime.');
-        pending = true;
-        error = '';
-        redraw();
-        await prepareRuntime('dinahosting');
-        pending = false;
-        await post('run', { step: 'runtime' });
+        await executeStep('runtime');
       } catch (cause) {
         error =
           cause instanceof Error ? cause.message : 'No se pudo preparar el runtime Dinahosting.';
-      } finally {
-        pending = false;
         redraw();
       }
       return true;
     }
     if (step.manual || step.id === 'upload') {
       const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
-      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p><code>WEB_TEMPLATE_RUNTIME_CONFIG=${escape(data!.runtimeGeneration.runtimeFile)}</code><br/>${escape(data!.runtimeGeneration.keyEnv)}: <button class="button quiet" data-dinahosting-action="show-runtime-key">Mostrar contraseña de esta generación</button><code data-runtime-key-value></code></p><p>Configura ambas variables y reinicia. Conserva la ruta y contraseña anteriores para recuperación.</p>` : ''}${step.id === 'upload' ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built!.revision)}</p>` : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'upload' ? 'Confirmar y subir por SFTP' : 'He realizado estas tareas'}</button></div>`;
+      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p>El paso anterior ha actualizado y verificado .htaccess para esta generación. Reinicia la aplicación desde el panel de Dinahosting.</p><p>Runtime: <code>${escape(data!.runtimeGeneration.runtimeFile)}</code>. Conserva el paquete y la generación anteriores para recuperación.</p>` : ''}${step.id === 'upload' ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built!.revision)}</p>` : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'upload' ? 'Confirmar y subir por SFTP' : step.id === 'restart' ? 'He reiniciado la aplicación' : 'He realizado estas tareas'}</button></div>`;
       dialog.showModal();
-    } else await post('run', { step: step.id });
+    } else {
+      try {
+        await executeStep(step.id);
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : 'No se pudo ejecutar el paso.';
+        redraw();
+      }
+    }
     return true;
   }
   if (mode === 'confirm') {
     document.querySelector<HTMLDialogElement>('#modal')!.close();
-    await post('run', {
+    const confirmed = await post('run', {
       step: selectedStep,
       confirmation: 'confirmed',
       ...(selectedStep === 'upload' ? { plan: data!.comparison!.id } : {}),
     });
+    if (confirmed) await sequence.resume();
     return true;
   }
   return true;

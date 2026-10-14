@@ -1,8 +1,9 @@
 # Instalación dev independiente de main; preparar esta aplicación en Passenger.
 # Añadir las entradas dinahosting.dev.* al almacén unificado desde el launcher.
 app:
+  # Ruta de esta aplicación vista desde Passenger (puede diferir de SFTP).
+  homeDir: /home/lavandadev/www/web-template-dev
   publicUrl: https://lavandadev.com/web-template-dev
-  basePath: /web-template-dev
 services:
   database:
     connectionSecret: '${secret.dinahosting.dev.mysql.connection}'

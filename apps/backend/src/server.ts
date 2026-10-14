@@ -3,33 +3,69 @@ import { getRequestListener } from '@hono/node-server';
 import { loadConfig } from '@web-template-project/config';
 import { createApp } from './app.js';
 import { FileSecrets, AwsSecrets, resolveRuntimeConfiguration } from './secrets.js';
+import { createServices } from './runtime.js';
 declare global {
   var PhusionPassenger: { configure(options: { autoInstall: boolean }): void } | undefined;
 }
-export async function startServer() {
-  let config = loadConfig();
+async function startupStage<T>(code: string, action: () => T | Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch (cause) {
+    const occupied =
+      code === 'LISTEN_FAILED' && (cause as NodeJS.ErrnoException)?.code === 'EADDRINUSE';
+    throw Object.assign(new Error('Fallo de arranque', { cause }), {
+      code: occupied ? 'EADDRINUSE' : code,
+    });
+  }
+}
+export async function startServer(
+  options: { runtimeKey?: { keyEnv: string; password: string } } = {},
+) {
+  let config = await startupStage('CONFIG_INVALID', () => loadConfig());
   const source = config.services.secrets;
-  config = await resolveRuntimeConfiguration(
-    config,
+  if (
+    options.runtimeKey &&
+    (source.provider !== 'file' || source.keyEnv !== options.runtimeKey.keyEnv)
+  )
+    throw Object.assign(new Error('La clave no corresponde al proveedor configurado'), {
+      code: 'STARTUP_KEY_INVALID',
+    });
+  const keyEnvironment = options.runtimeKey
+    ? { [options.runtimeKey.keyEnv]: options.runtimeKey.password }
+    : process.env;
+  const secrets =
     source.provider === 'file'
-      ? new FileSecrets(source.file, source.keyEnv)
-      : new AwsSecrets(source.secretId),
+      ? new FileSecrets(source.file, source.keyEnv, keyEnvironment)
+      : new AwsSecrets(source.secretId);
+  config = await startupStage(
+    source.provider === 'file' && !keyEnvironment[source.keyEnv]
+      ? 'SECRET_KEY_MISSING'
+      : 'RUNTIME_SECRETS_INVALID',
+    () => resolveRuntimeConfiguration(config, secrets),
   );
-  const application = createApp(config);
-  globalThis.PhusionPassenger?.configure({ autoInstall: false });
+  const application = await startupStage('APPLICATION_INITIALIZATION_FAILED', () =>
+    createApp(config, { services: createServices(config, { secrets }) }),
+  );
+  await startupStage('LISTEN_FAILED', () =>
+    globalThis.PhusionPassenger?.configure({ autoInstall: false }),
+  );
   const server = createServer(getRequestListener(application.app.fetch));
   server.requestTimeout = 30000;
   server.headersTimeout = 15000;
   server.once('close', () => {
     void application.close();
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    if (globalThis.PhusionPassenger) server.listen('passenger', resolve);
-    else server.listen(config.runtime.port, config.runtime.host, resolve);
-  });
+  await startupStage(
+    'LISTEN_FAILED',
+    () =>
+      new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        if (globalThis.PhusionPassenger) server.listen('passenger', resolve);
+        else server.listen(config.runtime.port, config.runtime.host, resolve);
+      }),
+  );
   console.log(
-    `Aplicación ${config.project.name} (${config.environment}/${config.destination}) iniciada`,
+    `Aplicación ${config.project.name} (${config.deployment.environment}/${config.deployment.destination}) iniciada`,
   );
   return server;
 }

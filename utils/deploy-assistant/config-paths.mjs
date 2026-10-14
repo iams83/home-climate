@@ -17,14 +17,17 @@ export function configurationPaths(config, { env = {}, portable = false, sourceS
           .split(sep)
           .join('/'),
       );
-    return path(value);
+    const storageRoot = config.app.homeDir ?? root;
+    return portable
+      ? relative(storageRoot, resolve(storageRoot, value)).split(sep).join('/') || '.'
+      : resolve(storageRoot, value);
   };
   const sources = [
     ['YAML base', 'config/base.yaml'],
-    ['YAML de entorno', `config/environments/${config.environment}.yaml`],
-    ['YAML de destino', `config/destinations/${config.destination}.yaml`],
+    ['YAML de entorno', `config/environments/${config.deployment.environment}.yaml`],
+    ['YAML de destino', `config/destinations/${config.deployment.destination}.yaml`],
   ];
-  const mount = `config/deployments/${config.environment}/${config.destination}.yaml`;
+  const mount = `config/deployments/${config.deployment.environment}/${config.deployment.destination}.yaml`;
   if (existsSync(resolve(root, mount))) sources.push(['YAML de montaje', mount]);
   if (env.WEB_TEMPLATE_PRIVATE_CONFIG)
     sources.push(['YAML privado', resolve(env.WEB_TEMPLATE_PRIVATE_CONFIG)]);
@@ -33,7 +36,7 @@ export function configurationPaths(config, { env = {}, portable = false, sourceS
   return {
     root: portable ? '.' : root,
     configurationFiles: sources.map(([label, file]) => ({ label, path: path(file) })),
-    privateDirectory: path(config.privateDir),
+    privateDirectory: storagePath(config.privateDir, env.WEB_TEMPLATE_PRIVATE_DIR),
     secretFile:
       config.services.secrets.provider === 'file'
         ? storagePath(config.services.secrets.file, sourceServices?.secrets?.file)

@@ -127,7 +127,7 @@ test('secretos locales HTTP: token también en lectura, origen, ruta fija y sin 
   assert.equal((await post(edit(current, 'x'.repeat(151 * 1024)))).status, 413);
 });
 
-test('launcher: resuelve secreto del mismo perfil local en dev/main, respeta rutas privadas y bloquea modo público', async (t) => {
+test('launcher: calcula el sobre local por entorno, rechaza rutas privadas y bloquea modo público', async (t) => {
   const { root } = await fixture(t);
   const repository = resolve(import.meta.dirname, '..');
   await cp(resolve(repository, 'config'), resolve(root, 'config'), { recursive: true });
@@ -148,10 +148,9 @@ test('launcher: resuelve secreto del mismo perfil local en dev/main, respeta rut
   };
   const controller = createLocalController(options);
   t.after(() => controller.close());
-  const shared = resolve(root, '.local/local/secrets.enc.json');
-  assert.equal(await controller.secretFile(), shared);
+  assert.equal(await controller.secretFile(), resolve(root, '.local/dev/local/secrets.enc.json'));
   branch = 'main';
-  assert.equal(await controller.secretFile(), shared);
+  assert.equal(await controller.secretFile(), resolve(root, '.local/main/local/secrets.enc.json'));
   const privateFile = resolve(root, 'fixture-private.yaml');
   await writeFile(
     privateFile,
@@ -169,6 +168,6 @@ test('launcher: resuelve secreto del mismo perfil local en dev/main, respeta rut
   alternate.configure('main', {
     'config.privatefile': privateFile,
   });
-  assert.equal(await alternate.secretFile(), resolve(root, 'custom/custom.enc.json'));
+  await assert.rejects(alternate.secretFile(), /No se pudo resolver el fichero configurado/);
   assert.throws(() => createLocalController({ ...options, publicOnly: true }), /se ha retirado/);
 });

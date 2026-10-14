@@ -19,6 +19,7 @@ import { createServices, type Services } from './runtime.js';
 import { resolveSecret } from './secrets.js';
 import { ConflictError, HttpError } from './ports.js';
 import { OidcProvider, type IdentityProvider, type LoginTransaction } from './oidc.js';
+import { AuthProviderError } from './auth-errors.js';
 import { swaggerHtml, swaggerInitializer, swaggerAsset } from './swagger.js';
 
 type Session = { identity: Identity; csrfToken: string };
@@ -52,24 +53,25 @@ export function createApp(
     serveFrontend?: boolean;
     frontendDir?: string;
     revision?: string;
+    reportAuthFailure?: (diagnostic: string) => void;
   } = {},
 ) {
   const revision = options.revision ?? loadRevision(config.rootDir);
   const services = options.services ?? createServices(config);
   const provider =
     options.identityProvider ?? new OidcProvider(config.services.auth, services.secrets);
-  const api = config.apiBase,
+  const api = config.app.apiBase,
     base = config.app.basePath === '/' ? '' : config.app.basePath;
-  const cookieName = `wts_${config.project.name}_${config.environment}`,
-    stateCookie = `wto_${config.project.name}_${config.environment}`;
+  const cookieName = `wts_${config.project.name}_${config.deployment.environment}`,
+    stateCookie = `wto_${config.project.name}_${config.deployment.environment}`;
   const cookieOptions = {
     httpOnly: true,
-    secure: config.origin.startsWith('https://'),
+    secure: config.app.origin.startsWith('https://'),
     sameSite: 'Lax' as const,
     path: base || '/',
   };
   const callbackPath = `${api}/auth/callback`,
-    redirectUri = config.origin + callbackPath;
+    redirectUri = config.app.origin + callbackPath;
   const app = new OpenAPIHono<{ Variables: Variables }>({
     defaultHook: (result) => {
       if (!result.success)
@@ -115,7 +117,7 @@ export function createApp(
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
       const session = required(c);
       if (
-        c.req.header('Origin') !== config.origin ||
+        c.req.header('Origin') !== config.app.origin ||
         !equal(c.req.header('X-CSRF-Token') ?? '', session.csrfToken)
       )
         throw new HttpError(403, 'CSRF_REJECTED');
@@ -134,8 +136,8 @@ export function createApp(
       c.json({
         message: 'Hola desde Node',
         project: config.project.name,
-        environment: config.environment,
-        destination: config.destination,
+        environment: config.deployment.environment,
+        destination: config.deployment.destination,
         revision,
       }),
   );
@@ -180,10 +182,18 @@ export function createApp(
     }),
     async (c) => {
       const transaction: LoginTransaction = { state: token(), nonce: token(), verifier: token() };
-      const url = await provider.authorization(transaction, redirectUri);
-      await services.repository.put(`oauth:${hash(transaction.state)}`, transaction, {
-        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      const url = await provider.authorization(transaction, redirectUri).catch((cause) => {
+        throw cause instanceof AuthProviderError
+          ? cause
+          : new AuthProviderError('AUTH_AUTHORIZATION_UNAVAILABLE', cause);
       });
+      await services.repository
+        .put(`oauth:${hash(transaction.state)}`, transaction, {
+          expiresAt: Math.floor(Date.now() / 1000) + 600,
+        })
+        .catch((cause) => {
+          throw new AuthProviderError('AUTH_STATE_STORAGE_UNAVAILABLE', cause);
+        });
       setCookie(c, stateCookie, transaction.state, {
         ...cookieOptions,
         path: `${api}/auth`,
@@ -356,7 +366,7 @@ export function createApp(
         'sha256',
         await resolveSecret(config.demo.signingSecret, services.secrets),
       )
-        .update(`${config.project.name}:${config.environment}:${user}:${challenge}`)
+        .update(`${config.project.name}:${config.deployment.environment}:${user}:${challenge}`)
         .digest('hex');
       return c.json({ configured: true as const, challenge, proof }, 200);
     },
@@ -445,6 +455,10 @@ export function createApp(
       }
     });
   app.onError((error, c) => {
+    if (error instanceof AuthProviderError) {
+      (options.reportAuthFailure ?? console.error)(error.diagnostic());
+      return c.json({ error: { code: 'PROVIDER_UNAVAILABLE' } }, 503);
+    }
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
     if (error instanceof HTTPException && error.status >= 400 && error.status < 500)
       return c.json({ error: { code: 'INVALID_REQUEST' } }, error.status);

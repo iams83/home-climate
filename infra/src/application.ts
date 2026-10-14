@@ -72,8 +72,7 @@ export class ApplicationStack extends Stack {
         WEB_TEMPLATE_DESTINATION: 'aws',
         WEB_TEMPLATE_RESOURCES: JSON.stringify(options.catalog),
         WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify({
-          environment: c.environment,
-          destination: 'aws',
+          deployment: { environment: c.environment, destination: 'aws' },
           configuration: Object.fromEntries(
             Object.entries(c.raw).filter(
               ([key]) => !['infrastructure', 'deployment'].includes(key),

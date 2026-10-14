@@ -18,12 +18,13 @@ test('ficheros configurados: rutas relativas a la aplicación y absolutas, cwd d
         const rootDir = resolve(directory, destination, mode, instance, 'app');
         await mkdir(rootDir, { recursive: true });
         await cp(source, resolve(rootDir, 'config'), { recursive: true });
-        const fileDirectory = resolve(rootDir, '../private/files');
+        const homeDir = destination === 'dinahosting' ? resolve(rootDir, '../runtime') : rootDir;
+        const fileDirectory = resolve(homeDir, '../private/files');
         const privateFile = resolve(rootDir, 'test-profile.yaml');
         const configured = mode === 'absolute' ? fileDirectory : '../private/files';
         await writeFile(
           privateFile,
-          `services:\n  files:\n    provider: local\n    directory: ${JSON.stringify(configured)}\n`,
+          `${destination === 'dinahosting' ? `app:\n  homeDir: ${JSON.stringify(homeDir)}\n` : ''}services:\n  files:\n    provider: local\n    directory: ${JSON.stringify(configured)}\n`,
         );
         const config = loadConfig({
           rootDir,

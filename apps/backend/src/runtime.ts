@@ -6,12 +6,13 @@ import { NedbRepository } from './nedb-repository.js';
 import { MysqlRepository } from './mysql-repository.js';
 import type { Repository, FileStore, SecretStore } from './ports.js';
 export type Services = { repository: Repository; files: FileStore; secrets: SecretStore };
-export function createServices(c: Config): Services {
+export function createServices(c: Config, options: { secrets?: SecretStore } = {}): Services {
   const s = c.services;
   const secrets =
-    s.secrets.provider === 'file'
+    options.secrets ??
+    (s.secrets.provider === 'file'
       ? new FileSecrets(s.secrets.file, s.secrets.keyEnv)
-      : new AwsSecrets(s.secrets.secretId);
+      : new AwsSecrets(s.secrets.secretId));
   const repository =
     s.database.provider === 'nedb'
       ? new NedbRepository(s.database.file)

@@ -21,6 +21,7 @@ import { remoteConfigurationPaths } from './config-paths.mjs';
 import { deploymentEnvironment } from './deployment-runtime.mjs';
 import { readRemoteYaml, saveRemoteYaml } from './yaml-files.mjs';
 import { validateEnvelope } from './local-secrets.mjs';
+import { configurePassenger, verifyProtectedPaths } from './passenger-runtime.mjs';
 const exec = promisify(execFile);
 const definitions = {
   prepare: {
@@ -103,10 +104,21 @@ const definitions = {
     checks: ['Mantenimiento confirmado', 'Plan vigente', 'Copia verificada'],
     command: 'ssh2-sftp-client · put · verificación SHA-256',
   },
-  restart: {
-    title: 'Configurar y reiniciar Passenger',
+  passenger: {
+    title: 'Configurar Passenger automáticamente',
     description:
-      'En primera instalación configura la raíz y start.cjs. Conserva variables, .htaccess y directorios privados. Reinicia desde el panel después de completar la copia y comprueba que Apache no expone fuentes/configuración.',
+      'Actualiza el bloque SetEnv de .htaccess con el destino, la ruta del runtime y la clave de esta generación. Conserva las directivas del hosting, protege .local y verifica la escritura antes de permitir el reinicio.',
+    checks: [
+      'Generación publicada y vigente',
+      'Almacén unificado desbloqueado',
+      'Configuración remota verificada',
+    ],
+    command: 'SFTP · .htaccess · reemplazo atómico y verificación',
+  },
+  restart: {
+    title: 'Reiniciar Passenger',
+    description:
+      'Las variables ya se han actualizado automáticamente en el paso anterior. En primera instalación, comprueba la raíz y start.cjs. Reinicia desde Dinahosting → Servidor → Otras aplicaciones y confirma para continuar.',
     checks: [
       'start.cjs y raíz correctos',
       'Variables privadas persistentes',
@@ -143,6 +155,7 @@ const plans = {
     'compare',
     'maintenance',
     'upload',
+    'passenger',
     'restart',
     'smoke',
     'accept',
@@ -157,6 +170,7 @@ const plans = {
     'compare',
     'maintenance',
     'upload',
+    'passenger',
     'restart',
     'smoke',
     'accept',
@@ -180,7 +194,8 @@ export function createDinahostingController({
   const safeEnv = publicEnvironment(env),
     targets = new Map(),
     terminal = createTerminalJournal();
-  const processSteps = () => plans[processKind].filter((id) => id !== 'runtime' || branchManaged);
+  const processSteps = () =>
+    plans[processKind].filter((id) => !['runtime', 'passenger'].includes(id) || branchManaged);
   let selected = '',
     secretsBusy = false,
     processKind = 'install',
@@ -291,7 +306,16 @@ export function createDinahostingController({
   function forget() {
     requireIdle();
     target().credentials = null;
-    for (const id of ['connect', 'compare', 'maintenance', 'upload', 'restart', 'smoke', 'accept'])
+    for (const id of [
+      'connect',
+      'compare',
+      'maintenance',
+      'upload',
+      'passenger',
+      'restart',
+      'smoke',
+      'accept',
+    ])
       completed.delete(id);
     comparison = null;
   }
@@ -309,11 +333,7 @@ export function createDinahostingController({
     if (body.environment !== current.public.environment || body.destination !== 'dinahosting')
       throw new LocalError('La generación pertenece a otro destino.', 409);
     validateEnvelope(body.encoded);
-    const prefix =
-      current.public.remoteDir.replace(/\/$/, '') +
-      '/.local/' +
-      body.environment +
-      '/dinahosting/deployments/';
+    const prefix = current.public.remoteDir.replace(/\/$/, '') + '/.local/runtime/';
     if (
       !body.runtimeFile.startsWith(prefix) ||
       !body.secretFile.startsWith(prefix) ||
@@ -321,8 +341,9 @@ export function createDinahostingController({
       body.secretFile.includes('/../')
     )
       throw new LocalError('Ruta de generación inválida.', 400);
-    current.runtime = { ...body, uploaded: false };
-    for (const id of ['runtime', 'upload', 'restart', 'smoke', 'accept']) completed.delete(id);
+    current.runtime = { ...body, uploaded: false, passengerConfigured: false };
+    for (const id of ['runtime', 'upload', 'passenger', 'restart', 'smoke', 'accept'])
+      completed.delete(id);
   }
   async function killChild() {
     if (!currentChild) return;
@@ -455,6 +476,8 @@ export function createDinahostingController({
         throw new LocalError(
           'Publica la configuración y el sobre del runtime antes de activar Passenger.',
         );
+      if (id === 'restart' && branchManaged && !target().runtime?.passengerConfigured)
+        throw new LocalError('Configura Passenger automáticamente antes de reiniciar.');
       if (id === 'restart' && target().runtime) await verifyRuntime?.(target().runtime.generation);
       return;
     }
@@ -513,6 +536,7 @@ export function createDinahostingController({
       return;
     }
     if (id === 'upload') {
+      if (target().runtime) target().runtime.passengerConfigured = false;
       if (branchManaged && !target().runtime)
         throw new LocalError('Genera el runtime desde Configuración antes de subir.');
       if (target().runtime) await verifyRuntime?.(target().runtime.generation);
@@ -562,6 +586,38 @@ export function createDinahostingController({
       }
       return;
     }
+    if (id === 'passenger') {
+      const generated = target().runtime;
+      if (!generated?.uploaded || body.generation !== generated.generation)
+        throw new LocalError('La generación cambió o todavía no está publicada. Recarga el plan.');
+      generated.passengerConfigured = false;
+      await verifyRuntime?.(generated.generation);
+      try {
+        await withSftp(async (client, profile) => {
+          const envelope = await downloadSecrets(client, {
+            ...profile,
+            secretFile: generated.secretFile,
+          });
+          const configuration = await readRemoteYaml(client, generated.runtimeFile);
+          if (
+            envelope.version !== digest(Buffer.from(generated.encoded)) ||
+            configuration.version !== digest(Buffer.from(generated.yaml))
+          )
+            throw new LocalError(
+              'La generación remota cambió o está incompleta. Repite la subida antes de configurar Passenger.',
+            );
+          await configurePassenger(client, profile, generated, body.password);
+        });
+        generated.passengerConfigured = true;
+      } finally {
+        delete body.password;
+      }
+      log(
+        'Variables Passenger y protección de .local actualizadas y verificadas. Reinicia la aplicación desde el panel.',
+        'success',
+      );
+      return;
+    }
     if (id === 'smoke') {
       const origin = new URL(t.url).origin;
       const checkedFetch = async (url, options) => {
@@ -578,16 +634,24 @@ export function createDinahostingController({
         },
         checkedFetch,
       );
-      if (smokeCheck === smoke)
-        for (const path of ['config/base.yaml', 'apps/backend/dist/server.js', 'start.cjs']) {
-          const response = await checkedFetch(`${t.url}/${path}`, {
-            signal: AbortSignal.timeout(15000),
-          });
-          if (![403, 404].includes(response.status))
-            throw new LocalError(
-              'El hosting expone código o configuración del paquete. Revisa las directivas de Apache/Passenger.',
-            );
-        }
+      if (smokeCheck === smoke) {
+        const protectedPaths = [
+          'config/base.yaml',
+          'apps/backend/dist/server.js',
+          'start.cjs',
+          '.htaccess',
+        ];
+        const generated = target().runtime;
+        if (generated)
+          protectedPaths.push(
+            generated.runtimeFile.slice(t.remoteDir.length + 1),
+            generated.secretFile.slice(t.remoteDir.length + 1),
+            generated.runtimeFile
+              .slice(t.remoteDir.length + 1)
+              .replace(/runtime\.yaml$/, 'passenger-key.json'),
+          );
+        await verifyProtectedPaths(checkedFetch, t.url, protectedPaths);
+      }
       log(
         'Smoke de la revisión publicada correcto. El flujo autenticado requiere aceptación manual.',
         'success',
@@ -602,6 +666,8 @@ export function createDinahostingController({
     target();
     const plan = processSteps();
     if (id !== 'probe' && !plan.includes(id)) throw new LocalError('Paso desconocido.', 400);
+    if (id !== 'passenger' && (body.password !== undefined || body.generation !== undefined))
+      throw new LocalError('La clave y generación solo se admiten al configurar Passenger.', 400);
     if (id !== 'probe' && plan.slice(0, plan.indexOf(id)).some((step) => !completed.has(step)))
       throw new LocalError('Completa primero los pasos anteriores.');
     if (id !== 'probe') for (const step of plan.slice(plan.indexOf(id))) completed.delete(step);
@@ -640,6 +706,7 @@ export function createDinahostingController({
         },
       )
       .finally(() => {
+        delete body.password;
         currentJob.finishedAt = new Date().toISOString();
         history.push({ ...currentJob, process: processKind, target: selected });
         if (history.length > 100) history.shift();
@@ -686,9 +753,12 @@ export function createDinahostingController({
       runtimeGeneration: targets.get(selected)?.runtime
         ? {
             generation: targets.get(selected).runtime.generation,
-            runtimeFile: targets.get(selected).runtime.runtimeFile,
+            runtimeFile:
+              targets.get(selected).runtime.serverRuntimeFile ??
+              targets.get(selected).runtime.runtimeFile,
             keyEnv: targets.get(selected).runtime.keyEnv,
             uploaded: targets.get(selected).runtime.uploaded,
+            passengerConfigured: targets.get(selected).runtime.passengerConfigured,
           }
         : null,
       steps: processSteps().map((id) => ({

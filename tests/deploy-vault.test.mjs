@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createPlanRunner, isPlanRunning } from './plan-runner.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
@@ -390,6 +391,9 @@ test('UI Dinahosting: las vistas antiguas de Secretos remiten a Configuración',
       renderRuntimeConfiguration: () => 'fixture configuration editor',
       renderDeploymentConfiguration: () => '',
       renderDinahostingVault: vault.renderDinahostingVault,
+      createPlanRunner,
+      isPlanRunning,
+      deploymentError: () => '',
       setupTerminal: () => {},
     }),
     document: { querySelector: () => null },

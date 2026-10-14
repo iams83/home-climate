@@ -1,18 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Server } from 'node:net';
 import { once } from 'node:events';
-import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 const root = resolve(import.meta.dirname, '../..'),
   release = resolve(root, 'release/node');
 import { createHash, randomBytes } from 'node:crypto';
 import { NedbRepository } from '../../apps/backend/dist/nedb-repository.js';
+import { encryptSecrets } from '../../apps/backend/dist/secrets.js';
 import { smoke } from '../../scripts/smoke.mjs';
 import { publicConfigurationFiles } from '../../scripts/release-config.mjs';
-import { loadBuildConfig } from '../../packages/config/dist/index.js';
+import { loadBuildConfig, loadConfig, runtimeSnapshot } from '../../packages/config/dist/index.js';
 test('artefacto sin node_modules/privados; AWS solo API', async () => {
   for (const kind of ['node', 'aws']) {
     const output = resolve(root, 'release', kind);
@@ -45,12 +46,33 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
     'WEB_TEMPLATE_DESTINATION',
     'WEB_TEMPLATE_ENVIRONMENT',
     'WEB_TEMPLATE_PRIVATE_CONFIG',
+    'WEB_TEMPLATE_RUNTIME_CONFIG',
+    'WEB_TEMPLATE_SECRETS_KEY_FILE',
+    'WEB_TEMPLATE_SECRETS_KEY',
     'APP_REVISION',
   ];
   const previousEnv = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
   const privateDir = await mkdtemp(resolve(tmpdir(), 'template-release-'));
   const original = Server.prototype.listen;
   const previous = process.cwd();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (resource, options) => {
+    const url = new URL(resource instanceof Request ? resource.url : resource);
+    if (
+      url.hostname === 'accounts.google.com' &&
+      url.pathname.endsWith('.well-known/openid-configuration')
+    )
+      return Response.json({
+        issuer: 'https://accounts.google.com',
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://accounts.google.com/token',
+        jwks_uri: 'https://accounts.google.com/jwks',
+        response_types_supported: ['code'],
+        id_token_signing_alg_values_supported: ['RS256'],
+        token_endpoint_auth_methods_supported: ['client_secret_post'],
+      });
+    return originalFetch(resource, options);
+  };
   let configured = false;
   globalThis.PhusionPassenger = {
     configure(options) {
@@ -66,11 +88,30 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
   delete process.env.WEB_TEMPLATE_ENVIRONMENT;
   delete process.env.APP_REVISION;
   process.env.WEB_TEMPLATE_PRIVATE_CONFIG = resolve(privateDir, 'private.yaml');
+  delete process.env.WEB_TEMPLATE_SECRETS_KEY;
+  await mkdir(resolve(privateDir, '.local'));
+  await writeFile(
+    resolve(privateDir, '.local/secrets.enc.json'),
+    encryptSecrets(
+      {
+        'demo.signingKey': 'fictional-signing-key',
+        'google.clientSecret': 'fictional-google-secret',
+      },
+      'fictional-generation-password',
+    ),
+    { mode: 0o600 },
+  );
+  process.env.WEB_TEMPLATE_SECRETS_KEY_FILE = resolve(privateDir, 'passenger-key.json');
+  await writeFile(
+    process.env.WEB_TEMPLATE_SECRETS_KEY_FILE,
+    JSON.stringify({
+      keyEnv: 'WEB_TEMPLATE_SECRETS_KEY',
+      password: 'fictional-generation-password',
+    }),
+    { mode: 0o600 },
+  );
   process.chdir(privateDir);
   try {
-    const { startServer } = await import(
-      pathToFileURL(resolve(release, 'apps/backend/dist/server.js')).href
-    );
     for (const base of ['', '/demo']) {
       const databaseFile = resolve(
         privateDir,
@@ -92,11 +133,38 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
       }
       await writeFile(
         process.env.WEB_TEMPLATE_PRIVATE_CONFIG,
-        `app:\n  publicUrl: http://localhost:3000${base}\n  basePath: ${base || '/'}\nservices:\n  database:\n    provider: nedb\n    file: ${JSON.stringify(databaseFile)}\n`,
+        `app:\n  homeDir: ${JSON.stringify(privateDir)}\n  publicUrl: http://localhost:3000${base}\nservices:\n  database:\n    provider: nedb\n    file: ${JSON.stringify(databaseFile)}\n  auth:\n    provider: google\n    clientId: fictional-google-client\n    clientSecret: \u0024{secret.google.clientSecret}\n`,
       );
-      const server = await startServer();
+      process.env.WEB_TEMPLATE_RUNTIME_CONFIG = resolve(privateDir, 'runtime.yaml');
+      await writeFile(
+        process.env.WEB_TEMPLATE_RUNTIME_CONFIG,
+        JSON.stringify(
+          runtimeSnapshot(
+            loadConfig({
+              rootDir: release,
+              destination: 'dinahosting',
+              environment,
+              privateFile: process.env.WEB_TEMPLATE_PRIVATE_CONFIG,
+              env: {},
+            }),
+          ),
+        ),
+      );
+      const require = createRequire(import.meta.url);
+      delete require.cache[require.resolve(resolve(release, 'start.cjs'))];
+      const server = await require(resolve(release, 'start.cjs'));
+      assert.equal(process.env.WEB_TEMPLATE_SECRETS_KEY, undefined);
       try {
         const url = `http://127.0.0.1:${server.address().port}${base}`;
+        const login = await fetch(url + '/api/auth/login', { redirect: 'manual' });
+        assert.equal(login.status, 302);
+        const authorization = new URL(login.headers.get('location'));
+        assert.equal(authorization.origin, 'https://accounts.google.com');
+        assert.equal(
+          authorization.searchParams.get('redirect_uri'),
+          `http://localhost:3000${base}/api/auth/callback`,
+        );
+        assert.equal(process.env.WEB_TEMPLATE_SECRETS_KEY, undefined);
         assert.equal((await fetch(url + '/api/hello')).status, 200);
         const docs = await fetch(url + '/api/docs');
         assert.equal(docs.status, 200);
@@ -132,6 +200,13 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
           await fetch(url + '/api/auth/session', { headers: { cookie } })
         ).json();
         assert.equal(session.authenticated, true);
+        const signed = await fetch(url + '/api/demo/secret', {
+          method: 'POST',
+          headers: { cookie, Origin: 'http://localhost:3000', 'X-CSRF-Token': session.csrfToken },
+        });
+        assert.equal(signed.status, 200);
+        assert.equal((await signed.json()).configured, true);
+        assert.equal(process.env.WEB_TEMPLATE_SECRETS_KEY, undefined);
         const saved = await fetch(url + '/api/demo/note', {
           method: 'PUT',
           headers: {
@@ -156,6 +231,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
   } finally {
     process.chdir(previous);
     Server.prototype.listen = original;
+    globalThis.fetch = originalFetch;
     delete globalThis.PhusionPassenger;
     for (const [name, value] of Object.entries(previousEnv)) {
       if (value === undefined) delete process.env[name];

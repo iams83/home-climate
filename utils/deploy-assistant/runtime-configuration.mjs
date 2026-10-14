@@ -9,6 +9,8 @@ import {
   collectSecretReferences,
   secretNames,
   configSchema,
+  assertEditableConfiguration,
+  runtimeSnapshot,
 } from './configuration-library.mjs';
 import { validSecretName } from './vault-model.mjs';
 import { LocalError } from './local-runtime.mjs';
@@ -56,7 +58,12 @@ function origins(layers) {
   // Fields deleted by a provider replacement must not keep an obsolete origin.
   return { merged, origins: result };
 }
-export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
+export function createRuntimeConfiguration({
+  root,
+  remote,
+  guard = () => {},
+  previewDeploymentId = async () => undefined,
+}) {
   const profiles = new Map();
   const remotePrivateLayers = new Map();
   let pending = Promise.resolve();
@@ -182,8 +189,15 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       branch: state.branch,
     };
   }
-  function evaluate(destination, state, files, { includeMount = true, preview = false } = {}) {
+  function evaluate(
+    destination,
+    state,
+    files,
+    { includeMount = true, preview = false, deploymentId } = {},
+  ) {
     let value,
+      sourceYaml = '',
+      sourceFieldOrigins = {},
       sourceOrigins = {};
     const secretSource = (tree) => {
       const secrets = tree?.services?.secrets;
@@ -210,14 +224,24 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       for (const file of files)
         if (!file.optional && !file.exists && !file.content)
           throw new LocalError(`${file.id}: falta el fichero obligatorio.`, 400);
-      ({ origins: sourceOrigins } = origins(
+      const source = origins(
         layers.map((file) => ({ id: file.id, value: parseMap(file.content, file.id) })),
-      ));
+      );
+      sourceYaml = stringify(source.merged);
+      sourceFieldOrigins = source.origins;
+      sourceOrigins = { ...sourceFieldOrigins };
+      for (const file of files)
+        if (file.id !== 'catalog' && file.selected && (file.exists || file.content))
+          assertEditableConfiguration(
+            parseMap(file.content, file.id),
+            destination,
+            file.id,
+            ['deployment', 'private'].includes(file.id),
+          );
       const values = profile(destination, state.environment);
       const privateFile = files.find((file) => file.id === 'private');
       const catalogFile = files.find((file) => file.id === 'catalog');
       const remoteRoot = values['sftp.uri'] ? parseSftpUri(values['sftp.uri']).remoteDir : '/app';
-      const remotePrivate = posix.join(remoteRoot, '.local', state.environment, destination);
       const layerContents = Object.fromEntries(
         files
           .filter((file) => file.id !== 'catalog' && file.path)
@@ -235,14 +259,55 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
         environment: state.environment,
         destination,
         env: {},
+        deploymentId,
+        pendingDeployment: !deploymentId,
+        ...(destination === 'local'
+          ? {
+              runtimeSecretsFile: resolve(
+                root,
+                '.local',
+                state.environment,
+                'local',
+                'deployments',
+                '${deployment.id}',
+                'secrets.enc.json',
+              ),
+            }
+          : {}),
         ...(privateFile?.selected ? { privateFile: privateFile.path } : {}),
         ...(catalogFile ? { catalog: parseMap(catalogFile.content, 'catalog') } : {}),
         layerContents,
         ...(destination === 'dinahosting'
-          ? { previewRoot: remoteRoot, previewPrivateDir: remotePrivate }
+          ? {
+              previewRoot: remoteRoot,
+              runtimeSecretsFile: posix.join(
+                '.local',
+                'runtime',
+                '${deployment.id}',
+                'secrets.enc.json',
+              ),
+            }
           : {}),
       };
       let tentative = false;
+      sourceOrigins['app.basePath'] = 'derived';
+      sourceOrigins['app.apiBase'] = 'derived';
+      sourceOrigins['app.origin'] = 'derived';
+      sourceOrigins['deployment.id'] = 'runtime';
+      sourceOrigins['deployment.environment'] = 'runtime';
+      sourceOrigins['deployment.destination'] = 'runtime';
+      if (['local', 'dinahosting'].includes(destination)) {
+        const loaded = loadLayers(options);
+        if (
+          resolveReferences(
+            loaded.raw.services?.secrets?.provider,
+            loaded.context,
+            false,
+            'services.secrets.provider',
+          ) === 'file'
+        )
+          sourceOrigins['services.secrets.file'] = 'runtime';
+      }
       if (destination === 'aws' && !catalogFile) {
         // Explicit preview markers only; never written to YAML, a catalog or AWS.
         const loaded = loadLayers(options),
@@ -266,6 +331,7 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       if (preview) {
         const loaded = loadLayers(options);
         value = resolveReferences(loaded.raw, loaded.context, true);
+        value.deployment = { ...value.deployment, id: loaded.deploymentId };
         // This view composes layers; only the complete result can satisfy the runtime schema.
         // preview() independently validates all layers for saving.
         if (!includeMount)
@@ -275,6 +341,8 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
             tentative,
             tentativeCatalog: tentative ? stringify(options.catalog) : '',
             yaml: stringify(value),
+            sourceYaml,
+            sourceOrigins: sourceFieldOrigins,
             origins: sourceOrigins,
             errors: [],
             value,
@@ -284,11 +352,15 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       const config = loadConfig(options);
       if (destination === 'aws') loadAwsDeployment(options);
       const { rootDir, privateDir, ...effective } = config;
+      if (destination === 'dinahosting')
+        effective.services = runtimeSnapshot(config).configuration.services;
       return {
         valid: true,
         tentative,
         tentativeCatalog: tentative ? stringify(options.catalog) : '',
         yaml: stringify(effective),
+        sourceYaml,
+        sourceOrigins: sourceFieldOrigins,
         origins: sourceOrigins,
         errors: [],
         config,
@@ -304,6 +376,8 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       return {
         valid: false,
         yaml: preview && value ? stringify(value) : '',
+        sourceYaml,
+        sourceOrigins: sourceFieldOrigins,
         origins: preview ? sourceOrigins : {},
         ...(preview ? { value, secretSource: secretSource(value) } : {}),
         errors: [
@@ -346,19 +420,24 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
           throw new LocalError('Borrador inválido o demasiado grande.', 413);
         file.content = drafts[file.id];
       }
+    const complete = evaluate(destination, state, loaded.files);
+    const deploymentId = complete.valid
+      ? await previewDeploymentId(destination, state, complete.config)
+      : undefined;
     return {
       ...evaluate(destination, state, loaded.files, {
         includeMount: body.includeMount !== 'false',
         preview: true,
+        deploymentId,
       }),
-      saveValid: evaluate(destination, state, loaded.files).valid,
+      saveValid: complete.valid,
       files: loaded.files,
       reference: loaded.reference,
     };
   }
-  async function effective(destination, state) {
+  async function effective(destination, state, options = {}) {
     const loaded = await load(destination, state);
-    return evaluate(destination, state, loaded.files);
+    return evaluate(destination, state, loaded.files, options);
   }
   async function publicEffective(destination, state) {
     const files = descriptors(destination, state).filter(
@@ -418,7 +497,15 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
           try {
             const resolved = resolveReferences(
               value,
-              { environment, project: merged.project || {} },
+              {
+                environment,
+                project: merged.project || {},
+                deployment: { environment, destination },
+                config: {
+                  ...merged,
+                  deployment: { ...merged.deployment, environment, destination },
+                },
+              },
               true,
             );
             for (const name of secretNames(resolved)) if (validSecretName(name)) names.add(name);
@@ -536,18 +623,21 @@ export function createRuntimeConfiguration({ root, remote, guard = () => {} }) {
       };
     const mapping = {
       'app.publicurl': ['app', 'publicUrl'],
-      'app.basepath': ['app', 'basePath'],
       'runtime.host': ['runtime', 'host'],
       'runtime.port': ['runtime', 'port'],
     };
+    if (legacy['app.basepath'])
+      throw new LocalError(
+        'app.basePath es de solo lectura. Elimina el ajuste antiguo app.basepath.',
+        400,
+      );
     for (const [key, keys] of Object.entries(mapping))
       put(keys, key === 'runtime.port' && legacy[key] ? Number(legacy[key]) : legacy[key]);
     const privateRoot = legacy['paths.privatedir'];
-    if (c.services.secrets.provider === 'file')
-      put(
-        ['services', 'secrets', 'file'],
-        legacy['secrets.filepath'] ||
-          (privateRoot ? posix.join(privateRoot.replace(/\\/g, '/'), 'secrets.enc.json') : ''),
+    if (['local', 'dinahosting'].includes(destination) && legacy['secrets.filepath'])
+      throw new LocalError(
+        'services.secrets.file es de solo lectura. Elimina el ajuste antiguo secrets.filepath.',
+        400,
       );
     if (c.services.database.provider === 'nedb')
       put(

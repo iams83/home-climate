@@ -3,6 +3,7 @@ import { prepareRuntime, activateLocalRuntime } from './runtime-export.js';
 import { renderDeploymentConfiguration, deploymentProfile } from './deployment.js';
 import { setupTerminal, mountTerminal, clearTerminal, type TerminalStream } from './terminal.js';
 import { renderLocalVault } from './vault.js';
+import { createPlanRunner, isPlanRunning } from './plan-runner.js';
 export type ConfigurationPaths = {
   root: string;
   configurationFiles: { label: string; path: string }[];
@@ -125,7 +126,7 @@ export function localContext() {
   return {
     branch: data?.checkout.branch || 'desconocida',
     running: Boolean(data?.application.running),
-    busy: pending || data?.job?.status === 'running',
+    busy: pending || data?.job?.status === 'running' || sequence.state().running,
     failed: data?.job?.status === 'failed',
     status: serverStatus(),
   };
@@ -193,7 +194,7 @@ export async function refreshLocal() {
   }
 }
 async function post(path: string, body: Record<string, string>) {
-  if (pending || !data) return;
+  if (pending || !data) return false;
   pending = true;
   pendingControl = path === 'control' ? body.action || '' : '';
   error = '';
@@ -207,15 +208,60 @@ async function post(path: string, body: Record<string, string>) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'No se pudo completar la solicitud.');
     await refreshLocal();
+    return true;
   } catch (cause) {
     error = cause instanceof Error ? cause.message : 'Error de conexión.';
+    return false;
   } finally {
     pending = false;
     pendingControl = '';
     if (isLocal()) redraw();
   }
 }
-const busy = () => pending || data?.job?.status === 'running';
+const sequence = createPlanRunner({
+  snapshot: () =>
+    data
+      ? {
+          key: `${data.checkout.branch}/${data.process}`,
+          steps: data.steps,
+          job: data.job,
+          error: disconnected ? 'Se perdió la conexión con el launcher.' : error || undefined,
+        }
+      : undefined,
+  refresh: refreshLocal,
+  execute: (step) => executeLocalStep(step.id),
+  pauseReason: (step) => {
+    if (data?.steps.find((s) => s.id === step.id)?.manual)
+      return `Confirma «${step.title}» para continuar el plan.`;
+    if (['smoke', 'accept'].includes(step.id) && !data?.application.running)
+      return 'Enciende el servidor desde la cabecera para continuar el plan.';
+    if (!['smoke', 'accept'].includes(step.id) && data?.application.running)
+      return 'Apaga el servidor desde la cabecera para continuar el plan.';
+    return undefined;
+  },
+  select: (step) => {
+    selected = step.id;
+  },
+  changed: () => {
+    if (isLocal()) redraw();
+  },
+});
+const busy = () => pending || data?.job?.status === 'running' || isPlanRunning();
+async function executeLocalStep(id: string) {
+  if (id === 'runtime') {
+    if (hasUnsavedConfiguration())
+      throw new Error('Guarda los borradores antes de generar el runtime.');
+    pending = true;
+    redraw();
+    try {
+      await prepareRuntime('local');
+    } finally {
+      pending = false;
+      redraw();
+    }
+  }
+  return post('run', { step: id });
+}
 function applicationLink() {
   return !disconnected && data?.application.running && data.application.url
     ? `<a class="button quiet" href="${escape(data.application.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>`
@@ -284,7 +330,10 @@ function processView() {
       ([key, label]) =>
         `<button data-local-process="${key}" aria-pressed="${data!.process === key}" class="${data!.process === key ? 'active' : ''}" ${busy() ? 'disabled' : ''}>${label}</button>`,
     )
-    .join('')}</div></div>
+    .join(
+      '',
+    )}</div><button type="button" class="button primary" data-local-plan="${sequence.state().running ? 'stop' : 'start'}" ${!sequence.state().running && (busy() || disconnected || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || hasUnsavedConfiguration()) ? 'disabled' : ''}>${icon(sequence.state().running ? 'stop' : 'play')}${sequence.state().running ? 'Detener secuencia' : sequence.state().status === 'waiting' ? 'Continuar plan' : 'Ejecutar plan'}</button></div>
+  ${sequence.state().message ? `<p class="notice ${sequence.state().status === 'failed' ? 'production' : ''}" role="${sequence.state().status === 'failed' ? 'alert' : 'status'}">${escape(sequence.state().message)}</p>` : ''}
   <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[data.process]}</span><span>EJECUCIÓN LOCAL</span></div><div class="step-list">${data.steps.map((step, i) => `<button class="step ${step.id === s.id ? 'selected' : ''} ${step.completed ? 'done' : ''}" data-local-step="${step.id}" aria-current="${step.id === s.id ? 'step' : 'false'}"><span class="step-number">${step.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(step.title)}</strong><small>${step.completed ? (step.completed.manual ? 'Confirmado por el usuario' : 'Completado') : step.manual ? 'Confirmación del usuario' : data!.job?.status === 'running' && data!.job.step === step.id ? 'En ejecución…' : 'Comando / comprobación'}</small></span>${icon(step.id === s.id ? 'chevron' : step.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso local"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
   <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${s.manual ? 'warn' : 'accent'}">${s.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${String(data.steps.length).padStart(2, '0')}</div><h2>${escape(s.title)}</h2><p class="detail-description">${escape(s.description)}</p>${s.checks.map((check) => `<div class="check-row">${icon(s.completed ? 'check' : 'info')}${escape(check)}<span class="badge">${s.completed ? (s.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}
   <div class="command-block"><div class="command-label"><span>Operación del asistente</span><span>${s.manual ? 'MANUAL' : 'REAL'}</span></div><code><span class="prompt">${s.manual ? '↗' : '$'}</span>${escape(s.command)}</code></div>
@@ -379,6 +428,14 @@ export function mountLocalTerminal() {
 export async function localClick(button: HTMLButtonElement): Promise<boolean> {
   const d = button.dataset;
   try {
+    if (d.localPlan) {
+      if (d.localPlan === 'stop') sequence.stop();
+      else if (!busy() && !hasUnsavedConfiguration()) {
+        if (sequence.state().status === 'waiting') await sequence.resume();
+        else await sequence.start();
+      }
+      return true;
+    }
     if (d.localRefresh !== undefined) {
       await refreshLocal();
       return true;
@@ -389,37 +446,38 @@ export async function localClick(button: HTMLButtonElement): Promise<boolean> {
       return true;
     }
     if (d.localProcess) {
+      if (busy()) return true;
+      sequence.reset();
       selected = 'prepare';
       await post('process', { process: d.localProcess });
       return true;
     }
     if (d.localControl) {
+      if (busy()) return true;
       if (d.localControl === 'start') await activateLocalRuntime(data?.runtimeGeneration);
-      await post('control', { action: d.localControl, ...(d.localForce ? { force: 'true' } : {}) });
+      if (
+        await post('control', {
+          action: d.localControl,
+          ...(d.localForce ? { force: 'true' } : {}),
+        })
+      )
+        await sequence.resume();
       return true;
     }
     if (d.localRun) {
-      if (d.localRun === 'runtime') {
-        if (hasUnsavedConfiguration())
-          throw new Error('Guarda los borradores antes de generar el runtime.');
-        pending = true;
-        redraw();
-        await prepareRuntime('local');
-        pending = false;
-        await post('run', { step: 'runtime' });
-        return true;
-      }
+      if (busy()) return true;
       if (d.localRun === 'accept') {
         const modal = document.querySelector<HTMLDialogElement>('#modal')!;
         modal.innerHTML =
           '<h2 id="modal-title">Aceptación funcional</h2><p>Comprueba en la aplicación login, nota, fichero y HMAC. Detén y arranca el proceso propio desde el asistente y comprueba persistencia, logout y nuevo login antes de confirmar.</p><div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-local-confirm="verified" data-local-confirm-step="accept">He comprobado el flujo y la persistencia</button></div>';
         modal.showModal();
-      } else await post('run', { step: d.localRun });
+      } else await executeLocalStep(d.localRun);
       return true;
     }
     if (d.localConfirm && d.localConfirmStep) {
       document.querySelector<HTMLDialogElement>('#modal')!.close();
-      await post('run', { step: d.localConfirmStep, confirmation: d.localConfirm });
+      if (await post('run', { step: d.localConfirmStep, confirmation: d.localConfirm }))
+        await sequence.resume();
       return true;
     }
     return false;

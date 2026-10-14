@@ -85,9 +85,7 @@ export function validateTarget(body, { allowHttp = false } = {}) {
   t.fingerprint = t.fingerprint.replace(/=$/, '');
   if (body.secretFile !== undefined && typeof body.secretFile !== 'string')
     fail('Ruta del fichero de secretos inválida.');
-  t.secretFile =
-    body.secretFile?.trim() ||
-    posix.join(t.remoteDir, '.local', t.environment, 'dinahosting', 'secrets.enc.json');
+  t.secretFile = body.secretFile?.trim() || posix.join(t.remoteDir, '.local', 'secrets.enc.json');
   if (
     !t.secretFile.startsWith('/') ||
     t.secretFile.length > 512 ||

@@ -6,13 +6,13 @@ La plantilla debe permitir iniciar cualquier proyecto web mediante un fork y lle
 
 El nombre Unix del proyecto es el prefijo de recursos. El fork comienza sustituyendo `web-template-project` con [scripts/fork-name.mjs](../scripts/fork-name.mjs), antes de instalar o desplegar. No hay un generador adicional de proyectos.
 
-Solo existen `dev` y `main`; `main` siempre representa producción. En AWS cada rama homónima dispara su pipeline. En local y Dinahosting, la rama `main` selecciona `main` y cualquier otra rama con nombre selecciona `dev`; HEAD separado exige elegir una rama. El build guarda ese entorno en `ENVIRONMENT` y el paquete lo conserva sin Git en el servidor. La selección explícita se mantiene para CI/pruebas. El asistente permite cambiar a una rama local existente con confirmación y aviso de cambios; Git conserva los compatibles y rechaza conflictos, sin forzar, descartar ni hacer stash. Las ramas auxiliares comparten la configuración y destino dev, sin instalaciones preview ni pipelines de PR. El cambio invalida el progreso y requiere reconstruir. AWS no cambia.
+Solo existen `dev` y `main`; producción se llama main. AWS publica desde sus ramas homónimas. Local/Dinahosting infieren main de la rama main y dev de cualquier otra rama con nombre; HEAD separado exige selección explícita para CI/pruebas. El build guarda el entorno en `ENVIRONMENT` y lo conserva sin Git en el servidor. Las ramas auxiliares comparten dev: no hay previews ni pipelines de PR. Cambiar de rama exige reconstruir; el [launcher](../utils/deploy-assistant/README.md#rama-y-entorno) gestiona el cambio y la invalidación del proceso.
 
 Varios proyectos y ambos entornos conviven en la misma cuenta/región AWS. Cada pareja proyecto/entorno tiene base de datos, archivos, secretos, User Pool Cognito, ECR de herramientas/backend, imágenes y pipeline propios. La zona Route 53 existente y el toolkit CDK estándar se comparten. Las imágenes de diferentes proyectos pueden contener versiones distintas.
 
 El esquema general acepta nombres de hasta 32 caracteres; AWS limita el prefijo `<proyecto>-<entorno>` a 32, por lo que un proyecto que utilice también `main` debe tener **hasta 27 caracteres**.
 
-En el asistente local, instalación y actualización preparan el sistema y terminan con el servidor apagado. La cabecera controla el proceso propio y muestra su estado independientemente de la preparación. El usuario puede forzar el arranque del build disponible cuando la preparación no está verificada, sin instalar ni compilar y sin acreditar preparación. El runtime sigue limitado a Node en loopback y a un proceso propio; smoke y aceptación son comprobaciones posteriores al encendido. Apagar conserva la preparación; cambios de checkout, build o configuración la invalidan.
+Local separa preparación y ejecución: instalar/actualizar termina apagado; la cabecera controla un único proceso propio en loopback. Arrancar requiere una generación válida y el almacén desbloqueado, también al forzar el build disponible. Smoke y aceptación se realizan tras encender. El [flujo operativo](../utils/deploy-assistant/README.md#servidor-local) detalla reutilización e invalidación.
 
 ## Componentes y proveedores
 
@@ -39,15 +39,17 @@ Local y Dinahosting pueden tener todas las funciones de la demo sin cuenta AWS u
 
 [Configuración](configuracion.md) define el contrato completo: YAML base → entorno → destino → montaje → archivo privado seleccionado explícitamente. El catálogo de recursos resuelve los IDs generados por AWS y comprueba a qué proyecto/entorno/destino pertenecen.
 
-En local la raíz privada predeterminada es `.local/local/`: el sobre cifrado y los ficheros se comparten entre ramas, mientras NeDB conserva nombres por proyecto/entorno. Las rutas privadas explícitas prevalecen. Dinahosting y AWS conservan raíces por entorno/destino.
+En local la raíz privada predeterminada es `.local/local/`: almacén unificado y ficheros compartidos entre ramas, con NeDB por proyecto/entorno. El sobre del servidor es selectivo y pertenece a una generación por entorno, separado del unificado; su ruta se calcula y no se puede declarar en las capas editables de Local. Las rutas de datos privadas explícitas prevalecen; Dinahosting define `app.homeDir` absoluto por instalación, solo en despliegue; el almacenamiento relativo parte de él, aunque su ruta difiera de SFTP. Sus datos y generaciones quedan bajo `.local/`. AWS conserva la raíz por entorno/destino.
 
 El launcher utiliza `.local/local/secrets.enc.json` como fuente única de secretos locales para todos los destinos. El usuario nombra las entradas y las referencia con `${secret.nombre}`; el acceso SFTP pertenece a `deployment`. El servidor local arranca con una generación derivada y exige desbloquear el almacén central, también al forzarlo. La capa de montaje solo participa en el despliegue; la compilación no la lee ni la incorpora al paquete.
 
 Local/Dinahosting exportan la configuración con referencias y solo las entradas usadas por el runtime. Cada generación tiene una contraseña independiente guardada cifrada en el almacén central; no reemplaza generaciones anteriores. La clave maestra permanece en el navegador. Rutas, activación, recuperación y sesiones de otros sobres se describen en [la guía del launcher](../utils/deploy-assistant/README.md#secretos-del-runtime).
 
+`${config.<ruta>}` referencia campos escalares del árbol compuesto, con detección de ciclos y la misma restricción de secretos públicos. El launcher asigna `${deployment.id}` al generar runtime; el snapshot conserva ese UUID como metadato separado del acceso de publicación. El cargador no genera IDs al arrancar.
+
 El editor valida con el cargador del servicio y muestra mezcla/orígenes; puede resolver secretos en el navegador. AWS conserva el editor tentativo sin catálogo. CDK suministra la configuración con referencias a Lambda mediante su entorno de despliegue, y el runtime usa Secrets Manager. El proceso AWS del launcher y la publicación de subconjuntos a ese servicio siguen pendientes.
 
-El YAML versionado guarda selección y nombres lógicos, nunca valores secretos. El proveedor de fichero utiliza un sobre JSON versionado con AES-256-GCM y scrypt; su clave llega mediante una variable de entorno. Secrets Manager contiene el mismo diccionario de claves lógicas. No se incorpora la clave de cifrado en una URI ni en el sobre.
+El YAML versionado guarda selección y nombres lógicos, nunca valores secretos. El proveedor de fichero utiliza un sobre JSON versionado con AES-256-GCM y scrypt; su clave llega en memoria desde el fichero privado de arranque de Dinahosting, o mediante una variable de entorno en los demás arranques. El fichero de arranque no añade la clave a process.env. Secrets Manager contiene el mismo diccionario de claves lógicas. No se incorpora la clave de cifrado en una URI ni en el sobre.
 
 ## Identidad, sesión y datos
 
@@ -67,7 +69,7 @@ MySQL/MariaDB utiliza transacciones InnoDB: actualización con condición de rev
 
 ## Hello world y contrato HTTP
 
-UI y API comparten origen. El prefijo es `/api` en raíz y `<basePath>/api` en un montaje como `/demo`. Las rutas actuales están en [app.ts](../apps/backend/src/app.ts); los siguientes sufijos se añaden a ese prefijo.
+`deployment.environment`, `deployment.destination` y `deployment.id` agrupan los metadatos automáticos del runtime. `app.basePath`, `app.origin` y `app.apiBase` se calculan desde `app.publicUrl` y `app.apiPath`; ninguno admite declaraciones en capas editables. Los snapshots mantienen el contexto fuera de `configuration` y excluyen el acceso de publicación; el cargador admite el formato anterior. UI y API comparten origen. El prefijo es `/api` en raíz y `<basePath>/api` en un montaje como `/demo`. Las rutas actuales están en [app.ts](../apps/backend/src/app.ts); los siguientes sufijos se añaden a ese prefijo.
 
 | Método y ruta                           | Función                                                              | Acceso                                    |
 | --------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------- |
@@ -96,7 +98,7 @@ El HTML compilado incluye una base de assets y metadatos públicos de proyecto, 
 
 El build captura SHA Git y sufijo `-dirty` si hay cambios no ignorados, salvo revisión explícita de CI/pruebas. Persiste en `.generated/REVISION` y en `REVISION` de los paquetes; hello/health devuelven esa revisión al arrancar, sin consultar Git en runtime. Una variable `APP_REVISION` incompatible se rechaza. El [contrato operativo](deployment/README.md#revisión-que-se-publica) precisa límites y comandos.
 
-El proveedor de ficheros `local` admite `services.files.directory` absoluto o relativo a la raíz de la aplicación (`rootDir`), independientemente del cwd de Passenger. Las claves de objetos siguen rechazando traversal y enlaces. Dos instalaciones requieren directorios privados y bases propios: copiar un paquete a otra ruta no convierte dev en main ni separa rutas absolutas compartidas.
+El proveedor de ficheros `local` admite `services.files.directory` absoluto o relativo a la raíz de la aplicación (`rootDir` en Local, `app.homeDir` en Dinahosting), independientemente del cwd de Passenger. Las claves de objetos siguen rechazando traversal y enlaces. Dos instalaciones requieren directorios privados y bases propios: copiar un paquete a otra ruta no convierte dev en main ni separa rutas absolutas compartidas.
 
 En AWS CloudFront sirve el frontend S3 privado y enruta `/api` y `/api/*` a HTTP API → Lambda Docker. Esos comportamientos API no tienen caché y conservan cookies, consultas y cabeceras necesarias para la sesión. El backend Lambda no sirve el frontend.
 

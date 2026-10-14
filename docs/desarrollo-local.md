@@ -21,7 +21,7 @@ El YAML local define `services.database.provider: nedb` y `file: '${paths.privat
 .local/local/web-template-project-main.db
 ```
 
-El nombre cambia al personalizar el fork. Las bases tienen nombres distintos por entorno. El directorio `.local/local/`, `files/` y el sobre de secretos se comparten entre las ramas locales. Si externalizas la raíz, utiliza un directorio propio por proyecto; Dinahosting y AWS mantienen su separación por entorno. Mantén estos datos fuera de la raíz pública y del paquete. NeDB almacena documentos en texto; el cifrado del proveedor de secretos solo protege `secrets.enc.json`.
+El nombre cambia al personalizar el fork. Las bases tienen nombres distintos por entorno. La raíz `.local/local/`, `files/` y el almacén unificado se comparten entre ramas; el servidor usa un sobre selectivo por generación/entorno. Si externalizas la raíz, utiliza un directorio propio por proyecto; Dinahosting y AWS mantienen su separación por entorno. Mantén estos datos fuera de la raíz pública y del paquete. NeDB almacena documentos en texto; el cifrado del proveedor de secretos solo protege `secrets.enc.json`.
 
 La base se carga en memoria y persiste en disco. Está destinada a pequeños conjuntos de datos y un único proceso por fichero. Cada base tiene su propio bloqueo: otras bases pueden ejecutarse simultáneamente. Un segundo propietario del mismo fichero obtiene un error explícito. El bloqueo se renueva y puede recuperarse tras 30 segundos si el proceso muere; no borres manualmente su directorio `.lock` mientras esté en uso. Para varios procesos o más datos, selecciona MySQL/MariaDB. No hay migración automática entre proveedores ni soporte NeDB en Lambda.
 
@@ -29,13 +29,12 @@ Las operaciones condicionales y el consumo se serializan, incluyendo sesiones y 
 
 ## Configurar servicios
 
-La preparación del login tiene cuatro pasos: crear el YAML privado, seleccionar sus rutas, crear el sobre cifrado y arrancar desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado, por ejemplo `.local/local/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
+El launcher es el flujo recomendado: genera el snapshot y el sobre selectivo y arranca con ambos. Como alternativa manual sin snapshot, crea el YAML privado, selecciona sus rutas, crea el sobre cifrado en la ubicación calculada y arranca desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado para configuración/datos, por ejemplo `.local/dev/local/manual/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
 
-El árbol siguiente ilustra la rama dev; en main, la base utiliza el sufijo main dentro del mismo directorio privado. Cambiar de rama no cambia el fichero de secretos.
+Ejemplo para dev; main utiliza su sufijo de base dentro del mismo directorio de datos. El launcher separa las generaciones por entorno.
 
 ```text
 private.yaml
-secrets.enc.json
 web-template-project-dev.db
 files/
 ```
@@ -58,10 +57,12 @@ $env:WEB_TEMPLATE_DESTINATION = 'local'
 $env:WEB_TEMPLATE_PRIVATE_DIR = "C:\datos\web-template-project\local"
 New-Item -ItemType Directory -Force -Path $env:WEB_TEMPLATE_PRIVATE_DIR | Out-Null
 $env:WEB_TEMPLATE_PRIVATE_CONFIG = "$env:WEB_TEMPLATE_PRIVATE_DIR\private.yaml"
+$entornoLocal = if ((git branch --show-current).Trim() -eq 'main') { 'main' } else { 'dev' }
+$sobreLocal = ".local\$entornoLocal\local\secrets.enc.json"
 $env:WEB_TEMPLATE_SECRETS_KEY = Read-Host 'Clave del sobre (mínimo 16 bytes)' -MaskInput
 ```
 
-La clave no se guarda dentro del sobre ni en el YAML versionado. El proveedor v1 usa una variable de entorno (`keyEnv`); no interpreta claves literales ni URI `file://...:clave`.
+`services.secrets.file` no se declara en las capas Local: es de solo lectura y el arranque manual calcula `.local/<entorno>/local/secrets.enc.json`, independiente de `WEB_TEMPLATE_PRIVATE_DIR`. Para ejecutar una generación existente, selecciona su `runtime.yaml` mediante `WEB_TEMPLATE_RUNTIME_CONFIG` y utiliza la contraseña de esa generación. La clave no se guarda dentro del sobre ni en el YAML versionado. El proveedor v1 usa una variable de entorno (`keyEnv`); no interpreta claves literales ni URI `file://...:clave`.
 
 ## Gestionar el sobre cifrado
 
@@ -86,7 +87,7 @@ $entradas = @{
   'local.demo.signingKey' = Read-Host 'Clave HMAC de la demo' -MaskInput
 }
 try {
-  $entradas | ConvertTo-Json -Compress | npm.cmd run secrets -- create "$env:WEB_TEMPLATE_PRIVATE_DIR\secrets.enc.json"
+  $entradas | ConvertTo-Json -Compress | npm.cmd run secrets -- create $sobreLocal
 } finally {
   Remove-Variable entradas -ErrorAction SilentlyContinue
 }
@@ -103,13 +104,18 @@ npm run secrets -- reveal /ruta/privada/secrets.enc.json local.google.clientSecr
 npm run secrets -- delete /ruta/privada/secrets.enc.json local.google.clientSecret
 ```
 
-`create` recibe el diccionario JSON por stdin y no sobrescribe un archivo existente. `update` recibe las entradas a añadir/sustituir. `rekey` conserva los valores y utiliza `WEB_TEMPLATE_NEW_SECRETS_KEY` como nueva clave. Conserva una copia protegida del sobre y la clave anterior hasta verificar el cambio; perder la clave impide recuperar el contenido.
+| Operación         | Entrada y efecto                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `create`          | Diccionario por stdin; falla si el fichero existe.                                                     |
+| `update`          | Entradas por stdin; añade/sustituye sin borrar las demás.                                              |
+| `rekey`           | Conserva entradas; cifra con `WEB_TEMPLATE_NEW_SECRETS_KEY`.                                           |
+| `list`            | Nombres lógicos ordenados, sin valores.                                                                |
+| `reveal <nombre>` | Valor explícito; solo en terminal privada sin logs/CI. `npm run --silent secrets` evita cabeceras npm. |
+| `delete <nombre>` | Elimina la entrada; falla si no existe. No revoca la credencial en el proveedor.                       |
 
-Todos los comandos necesitan `WEB_TEMPLATE_SECRETS_KEY`. `list` muestra solo los nombres lógicos, ordenados, uno por línea. `reveal <nombre>` muestra únicamente el valor solicitado seguido de un salto de línea; ejecútalo en tu terminal privada, evitando logs compartidos, CI o sesiones grabadas. Para obtener stdout sin las cabeceras de npm, utiliza `npm run --silent secrets -- reveal <ruta> <nombre>`. `list` y `reveal` no modifican el fichero.
+Todos requieren `WEB_TEMPLATE_SECRETS_KEY`. `list`, `reveal` y `delete` no reciben JSON por stdin. No ejecutar escrituras concurrentes sobre el mismo sobre. Las escrituras usan temporal y reemplazo: modo 0600/directorios 0700 en Linux; proteger con ACL en Windows.
 
-`delete <nombre>` elimina esa entrada y conserva las demás con la misma clave de cifrado; permite dejar el diccionario vacío. Si el nombre no existe, `delete` y `reveal` fallan sin modificar el sobre. Estos tres comandos no reciben JSON por stdin. El borrado afecta al fichero actual, no a sus copias de seguridad ni a credenciales almacenadas por procesos ya arrancados. No equivale a revocar la credencial en Google o en la base de datos. Evita ejecutar varias operaciones de escritura de la CLI simultáneamente sobre el mismo sobre.
-
-Los cambios de sobre utilizan un archivo temporal y reemplazo. En Linux se crean archivos privados con modo `0600` y directorios `0700`; en Windows protege el directorio mediante sus ACL. El proveedor file lee el sobre en cada acceso, pero el cliente OIDC y las conexiones MySQL/MariaDB conservan su configuración: reinicia la aplicación si cambias sus credenciales. Tras rekey, actualiza también la variable de clave del proceso. `rekey` cambia la clave que cifra el sobre; no cambia ni elimina las credenciales que contiene.
+Guardar una copia del sobre y su clave antes de rekey; perderla impide recuperar el contenido. Actualizar la clave del proceso y reiniciar tras cambiar credenciales: el cliente OIDC y los pools SQL las conservan aunque file relea el sobre. Cambiar secretos del maestro requiere generar otro runtime; no modifica los subconjuntos publicados.
 
 Con el YAML y el sobre preparados, arranca desde **esa misma terminal**, para que Node herede las variables:
 
@@ -201,4 +207,4 @@ Después de una integración correcta, arranca con `npm.cmd start` y prueba el f
 
 ## Configuración desde el asistente
 
-El [asistente](../utils/deploy-assistant/README.md) abre el almacén unificado, compartido entre ramas. Selecciona YAML privado y catálogo en Local → Configuración; los parámetros del runtime y sus `${secret.nombre}` pertenecen al YAML. **Resolver secretos** muestra el resultado en el navegador usando exclusivamente el almacén central. Sin desbloquear puedes editar las capas públicas y preparar el saludo. Los antiguos `.local/deployment.enc.json` y sobres por destino se migran desde el explorador, sin borrar originales y revisando nombres duplicados. Cambiar de rama conserva el almacén. Guardar cambios en los secretos no modifica los sobres ya generados: genera otra versión y reinicia para aplicarlos. Cambiar la contraseña del almacén requiere guardarlo y desbloquearlo con la nueva clave, sin alterar la clave de las generaciones existentes.
+El [launcher](../utils/deploy-assistant/README.md#configuración-yaml) es el flujo recomendado para editor, almacén unificado y generaciones selectivas. Sin desbloquear permite editar capas públicas, pero no arrancar. Sus [secretos del runtime](../utils/deploy-assistant/README.md#secretos-del-runtime) explican regeneración y claves; la [compatibilidad](../utils/deploy-assistant/README.md#compatibilidad-de-perfiles-anteriores) explica cómo trasladar sobres antiguos.

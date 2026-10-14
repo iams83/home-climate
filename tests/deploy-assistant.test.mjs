@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createPlanRunner, isPlanRunning } from './plan-runner.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
@@ -380,7 +381,7 @@ test('config worker: proyección explícita sin secretos ni mensajes de parser p
   const file = resolve(root, 'packages/config/dist/index.js');
   await writeFile(
     file,
-    `export { secretNames } from ${JSON.stringify(new URL('../packages/config/dist/index.js', import.meta.url).href)}; export function loadConfig() {return ${JSON.stringify({ rootDir: root, privateDir: resolve(root, '.local/local'), destination: 'local', project: { name: config.project }, environment: 'dev', app: { publicUrl: config.url, basePath: '/' }, runtime: { mode: 'node', host: config.host, port: config.port }, apiBase: '/api', privateValue: fakeSecret, services: { auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' }, database: { provider: 'nedb', file: 'fixture.db' }, files: { provider: 'local', directory: 'fixture-files' }, secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret } } })}}`,
+    `export { secretNames } from ${JSON.stringify(new URL('../packages/config/dist/index.js', import.meta.url).href)}; export function loadConfig() {return ${JSON.stringify({ rootDir: root, privateDir: resolve(root, '.local/local'), deployment: { destination: 'local', environment: 'dev' }, project: { name: config.project }, app: { publicUrl: config.url, basePath: '/', apiBase: '/api', origin: config.url }, runtime: { mode: 'node', host: config.host, port: config.port }, privateValue: fakeSecret, services: { auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' }, database: { provider: 'nedb', file: 'fixture.db' }, files: { provider: 'local', directory: 'fixture-files' }, secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret } } })}}`,
   );
   const result = await exec(process.execPath, [worker, root], { env: publicEnvironment() });
   assert.equal(JSON.parse(result.stdout).project, config.project);
@@ -571,6 +572,8 @@ async function localUI(state) {
   };
   const exports = {};
   const dependency = {
+    createPlanRunner,
+    isPlanRunning,
     renderRuntimeConfiguration: () => '<form data-runtime-editor>fixture draft</form>',
     renderDeploymentConfiguration: () => '',
     deploymentProfile: () => ({ label: 'fixture' }),
@@ -602,7 +605,11 @@ async function localUI(state) {
               : null,
     },
     fetch: async (url, options) => {
-      if (options?.body) environment.calls.push({ url, body: JSON.parse(options.body) });
+      if (options?.body) {
+        const call = { url, body: JSON.parse(options.body) };
+        environment.calls.push(call);
+        environment.onPost?.(call);
+      }
       if (environment.disconnected) throw new Error('fixture disconnected');
       return { ok: true, json: async () => structuredClone(environment.state) };
     },
@@ -644,6 +651,27 @@ test('UI local: genera el runtime antes de completar el paso y abre la generaci�
   await ui.localClick({ dataset: { localRun: 'runtime' } });
   assert.equal(environment.prepared, 1);
   assert.equal(environment.calls.length, length);
+});
+
+test('UI local: Ejecutar plan encadena operaciones y preparación del runtime, sin encender el servidor', async (t) => {
+  const { controller } = await fixture(t, { requireRuntimeGeneration: true });
+  const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  const { ui, environment } = await localUI(state);
+  assert.match(ui.renderLocal('process'), /data-local-plan="start".*Ejecutar plan/);
+  environment.onPost = ({ body }) => {
+    if (!body.step) return;
+    environment.state.steps.find((step) => step.id === body.step).completed = { manual: false };
+    environment.state.job = { step: body.step, status: 'passed' };
+  };
+  await ui.localClick({ dataset: { localPlan: 'start' } });
+  assert.deepEqual(
+    environment.calls.map((call) => call.body.step),
+    state.steps.map((step) => step.id),
+  );
+  assert.equal(environment.prepared, 1);
+  assert.equal(environment.activated, 0);
+  assert.match(ui.renderLocal('process'), /Plan completado/);
+  assert.equal(ui.localContext().busy, false);
 });
 
 test('UI local: switch y arranque forzado aparecen en todas las pestañas con preparación separada', async (t) => {

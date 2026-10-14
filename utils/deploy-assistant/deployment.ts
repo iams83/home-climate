@@ -16,6 +16,8 @@ type GitState = {
 };
 let state: GitState | undefined;
 let transient: Record<string, string> = {};
+const pendingApplications = new Set<Destination>();
+const applicationErrors = new Map<string, string>();
 let busy = false,
   message = '',
   needsApply = false;
@@ -28,6 +30,13 @@ const environment = () => state?.environment || 'dev';
 const prefix = (destination: Destination, env = environment()) =>
   `deployment.${destination}.${env}.`;
 export const deploymentContext = () => state;
+export const deploymentError = (destination: Destination) =>
+  applicationErrors.get(prefix(destination)) || '';
+function scheduleApplications() {
+  needsApply = true;
+  for (const destination of ['local', 'dinahosting', 'aws'] as Destination[])
+    pendingApplications.add(destination);
+}
 export function deploymentProfile(destination: Destination, env = environment()) {
   const source = unifiedSource();
   const base = prefix(destination, env);
@@ -96,27 +105,34 @@ const transportProfile = (destination: Destination, values: Record<string, strin
   );
 async function apply(destination: Destination) {
   if (!state?.environment) return;
-  const values = { ...deploymentProfile(destination) };
+  const context = state;
+  const values = { ...deploymentProfile(destination, context.environment!) };
+  let resolutionError = '';
   if (destination === 'dinahosting') {
     const response = await fetch('/api/configuration/connection', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf },
-      body: JSON.stringify({ destination, context: state.context }),
+      body: JSON.stringify({ destination, context: context.context }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'No se pudo cargar el acceso de despliegue.');
-    if (result.connection) {
+    if (result.connection?.provider === 'sftp_copy') {
       const resolved = resolvePreviewSecrets(result.connection, unifiedSecret);
       if (resolved.errors.length) {
         delete values['sftp.uri'];
-        message = resolved.errors.join(' ');
+        resolutionError = resolved.errors.join(' ');
       } else {
         const connection = resolved.value as {
           url: string;
           password?: string;
           fingerprint?: string;
         };
-        const url = new URL(connection.url);
+        let url: URL;
+        try {
+          url = new URL(connection.url);
+        } catch {
+          throw new Error('deployment.url: la URL SFTP no es válida.');
+        }
         if (connection.password !== undefined)
           url.password = encodeURIComponent(connection.password);
         values['sftp.uri'] = url.toString();
@@ -124,19 +140,55 @@ async function apply(destination: Destination) {
       }
     }
   }
+  if (state.context !== context.context)
+    throw new Error('Cambió el contexto durante la selección. Reaplica la configuración.');
   await request('profile', {
     destination,
-    context: state.context,
+    context: context.context,
     ...transportProfile(destination, values),
   });
+  if (resolutionError) throw new Error(resolutionError);
+  applicationErrors.delete(prefix(destination));
 }
 async function applyAll() {
-  needsApply = true;
-  await apply('local');
-  await apply('dinahosting');
-  await apply('aws');
-  needsApply = false;
-  changed();
+  busy = true;
+  let applied = false;
+  try {
+    for (const destination of [...pendingApplications]) {
+      try {
+        await apply(destination);
+        pendingApplications.delete(destination);
+        applied = true;
+      } catch (cause) {
+        applicationErrors.set(
+          prefix(destination),
+          cause instanceof Error ? cause.message : 'No se pudo aplicar el destino.',
+        );
+      }
+    }
+    needsApply = pendingApplications.size > 0;
+    if (applied) changed();
+  } finally {
+    busy = false;
+  }
+}
+export async function reapplyDeployment(destination: Destination) {
+  if (busy) throw new Error('Espera a que termine la aplicación de destinos.');
+  busy = true;
+  try {
+    await apply(destination);
+    pendingApplications.delete(destination);
+    needsApply = pendingApplications.size > 0;
+    changed();
+  } catch (cause) {
+    const problem = cause instanceof Error ? cause.message : 'No se pudo aplicar el destino.';
+    applicationErrors.set(prefix(destination), problem);
+    pendingApplications.add(destination);
+    needsApply = true;
+    throw new Error(problem);
+  } finally {
+    busy = false;
+  }
 }
 export async function updateDeploymentProfile(
   destination: Destination,
@@ -152,7 +204,17 @@ export async function updateDeploymentProfile(
     } else if (source.unlocked()) source.put(name, updates[key]);
     else transient[name] = updates[key];
   }
-  await apply(destination);
+  try {
+    await apply(destination);
+  } catch (cause) {
+    applicationErrors.set(
+      prefix(destination),
+      cause instanceof Error ? cause.message : 'No se pudo aplicar el destino.',
+    );
+    throw cause;
+  }
+  pendingApplications.delete(destination);
+  needsApply = pendingApplications.size > 0;
   if (source.unlocked()) await source.save();
   changed();
 }
@@ -162,7 +224,7 @@ export async function refreshDeployment() {
     const switched = state && next.branch !== state.branch;
     state = next;
     if (switched) {
-      needsApply = true;
+      scheduleApplications();
       changed(false);
     }
     if (needsApply && !busy) await applyAll();
@@ -233,7 +295,7 @@ export function setupDeployment(options: {
 }) {
   ({ redraw, changed, canSwitch, escape } = options);
   onSourceChanged(() => {
-    needsApply = true;
+    scheduleApplications();
   });
   document.addEventListener('submit', async (event) => {
     const form = event.target as HTMLFormElement;

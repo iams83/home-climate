@@ -11,11 +11,15 @@ const baseConfig = loadConfig({ rootDir: root, environment: 'dev', env: {} });
 
 test('Swagger: HTML y archivos propios, CSP sin scripts inline, raíz/subcarpeta y API sin SPA', async () => {
   for (const base of ['', '/demo']) {
-    const config = {
-      ...baseConfig,
-      apiBase: `${base}/api`,
-      app: { ...baseConfig.app, basePath: base || '/' },
-    };
+    const config = loadConfig({
+      rootDir: root,
+      environment: 'dev',
+      env: {},
+      layerContents: {
+        [resolve(root, 'config/deployments/dev/local.yaml')]:
+          `app:\n  publicUrl: http://localhost:3000${base}\n`,
+      },
+    });
     const instance = createApp(config, { services: doubles(), serveFrontend: false });
     try {
       for (const suffix of ['', '/']) {

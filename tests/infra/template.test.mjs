@@ -76,8 +76,10 @@ test('CloudFront /api y /api/* separados de SPA, sin caché, Lambda imagen y zon
   const variables = resources.find((r) => r.Type === 'AWS::Lambda::Function').Properties.Environment
     .Variables;
   const snapshot = JSON.parse(variables.WEB_TEMPLATE_RUNTIME_CONFIGURATION);
-  assert.equal(snapshot.environment, 'dev');
-  assert.equal(snapshot.destination, 'aws');
+  assert.equal(snapshot.deployment.environment, 'dev');
+  assert.equal(snapshot.deployment.destination, 'aws');
+  assert.equal(snapshot.environment, undefined);
+  assert.equal(snapshot.destination, undefined);
   assert.equal(snapshot.configuration.app.publicUrl, c.raw.app.publicUrl);
   assert.equal(snapshot.configuration.infrastructure, undefined);
   assert.equal(snapshot.configuration.deployment, undefined);

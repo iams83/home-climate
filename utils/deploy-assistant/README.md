@@ -1,53 +1,51 @@
 # Asistente de despliegue
 
-Web Node local en `utils/deploy-assistant`. Local y Dinahosting ejecutan pasos reales; AWS permite configurar, pero su proceso y la publicación de secretos siguen pendientes. La evidencia está en [estado](../../docs/estado.md).
+Web Node local para editar configuración, gestionar secretos y ejecutar Local/Dinahosting. AWS comparte el editor, pero su proceso y publicación de secretos están [diseñados, pendientes](../../docs/aws.md#diseño-del-proceso-aws-del-launcher). La evidencia está en [estado](../../docs/estado.md).
 
 ## Arranque
 
-Desde la raíz, con Node 22.16 o superior y dependencias de la aplicación instaladas:
-
-Las dependencias del launcher, incluido esbuild, son independientes: `--prefix` las instala; **Instalar dependencias** en Local/Dinahosting ejecuta `npm ci` de la aplicación. Detén el launcher antes de reinstalar sus propias dependencias. Si Windows bloquea esbuild con EPERM, cierra el proceso que lo está usando y repite la instalación.
+Desde la raíz, con Node **>= 22.16** y dependencias de la aplicación instaladas:
 
 ```sh
 npm ci --prefix utils/deploy-assistant
 node utils/deploy-assistant/server.mjs
 ```
 
-Abre <http://127.0.0.1:4317>. Reinicia el launcher y recarga la web después de actualizar fuentes. Desbloquea el almacén unificado `.local/local/secrets.enc.json` con su contraseña; si falta, créalo desde **Secretos**. Si has perdido la contraseña, borra manualmente ese fichero y pulsa **Recargar fichero** en Secretos. Solo cuando ya no existe se ofrece crear una contraseña nueva y empezar de cero. Se pierden sus entradas y las contraseñas de generaciones previas: añade los secretos y genera otro runtime. Este es el único almacén maestro; los sobres de runtime son subconjuntos derivados con contraseñas independientes. La aplicación usa otro puerto, por defecto 3000.
+Abrir <http://127.0.0.1:4317>. Reiniciar el launcher y recargar tras cambiar fuentes. Sus dependencias son independientes: **Instalar dependencias** del plan ejecuta `npm ci` de la aplicación. Detener el launcher antes de reinstalar sus propias dependencias; si Windows devuelve EPERM para esbuild, cerrar el proceso que lo utiliza y repetir.
+
+El almacén maestro es `.local/local/secrets.enc.json`, compartido entre ramas/destinos. Crearlo/desbloquearlo desde **Secretos**. Si se pierde la contraseña, el usuario puede borrar manualmente ese fichero y pulsar **Recargar fichero**; solo cuando falta se ofrece empezar de cero. Se pierden entradas y claves de generaciones anteriores, que deben volver a prepararse.
 
 ## Rama y entorno
 
-`main` selecciona main; las demás ramas con nombre seleccionan dev y comparten sus destinos. HEAD separado bloquea el despliegue. El botón de rama ofrece ramas locales, pide confirmación y muestra cambios staged/unstaged/no versionados. Usa `git switch` sin forzar, descartar ni hacer stash. Detén el proceso y termina operaciones/ediciones pendientes antes de cambiar.
+`main` → main; otras ramas con nombre → dev. HEAD separado bloquea el despliegue. El selector cambia a una rama local con `git switch`, confirmación y aviso de cambios, sin forzar, descartar ni hacer stash. Terminar operaciones/ediciones antes de cambiar.
 
-Cambiar de rama invalida el proceso de publicación, paquete y comparación. El almacén central y los ficheros adicionales conservan sus sesiones. El [contrato del build](../../docs/deployment/README.md#revisión-que-se-publica) define la identidad publicada.
-
-## Servidor local
-
-1. En **Configuración**, valida/aplica YAML y referencias de acceso. Prepara login/HMAC en **Secretos** de la barra lateral.
-2. Ejecuta **Primera instalación** o **Actualización** en orden. Terminan con el sistema armado y apagado.
-3. Enciende con **Servidor local**, ejecuta smoke y confirma la aceptación funcional. **Test** también espera el encendido desde la cabecera.
-
-La cabecera muestra el estado del proceso propio también durante la edición, sin reemplazar borradores. Recargar/cerrar la pestaña no detiene Node; cerrar el launcher sí. No adopta procesos ajenos. **Forzar arranque** intenta ejecutar el build disponible sin instalar, compilar ni acreditar preparación. Conserva identidad, loopback y exclusión de arranques; configuración inválida, archivos ausentes o puerto ocupado dejan el proceso apagado.
-
-**Generar runtime local** sigue a la validación y aplica los requisitos de [Secretos del runtime](#secretos-del-runtime). El arranque comprueba composición e integridad de los archivos. Apagar/encender y reiniciar el launcher reutilizan la selección de `current-runtime.json` en `.local/<entorno>/local/`, con rutas/huellas y sin claves. Cada arranque, incluido **Forzar arranque**, exige una generación válida y desbloquear el almacén; las antiguas generaciones de saludo público se rechazan.
-
-## Configuración cifrada de despliegue
-
-Los valores secretos de todos los destinos se guardan en el almacén unificado, con nombres elegidos por el usuario. YAML almacena sus referencias `${secret.nombre}`. El acceso SFTP se configura en `deployment`, según [configuración](../../docs/configuracion.md).
-
-Las referencias complementarias de selección todavía utilizan `deployment.<destino>.<entorno>.config.privatefile` y `config.resourcesfile` dentro del almacén central. Son rutas del hosting para Dinahosting y locales para los demás. El formulario conserva `sftp.uri` y `sftp.fingerprint` antiguos para migración. Los ajustes AWS CLI/SSO siguen siendo tentativos. **Guardar y aplicar selección** guarda estos metadatos cifrados si el almacén está desbloqueado; de otro modo permanecen durante la sesión.
+Cambiar de rama invalida proceso, paquete y comparación; conserva las sesiones de secretos. La [identidad compilada](../../docs/deployment/README.md#revisión-que-se-publica) se mantiene al arrancar/publicar.
 
 ## Configuración YAML
 
-El editor enumera base → entorno → destino → montaje → YAML privado; el catálogo aparece aparte. Las capas versionadas son locales. En Dinahosting, solo las capas privadas seleccionadas requieren SFTP. Conserva borradores de varias capas y muestra mezcla/orígenes. **Guardar borradores** exige resultado válido, contexto vigente, runtime local detenido y versiones sin cambios externos. El guardado es por fichero, sin transacción entre capas; un fallo parcial conserva los borradores restantes. Rechaza enlaces, sobres y credenciales; límite 128 KiB por YAML.
+El editor presenta base → entorno → destino → montaje → YAML privado; catálogo aparte. Las capas versionadas son locales. Dinahosting lee/escribe por SFTP solo las capas privadas seleccionadas; Local/AWS usan archivos locales. El [contrato YAML](../../docs/configuracion.md) define mezcla, referencias, campos calculados y validación.
 
-**Resultado efectivo** ofrece **Incluir montaje**, inicialmente activado, y **Resolver secretos**, inicialmente desactivado. Esta última consulta el almacén central desbloqueado para cualquier destino/entorno y muestra valores completos en el navegador. Admite referencias completas y strings compuestos. Si falta una entrada conserva el string y muestra solo su nombre lógico en el error. No envía valores al servidor ni los guarda en borradores. Desmarcarla recupera referencias.
+Se mantienen borradores por capa con mezcla/orígenes. **Guardar borradores** valida todas las capas y exige contexto vigente, Local detenido y ausencia de cambios externos. El guardado es por fichero, sin transacción: un fallo parcial conserva los borradores restantes. Rechaza enlaces y ficheros de secretos; límite 128 KiB por YAML.
 
-La compilación ignora montaje y YAML privado. El despliegue compone todas las capas. Guardar valida la composición completa independientemente de los checkbox. Las referencias en servicios y demo también se resuelven en ejecución; el acceso de publicación queda excluido del snapshot del servidor.
+**Resultado efectivo** ofrece **Incluir montaje** y tres modos:
 
-Desactivar **Incluir montaje** muestra **Vista parcial**, sin exigir campos de ejecución como `app.publicUrl` que puede aportar esa capa. Conserva los errores de YAML/referencias. La validación de ejecución se realiza con todas las capas al guardar o generar el runtime.
+| Modo                            | Resultado                                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Fuente**                      | Mezcla de capas/borradores con referencias originales, sin campos calculados ni catálogo tentativo.                                               |
+| **Resolver variables**, inicial | Calcula referencias de configuración, contexto, rutas y recursos; conserva secretos y el ID aún no asignado.                                      |
+| **Resolver secretos**           | Además muestra valores completos en el navegador usando el almacén desbloqueado. Si falta una entrada, conserva la referencia e indica su nombre. |
 
-AWS sin catálogo muestra identificadores `tentative-*` en memoria, sin escribirlos ni acreditar recursos. Cuenta/región, DNS, repositorio y herramientas se configuran en YAML. El editor comparte las restricciones de CDK. CDK entrega la configuración compuesta con referencias a Lambda mediante variables de despliegue; la publicación del launcher a Secrets Manager sigue pendiente.
+Cambiar la vista no modifica borradores ni envía secretos al servidor. Desactivar montaje produce una vista parcial, que conserva errores de YAML/referencias pero no exige campos de ejecución aportados por esa capa. Alternarlo conserva selección/borradores; guardar o generar siempre valida la composición completa.
+
+`deployment.environment/destination/id`, `app.origin/basePath/apiBase` y las rutas de secretos son calculados. Declararlos en una capa editable falla. `${config.<ruta>}` referencia escalares del árbol compuesto; `${deployment.id}` se asigna al generar runtime. Build omite Montaje/YAML privado; el snapshot excluye infraestructura/acceso de publicación.
+
+AWS sin catálogo muestra identificadores `tentative-*` solo en memoria. No acredita recursos ni permisos; el editor comparte las restricciones de CDK.
+
+### Selección de archivos y acceso
+
+YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `deployment`. La selección explícita de YAML privado/catálogo utiliza los metadatos `deployment.<destino>.<entorno>.config.privatefile` y `deployment.<destino>.<entorno>.config.resourcesfile` del almacén. **Guardar y aplicar selección** los persiste cifrados si está desbloqueado; en otro caso duran la sesión.
+
+Cada destino se aplica independientemente. Un fallo de Local no bloquea Dinahosting/AWS; los reintentos afectan a destinos pendientes. **Proceso** Dinahosting permite explorar sin conexión y muestra el error concreto y **Aplicar configuración de Dinahosting**; hasta aplicarla, deshabilita ejecución.
 
 ## SFTP por URI
 
@@ -59,54 +57,66 @@ deployment:
   fingerprint: SHA256:HUELLA_VERIFICADA
 ```
 
-La contraseña separada se codifica como componente URL. Si incluyes usuario/contraseña dentro de `url`, sus componentes deben estar codificados. Puerto predeterminado 22; IPv6 entre corchetes. La carpeta es absoluta y específica; se rechazan raíz genérica, segmentos relativos, consulta y fragmento.
+La contraseña separada se codifica como componente URL. Credenciales interpoladas dentro de url deben estar ya codificadas. Puerto inicial 22; IPv6 entre corchetes; carpeta absoluta específica, sin raíz genérica, segmentos relativos, consulta ni fragmento.
 
-**Consultar huella SSH** obtiene la clave sin autenticar; contrástala por un canal de confianza y guárdala en YAML. La conexión exige esa huella. Las credenciales del servidor caducan a los 30 minutos y se pueden olvidar; reaplica la selección para recuperarlas. No aparecen en comandos, logs ni snapshots.
-
-## Procesos y consola
-
-**Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. El historial dura hasta reiniciar el launcher y la aceptación es manual. La consola conserva ANSI/TTY y se puede redimensionar.
-
-Dinahosting construye `release/node`, compara SHA-256 y sube con verificación, conservando archivos adicionales. La copia del paquete no es atómica. Test comprueba una publicación existente sin subir/reiniciar. Passenger, mantenimiento y aceptación siguen siendo manuales; el launcher no ejecuta comandos SSH. Sigue el [checklist](../../docs/deployment/dinahosting.md).
-
-**Proceso** de Dinahosting permite explorar el plan incluso antes de aplicar una conexión SFTP. En ese estado muestra **Pendiente de configuración**, deshabilita la ejecución y no ofrece abrir una aplicación sin URL. **Primera instalación** y **Actualización** incluyen **Generar runtime Dinahosting** después de validar el perfil: el navegador prepara y guarda la clave y el subconjunto cifrado antes de completar el paso. Exige YAML y almacén guardados, todos los secretos necesarios y una generación vigente. La generación se mantiene preparada hasta **Subir el paquete por SFTP**; generar no conecta ni publica si no hay capas privadas remotas seleccionadas. **Test** no genera ni sustituye el runtime publicado.
+**Consultar huella SSH** obtiene la clave sin autenticar: contrastarla por un canal de confianza antes de guardarla. La conexión exige esa huella. Credenciales temporales caducan a los 30 minutos; reaplicar selección para recuperarlas. No aparecen en comandos, logs ni snapshots.
 
 ## Secretos del runtime
 
-No hay una pestaña Secretos dentro de cada destino. En **Local/Dinahosting → Configuración**, **Generar configuración y secretos del runtime** exige YAML y almacén guardados. Instalar/actualizar incorpora el mismo paso. Comprueba variables resueltas y referencias completas; si falta una entrada o está vacía, enumera sus nombres y no crea archivos ni clave. Prepara:
+Local/Dinahosting exigen YAML y almacén guardados para generar. Primero comprueban variables resueltas y entradas necesarias no vacías; un fallo enumera nombres y no crea archivos/clave.
 
-- `runtime.yaml`: resultado efectivo con referencias, sin infraestructura ni acceso SFTP.
-- `secrets.enc.json`: únicamente las entradas referenciadas por ese runtime, incluida la firma de la demo y las dependencias antiguas Google/MySQL.
-- Una contraseña aleatoria distinta por generación, guardada cifrada bajo `launcher.runtime.<destino>.<entorno>.<generación>.password` en el almacén central.
+| Salida             | Contenido                                                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `runtime.yaml`     | Resultado efectivo con referencias de secretos, sin infraestructura ni acceso de publicación.                                |
+| `secrets.enc.json` | Solo entradas utilizadas por el runtime, también referencias dentro de strings y nombres lógicos antiguos Google/MySQL/demo. |
+| Contraseña nueva   | Cifrada en el maestro bajo `launcher.runtime.<destino>.<entorno>.<UUID>.password`.                                           |
 
-El navegador descifra y cifra el subconjunto. En Dinahosting, el servidor del launcher recibe únicamente YAML con referencias y el sobre cifrado, sin su clave. La subida publica ambos en `<carpeta SFTP>/.local/<entorno>/dinahosting/deployments/<UUID>/`, con temporales, permisos 0600 y verificación. Local los guarda en `.local/<entorno>/local/deployments/<UUID>/` y entrega su clave al proceso en memoria mediante `keyEnv`, junto con `WEB_TEMPLATE_RUNTIME_CONFIG`. Build/pruebas no reciben claves; la contraseña maestra no sale del navegador. No se sustituyen generaciones anteriores. Cambios de configuración/acceso/contexto invalidan lo preparado; cambiar secretos no altera generaciones existentes.
+El navegador descifra/cifra el subconjunto; la contraseña maestra permanece allí. Generar asigna un UUID y fija rutas calculadas. Cambios de capas/acceso/contexto invalidan lo preparado. Cambiar secretos no altera generaciones existentes: generar otra para aplicarlos. No se reemplazan/borran generaciones anteriores.
 
-Antes de reiniciar Passenger, configura `WEB_TEMPLATE_RUNTIME_CONFIG` con la ruta mostrada y la variable `keyEnv` con la contraseña de esa generación. El diálogo permite mostrarla explícitamente desde el almacén central desbloqueado. La configuración y el sobre deben estar fuera del acceso HTTP de Apache. Para recuperar una publicación, restaura conjuntamente paquete, ruta y contraseña anteriores. No se borran generaciones antiguas automáticamente.
+- **Local:** `.local/<entorno>/local/deployments/<UUID>/`; el YAML selecciona ese sobre, nunca el maestro. `current-runtime.json` conserva selección/rutas/huellas, sin clave. Arrancar reutiliza esa generación y entrega su clave privadamente al proceso.
+- **Dinahosting:** `<carpeta SFTP>/.local/runtime/<UUID>/`; snapshot/sobre con 0600 y verificación. `services.secrets.file` es relativo a `app.homeDir`, la carpeta vista por Passenger, y no puede salir de ella. Tras subir, **Configurar Passenger automáticamente** recibe transitoriamente la clave de generación, escribe `passenger-key.json` (0600) y su ruta en SetEnv. `start.cjs` la inyecta en el proveedor file, sin modificar process.env. El launcher no descifra el sobre ni conserva la clave en logs/estado/archivos locales. Ver [contrato de Passenger](../../docs/dinahosting.md#crear-y-publicar-el-paquete).
+- **AWS:** runtime actual con Secrets Manager/CDK; la exportación de subconjuntos y versiones fijadas desde el launcher sigue pendiente.
 
-AWS continúa usando Secrets Manager y CDK, sin exportación de subconjuntos desde el launcher.
+Después de preparar una generación vigente, Resultado efectivo muestra ID/rutas concretos; antes, conserva la referencia pendiente. Reiniciar/recuperar usa el ID guardado, sin crear otro.
 
-El [diseño del proceso AWS](../../docs/aws.md#diseño-del-proceso-aws-del-launcher) define primera instalación de todos los recursos del proyecto, incluidos los CodePipeline de dev/main; actualización automática por commits; Test; y Tear down con conservación o eliminación explícita de datos. Incluye seguimiento del pipeline y publicación de subconjuntos con una versión de secretos fijada por runtime. Es trabajo pendiente: los pasos AWS actuales siguen simulados y la guía distingue el diseño de los comandos ya implementados.
+## Servidor local
+
+1. Validar/aplicar **Local → Configuración** y guardar entradas pendientes desde **Secretos**.
+2. Ejecutar **Primera instalación** o **Actualización**; terminan armado y apagado.
+3. Encender **Servidor local**, ejecutar smoke y aceptar la demo. **Test** también espera el encendido desde la cabecera.
+
+Todos los arranques requieren maestro desbloqueado y generación válida, incluido **Forzar arranque**, que usa el build disponible sin instalar/compilar ni acreditar preparación. No hay modo de saludo público.
+
+La cabecera muestra el estado del proceso propio sin reemplazar borradores. Cerrar/recargar la pestaña no detiene Node; cerrar el launcher sí. No adopta ni detiene procesos ajenos. Puerto ocupado, configuración inválida o archivos ausentes dejan el servidor apagado. Apagar/encender o reiniciar el launcher reutiliza la selección persistida, tras desbloquear.
+
+## Procesos y consola
+
+**Ejecutar plan** encadena pasos pendientes Local/Dinahosting y espera cada resultado; omite completados y se detiene ante fallo, desconexión o cambio de contexto. Solo una secuencia entre ambos destinos. Guardar borradores antes de iniciarla.
+
+Tareas manuales y subida SFTP pausan para revisión/confirmación y luego continúan. **Continuar plan** retoma pendientes; **Detener secuencia** deja terminar el trabajo activo sin lanzar otro. Cerrar/recargar interrumpe el encadenamiento, pero no cancela trabajos enviados.
+
+**Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. Historial hasta reiniciar el launcher; consola ANSI/TTY redimensionable. Aceptación funcional manual.
+
+Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales y la copia del paquete no es atómica. El plan automatiza configuración Passenger, pero mantenimiento, reinicio y aceptación requieren intervención. **Test** no genera runtime, publica ni reinicia. Seguir el [checklist](../../docs/deployment/dinahosting.md).
 
 ## Gestor de secretos independiente
 
-**Secretos** muestra primero el almacén unificado, fijo y marcado como fuente del sistema. **Abrir fichero…**, arrastrar un sobre o **Nuevo fichero…** añaden entradas a la lista con su propia contraseña, selección, búsqueda, cambios y bloqueo. Cambiar de fichero no cierra los demás. Bloquear o cerrar afecta solo a esa sesión y pide descartar cambios pendientes. El almacén central no se puede cerrar ni sustituir al abrir otro.
+**Secretos** fija el maestro como fuente del sistema. **Abrir fichero…**, arrastrar un sobre o **Nuevo fichero…** añaden sesiones independientes con contraseña, selección, búsqueda, cambios y bloqueo. Cambiar de fichero no cierra otros; bloquear/cerrar pide resolver cambios pendientes. El maestro no se sustituye ni cierra al abrir otro.
 
-Permite buscar, mostrar valores bajo petición, crear/editar/renombrar/borrar, generar valores, renovar contraseña y guardar/descargar. Los ficheros adicionales no alimentan la configuración. **Copiar entrada/todas al unificado** revisa conflictos antes de sustituir; puedes cancelar y renombrar en origen. La copia no borra el original ni guarda automáticamente el almacén central.
+Permite mostrar valores, crear/editar/renombrar/borrar, generar valores, renovar contraseña y guardar/descargar. **Copiar entrada/todas al unificado** revisa conflictos, sin borrar origen ni guardar automáticamente. Los archivos adicionales nunca alimentan la configuración.
 
-Al desbloquear el almacén unificado, también enumera los secretos solicitados por las configuraciones guardadas de Local, Dinahosting y AWS en dev/main. Los nombres que faltan aparecen como **No introducido todavía**; seleccionarlos muestra qué destinos/entornos los piden y permite **Introducir valor**, con el nombre ya fijado. Los pendientes no se escriben como entradas vacías: solo se crean al darles un valor y deben guardarse mediante **Guardar fichero**. **Actualizar referencias** relee las configuraciones sin descartar los cambios del almacén.
+Las referencias ausentes de configuraciones guardadas dev/main aparecen como **No introducido todavía**, con sus consumidores y **Introducir valor**. Solo se crean al darles valor y requieren **Guardar fichero**. **Actualizar referencias** relee capas sin descartar cambios; borradores no participan. La capa privada remota Dinahosting usa la última lectura del editor: abrir esa configuración primero si falta.
 
-La lista respeta la mezcla de capas y el reemplazo de proveedores, incluye referencias dentro de strings y los nombres lógicos antiguos de Google/MySQL/demo. Consulta las capas locales y el YAML privado seleccionado; no busca ficheros privados automáticamente. La capa privada remota de Dinahosting utiliza la última lectura de su editor, sin abrir conexiones SFTP desde Secretos. Si todavía no se ha consultado, indica que hay que abrir esa configuración para incluirla. Las capas ausentes o inválidas se indican sin mostrar su contenido; los borradores sin guardar no participan.
-
-Formato v1 AES-256-GCM/scrypt compatible con [CLI](../../scripts/secrets.mjs). Contraseña de 16–1024 bytes, diccionario de hasta 64 KiB/1000 entradas y nombres de hasta 256 caracteres. Bloquea tras diez minutos de inactividad sin cambios pendientes. El selector de guardado escribe directamente cuando está disponible; las descargas requieren confirmar que se guardaron.
+Formato v1 AES-256-GCM/scrypt compatible con la [CLI](../../scripts/secrets.mjs): contraseña 16–1024 bytes, diccionario hasta 64 KiB/1000 entradas, nombres hasta 256 caracteres. Bloqueo tras diez minutos inactivo sin cambios pendientes. El selector nativo escribe directamente cuando está disponible; las descargas requieren confirmar guardado.
 
 ## Compatibilidad de perfiles anteriores
 
-No hay migración automática de archivos reales. Abre `.local/deployment.enc.json` y los antiguos sobres por destino como ficheros adicionales, introduciendo sus contraseñas privadamente. Copia al almacén central las entradas necesarias, revisa conflictos y guarda. La contraseña de apertura del almacén central no se guarda dentro de él. Sus claves de apertura antiguas dejan de participar en el despliegue.
+No hay migración automática de secretos reales. Abrir antiguos `.local/deployment.enc.json` y sobres por destino como archivos adicionales, copiar entradas necesarias al maestro, revisar conflictos/nombres y actualizar referencias YAML. Conservar originales/copias hasta aceptar la instalación.
 
-Revisa nombres duplicados entre destinos: renómbralos y actualiza sus referencias YAML. Trasladar ajustes antiguos mediante **Preparar traslado al YAML privado** sigue preparando un borrador revisable; puede perder comentarios. El formulario SFTP antiguo permite seguir operando durante la migración, pero usa preferentemente `deployment.url/password/fingerprint` en YAML. Conserva los sobres antiguos hasta comprobar la instalación y tus copias.
+**Preparar traslado al YAML privado** produce un borrador revisable y puede perder comentarios. El formulario SFTP antiguo `sftp.uri/fingerprint` se conserva para migración; preferir `deployment.url/password/fingerprint` en YAML. Los campos AWS CLI/SSO son todavía tentativos.
 
 ## Protección y pruebas
 
-Servidor en loopback con Host/Origin/CSRF, cuerpos acotados y acciones/assets enumerados. Ejecuta scripts de un checkout de confianza, sin shell/PIDs arbitrarios. La salida de procesos privados se suprime. Revisa YAML privados y secretos únicamente desde tu sesión local.
+Servidor en loopback con Host/Origin/CSRF, cuerpos acotados y acciones/assets enumerados. Ejecuta scripts de un checkout de confianza, sin shell/PIDs arbitrarios; suprime salida de procesos privados. Gestionar archivos privados desde la sesión del usuario.
 
-`npm test` incluye pruebas del launcher con datos ficticios, SFTP en loopback y fallos simulados. `npm run typecheck:assistant` forma parte de `npm run check`. Smoke comprueba identidad y assets públicos; las simulaciones no acreditan Passenger, Google, AWS ni un despliegue real.
+`npm test` usa datos ficticios y SFTP en loopback; `npm run typecheck:assistant` forma parte de `check`. Smoke valida identidad/assets públicos. Las simulaciones no acreditan Passenger, Google, AWS ni despliegues reales.

@@ -264,13 +264,13 @@ test('configuración: borradores YAML validados sin escribir ni cambiar otros de
   const path = resolve(root, 'config/deployments/dev/local.yaml');
   const layerContents = {
     [path]:
-      'runtime:\n  port: 4111\napp:\n  publicUrl: http://127.0.0.1:4111/demo\n  basePath: /demo\nservices:\n  database:\n    file: fixture.db\n  secrets:\n    file: fixture.enc.json\n  files:\n    directory: work\n',
+      'runtime:\n  port: 4111\napp:\n  publicUrl: http://127.0.0.1:4111/demo\nservices:\n  database:\n    file: fixture.db\n  files:\n    directory: work\n',
   };
   const c = loadConfig({ rootDir: root, env, layerContents });
   assert.equal(c.runtime.port, 4111);
   assert.equal(c.app.basePath, '/demo');
-  assert.equal(c.services.database.file, 'fixture.db');
-  assert.equal(c.services.secrets.file, 'fixture.enc.json');
+  assert.equal(c.services.database.file, resolve(root, 'fixture.db'));
+  assert.equal(c.services.secrets.file, resolve(root, '.local/dev/local/secrets.enc.json'));
   assert.equal(c.services.files.directory, resolve(root, 'work'));
   const remote = loadConfig({ rootDir: root, destination: 'dinahosting', env, layerContents });
   assert.equal(remote.runtime.mode, 'passenger');

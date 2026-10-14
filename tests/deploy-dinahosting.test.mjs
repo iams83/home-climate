@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createPlanRunner, isPlanRunning } from './plan-runner.mjs';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
@@ -18,6 +19,10 @@ import {
   probeFingerprint,
 } from '../utils/deploy-assistant/sftp-runtime.mjs';
 import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
+import {
+  configurePassenger,
+  verifyProtectedPaths,
+} from '../utils/deploy-assistant/passenger-runtime.mjs';
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
 import {
   downloadSecrets,
@@ -65,6 +70,7 @@ async function bundle(environment = 'dev') {
 }
 function memorySftp() {
   const files = new Map(),
+    modes = new Map(),
     dirs = new Set(['/', '/app', '/app/dev']),
     links = new Set(),
     writes = [],
@@ -76,7 +82,7 @@ function memorySftp() {
       return links.has(p) ? 'l' : dirs.has(p) ? 'd' : files.has(p) ? '-' : false;
     },
     async stat(p) {
-      return { size: files.get(p).length };
+      return { size: files.get(p).length, mode: modes.get(p) ?? 0o600 };
     },
     async get(p, stream) {
       reads.push(p);
@@ -93,24 +99,30 @@ function memorySftp() {
         dirs.add(path);
       }
     },
-    async put(source, dest) {
+    async put(source, dest, options) {
       writes.push(dest);
       files.set(dest, Buffer.isBuffer(source) ? Buffer.from(source) : await readFile(source));
+      modes.set(dest, options?.writeStreamOptions?.mode ?? 0o644);
+    },
+    async chmod(path, mode) {
+      modes.set(path, mode);
     },
     async rename(source, dest) {
       if (files.has(dest)) throw new Error('Destination exists');
       files.set(dest, files.get(source));
+      modes.set(dest, modes.get(source));
       files.delete(source);
     },
     async posixRename(source, dest) {
       files.set(dest, files.get(source));
+      modes.set(dest, modes.get(source));
       files.delete(source);
     },
     async delete(path) {
       files.delete(path);
     },
   };
-  return { client, files, dirs, links, writes, reads };
+  return { client, files, dirs, links, writes, reads, modes };
 }
 async function settle(controller) {
   for (let i = 0; i < 500; i++) {
@@ -177,8 +189,8 @@ for (const environment of ['dev', 'main'])
         if (!valid) throw Error('fixture configuración cambió');
       },
     });
-    const directory = `/app/${environment}/.local/${environment}/dinahosting/deployments/fixture-new`;
-    const previousRuntime = `/app/${environment}/.local/${environment}/dinahosting/deployments/fixture-old/runtime.yaml`;
+    const directory = `/app/${environment}/.local/runtime/fixture-new`;
+    const previousRuntime = `/app/${environment}/.local/runtime/fixture-old/runtime.yaml`;
     const encoded = encryptSecrets(
       { 'demo.signingKey': 'fixture-private-generation' },
       'fixture-generation-key-16',
@@ -189,6 +201,7 @@ for (const environment of ['dev', 'main'])
       environment,
       destination: 'dinahosting',
       runtimeFile: directory + '/runtime.yaml',
+      serverRuntimeFile: `/server/${environment}/.local/runtime/fixture-new/runtime.yaml`,
       secretFile: directory + '/secrets.enc.json',
       keyEnv: 'FIXTURE_KEY',
       yaml: 'configuration:\n  demo:\n    signingSecret: ${secret.demo.signingKey}\n',
@@ -222,6 +235,20 @@ for (const environment of ['dev', 'main'])
       /\$\{secret.demo.signingKey\}/,
     );
     assert.equal(memory.files.get(previousRuntime).toString(), 'fixture-old-runtime');
+    assert.throws(
+      () => controller.launch('restart', { confirmation: 'confirmed' }),
+      /pasos anteriores/,
+    );
+    await run(controller, 'passenger', {
+      generation: 'fixture-new',
+      password: 'fixture-generation-key-16',
+    });
+    state = await controller.snapshot();
+    assert.equal(state.runtimeGeneration.passengerConfigured, true);
+    assert.match(
+      memory.files.get(`/app/${environment}/.htaccess`).toString(),
+      new RegExp(`/server/${environment}/\\.local/runtime/fixture-new/runtime.yaml`),
+    );
     assert.doesNotMatch(
       JSON.stringify(state),
       /fixture-private-generation|fixture-generation-key-16|ciphertext/,
@@ -229,6 +256,15 @@ for (const environment of ['dev', 'main'])
     state = await run(controller, 'compare');
     await run(controller, 'maintenance', { confirmation: 'confirmed' });
     await run(controller, 'upload', { ...body, plan: state.comparison.id });
+    controller.launch('passenger', {
+      generation: 'fixture-old',
+      password: 'fixture-generation-key-16',
+    });
+    assert.equal((await settle(controller)).job.status, 'failed');
+    await run(controller, 'passenger', {
+      generation: 'fixture-new',
+      password: 'fixture-generation-key-16',
+    });
     valid = false;
     controller.launch('restart', { confirmation: 'confirmed' });
     assert.equal((await settle(controller)).job.status, 'failed');
@@ -252,7 +288,7 @@ test('Dinahosting: instalar y actualizar exigen un runtime vigente; test conserv
   );
   controller.launch('runtime');
   assert.match((await settle(controller)).job.error, /almacén unificado desbloqueado/);
-  const directory = '/app/dev/.local/dev/dinahosting/deployments/fixture-ready';
+  const directory = '/app/dev/.local/runtime/fixture-ready';
   controller.stageRuntime({
     generation: 'fixture-ready',
     environment: 'dev',
@@ -305,9 +341,21 @@ async function dinahostingUI(state) {
     preparationError: '',
     prepared: [],
     redraws: 0,
+    profileError: '',
+    dialog: { innerHTML: '', showModal() {} },
   };
   const ui = {};
   const dependency = {
+    createPlanRunner,
+    isPlanRunning,
+    deploymentError: () => environment.profileError,
+    reapplyDeployment: async (destination) => {
+      environment.reapplied = destination;
+    },
+    unifiedSecret: (name) => {
+      environment.passwordName = name;
+      return 'fixture-generation-key-16';
+    },
     renderRuntimeConfiguration: () => '<form data-runtime-editor>fixture config</form>',
     renderDeploymentConfiguration: () => '',
     setupTerminal: () => {},
@@ -321,9 +369,13 @@ async function dinahostingUI(state) {
     exports: ui,
     require: () => dependency,
     Error,
-    document: { querySelector: () => null },
+    document: { querySelector: (selector) => (selector === '#modal' ? environment.dialog : null) },
     fetch: async (url, options) => {
-      if (options?.body) environment.calls.push({ url, body: JSON.parse(options.body) });
+      if (options?.body) {
+        const call = { url, body: JSON.parse(options.body) };
+        environment.calls.push(call);
+        environment.onPost?.(call);
+      }
       return { ok: true, json: async () => structuredClone(environment.state) };
     },
     setTimeout: () => 1,
@@ -340,6 +392,211 @@ async function dinahostingUI(state) {
   return { ui, environment };
 }
 
+test('UI Dinahosting: reinicio solo pide la intervención humana después de configurar automáticamente', async () => {
+  const { ui, environment } = await dinahostingUI({
+    selected: 'dev',
+    targets: [{ id: 'dev', environment: 'dev' }],
+    checkout: { branch: 'dev' },
+    steps: [{ id: 'restart', title: 'Reiniciar', description: 'Activar generación', manual: true }],
+    runtimeGeneration: {
+      runtimeFile: '/home/fixture/.local/runtime/id/runtime.yaml',
+      keyEnv: 'FIXTURE_KEY',
+    },
+  });
+  await ui.dinahostingClick({ dataset: { dinahostingStep: 'restart' } });
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  assert.match(environment.dialog.innerHTML, /actualizado y verificado .htaccess/);
+  assert.match(environment.dialog.innerHTML, /He reiniciado la aplicación/);
+  assert.doesNotMatch(environment.dialog.innerHTML, /SetEnv|CONTRASEÑA/);
+});
+
+test('UI Dinahosting: el plan configura Passenger con la clave correcta y luego espera el reinicio', async () => {
+  const { ui, environment } = await dinahostingUI({
+    selected: 'main',
+    process: 'update',
+    csrf: 'fixture',
+    targets: [{ id: 'main', environment: 'main' }],
+    checkout: { branch: 'main' },
+    job: null,
+    steps: [
+      { id: 'passenger', title: 'Configurar Passenger', completed: null },
+      { id: 'restart', title: 'Reiniciar', manual: true, completed: null },
+    ],
+    runtimeGeneration: { generation: 'fixture-new', uploaded: true },
+  });
+  environment.onPost = ({ body }) => {
+    environment.state.steps.find((step) => step.id === body.step).completed = { manual: false };
+    environment.state.job = { step: body.step, status: 'passed' };
+  };
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
+  assert.equal(environment.passwordName, 'launcher.runtime.dinahosting.main.fixture-new.password');
+  assert.deepEqual(
+    environment.calls.map((call) => call.body),
+    [{ step: 'passenger', generation: 'fixture-new', password: 'fixture-generation-key-16' }],
+  );
+  assert.doesNotMatch(JSON.stringify(environment.state), /fixture-generation-key-16/);
+});
+
+test('Passenger HTTP: verifica que los archivos privados están bloqueados sin descargar sus valores', async () => {
+  const paths = [
+    '.htaccess',
+    '.local/runtime/id/runtime.yaml',
+    '.local/runtime/id/secrets.enc.json',
+    '.local/runtime/id/passenger-key.json',
+  ];
+  const seen = [];
+  await verifyProtectedPaths(
+    async (url) => {
+      seen.push(url);
+      return { status: seen.length % 2 ? 403 : 404 };
+    },
+    'https://fixture.example/app',
+    paths,
+  );
+  assert.deepEqual(
+    seen,
+    paths.map((path) => 'https://fixture.example/app/' + path),
+  );
+  await assert.rejects(
+    verifyProtectedPaths(
+      async () => ({
+        status: 200,
+        text: () => {
+          throw new Error('No debe leer valores');
+        },
+      }),
+      'https://fixture.example/app',
+      paths,
+    ),
+    /expone código o configuración/,
+  );
+});
+
+test('Passenger SFTP: conserva directivas, migra SetEnv, rota la generación y protege .local', async () => {
+  const memory = memorySftp();
+  const rootFile = '/app/dev/.htaccess';
+  memory.files.set(
+    rootFile,
+    Buffer.from(
+      'PassengerAppRoot /server/dev\nSetEnv OTHER preserved\nSetEnv WEB_TEMPLATE_DESTINATION local\nSetEnv FIXTURE_KEY old-key\n# BEGIN web-template runtime\nPassengerFriendlyErrorPages off\n# END web-template runtime\n',
+    ),
+  );
+  const runtime = {
+    runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+    serverRuntimeFile: '/server/dev/.local/runtime/id/runtime.yaml',
+    keyEnv: 'FIXTURE_KEY',
+  };
+  await configurePassenger(memory.client, settings, runtime, 'fixture-generation-key-16');
+  let text = memory.files.get(rootFile).toString();
+  assert.match(text, /PassengerAppRoot \/server\/dev/);
+  assert.match(text, /SetEnv OTHER preserved/);
+  assert.match(text, /SetEnv WEB_TEMPLATE_DESTINATION dinahosting/);
+  assert.match(text, /SetEnv WEB_TEMPLATE_RUNTIME_CONFIG "\/server\/dev/);
+  assert.doesNotMatch(text, /old-key|DESTINATION local/);
+  assert.doesNotMatch(text, /PassengerFriendlyErrorPages/);
+  assert.match(memory.files.get('/app/dev/.local/.htaccess').toString(), /Require all denied/);
+  await configurePassenger(memory.client, settings, runtime, 'fixture-new-key-"quote"-\\slash');
+  text = memory.files.get(rootFile).toString();
+  assert.equal(text.split('SetEnv WEB_TEMPLATE_SECRETS_KEY_FILE').length, 2);
+  assert.doesNotMatch(text, /fixture-generation-key-16/);
+  assert.doesNotMatch(text, /fixture-new-key/);
+  assert.equal(
+    JSON.parse(memory.files.get('/app/dev/.local/runtime/id/passenger-key.json').toString())
+      .password,
+    'fixture-new-key-"quote"-\\slash',
+  );
+  assert.equal(memory.modes.get('/app/dev/.htaccess'), 0o644);
+  assert.equal(memory.modes.get('/app/dev/.local/.htaccess'), 0o644);
+  assert.equal(memory.modes.get('/app/dev/.local/runtime/id/passenger-key.json'), 0o600);
+  const writes = memory.writes.length;
+  memory.modes.set('/app/dev/.htaccess', 0o600);
+  memory.modes.set('/app/dev/.local/.htaccess', 0o600);
+  await configurePassenger(memory.client, settings, runtime, 'fixture-new-key-"quote"-\\slash');
+  assert.equal(memory.writes.length, writes, 'Repetir la misma configuración no reescribe');
+  assert.equal(memory.modes.get('/app/dev/.htaccess'), 0o644);
+  assert.equal(memory.modes.get('/app/dev/.local/.htaccess'), 0o644);
+  assert.ok(![...memory.files.keys()].some((name) => name.includes('.htaccess.runtime-')));
+});
+
+test('Passenger SFTP: rechaza enlaces, inyección y bloques incompletos sin reemplazar el original', async () => {
+  const runtime = {
+    runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+    serverRuntimeFile: '/server/runtime.yaml',
+    keyEnv: 'FIXTURE_KEY',
+  };
+  for (const mode of ['link', 'injection', 'marker']) {
+    const memory = memorySftp();
+    const text =
+      mode === 'marker'
+        ? '# BEGIN web-template runtime\noriginal'
+        : 'PassengerAppRoot /server/dev\n';
+    memory.files.set('/app/dev/.htaccess', Buffer.from(text));
+    if (mode === 'link') memory.links.add('/app/dev/.htaccess');
+    await assert.rejects(
+      configurePassenger(
+        memory.client,
+        settings,
+        runtime,
+        mode === 'injection' ? 'fixture-key-with-\nSetEnv OTHER bad' : 'fixture-generation-key-16',
+      ),
+    );
+    assert.equal(memory.files.get('/app/dev/.htaccess').toString(), text);
+  }
+});
+
+test('Passenger SFTP: no da por protegida .local cuando hay reglas propias que permiten acceso', async () => {
+  const memory = memorySftp();
+  memory.dirs.add('/app/dev/.local');
+  memory.files.set('/app/dev/.local/.htaccess', Buffer.from('Require all granted\n'));
+  await assert.rejects(
+    configurePassenger(
+      memory.client,
+      settings,
+      {
+        runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+        serverRuntimeFile: '/server/runtime.yaml',
+        keyEnv: 'FIXTURE_KEY',
+      },
+      'fixture-generation-key-16',
+    ),
+    /reglas de acceso propias/,
+  );
+  assert.equal(memory.files.get('/app/dev/.local/.htaccess').toString(), 'Require all granted\n');
+  assert.equal(memory.files.has('/app/dev/.htaccess'), false);
+});
+
+test('Passenger SFTP: conflictos y ausencia de reemplazo atómico conservan el cambio externo o el original', async () => {
+  const runtime = {
+    runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+    serverRuntimeFile: '/server/runtime.yaml',
+    keyEnv: 'FIXTURE_KEY',
+  };
+  for (const mode of ['conflict', 'rename']) {
+    const memory = memorySftp();
+    memory.files.set('/app/dev/.htaccess', Buffer.from('original\n'));
+    if (mode === 'conflict') {
+      const put = memory.client.put;
+      memory.client.put = async (bytes, path) => {
+        await put(bytes, path);
+        if (path.startsWith('/app/dev/.htaccess.runtime-'))
+          memory.files.set('/app/dev/.htaccess', Buffer.from('external\n'));
+      };
+    } else
+      memory.client.posixRename = async () => {
+        throw new Error('fictional-sensitive-error');
+      };
+    await assert.rejects(
+      configurePassenger(memory.client, settings, runtime, 'fixture-generation-key-16'),
+      /cambió|atómicamente/,
+    );
+    assert.equal(
+      memory.files.get('/app/dev/.htaccess').toString(),
+      mode === 'conflict' ? 'external\n' : 'original\n',
+    );
+    assert.ok(![...memory.files.keys()].some((name) => name.includes('.htaccess.runtime-')));
+  }
+});
+
 test('UI Dinahosting: Proceso abre el plan sin conexión y genera el runtime antes de acreditar el paso', async (t) => {
   const { controller } = await controllerFixture(t, { branchManaged: true });
   const snapshot = await controller.snapshot();
@@ -354,6 +611,12 @@ test('UI Dinahosting: Proceso abre el plan sin conexión y genera el runtime ant
   assert.match(html, /PENDIENTE DE CONFIGURACIÓN/);
   assert.doesNotMatch(html, /data-runtime-editor|Abrir aplicación/);
   assert.match(html, /data-dinahosting-action="run" disabled/);
+  assert.match(html, /data-dinahosting-action="apply-profile"/);
+  environment.profileError = 'Secreto no disponible: dinahosting.main.sftp.user';
+  assert.match(ui.renderDinahosting('process'), /dinahosting.main.sftp.user/);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'apply-profile' } });
+  assert.equal(environment.reapplied, 'dinahosting');
+  environment.profileError = '';
   assert.match(ui.renderDinahosting('config'), /data-runtime-editor/);
   await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
   assert.equal(environment.calls.length, 0);
@@ -379,6 +642,31 @@ test('UI Dinahosting: Proceso abre el plan sin conexión y genera el runtime ant
   assert.ok(environment.prepared.every((destination) => destination === 'dinahosting'));
 });
 
+test('UI Dinahosting: Ejecutar plan prepara runtime y se detiene ante la primera intervención manual', async (t) => {
+  const { controller } = await controllerFixture(t, { branchManaged: true });
+  const snapshot = await controller.snapshot();
+  const { ui, environment } = await dinahostingUI({ ...snapshot, csrf: 'fixture' });
+  assert.match(
+    ui.renderDinahosting('process'),
+    /data-dinahosting-action="run-plan".*Ejecutar plan/,
+  );
+  environment.onPost = ({ body }) => {
+    if (!body.step) return;
+    environment.state.steps.find((step) => step.id === body.step).completed = { manual: false };
+    environment.state.job = { step: body.step, status: 'passed' };
+  };
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
+  assert.deepEqual(
+    environment.calls.map((call) => call.body.step),
+    ['prepare', 'dependencies', 'build', 'config', 'runtime'],
+  );
+  assert.deepEqual(environment.prepared, ['dinahosting']);
+  assert.match(ui.renderDinahosting('process'), /Continuar plan|confirma/);
+  assert.ok(
+    !environment.calls.some((call) => call.body.confirmation || call.body.step === 'upload'),
+  );
+});
+
 test('Dinahosting: valida destinos separados, producción y rutas sin traversal', () => {
   assert.equal(validateTarget(settings).remoteDir, '/app/dev');
   assert.equal(validateTarget({ ...settings, branch: 'feature/preview' }).environment, 'dev');
@@ -399,10 +687,7 @@ test('Dinahosting: valida destinos separados, producción y rutas sin traversal'
     { secretFile: '/private//secrets.enc.json' },
   ])
     assert.throws(() => validateTarget({ ...settings, ...change }));
-  assert.equal(
-    validateTarget(settings).secretFile,
-    '/app/dev/.local/dev/dinahosting/secrets.enc.json',
-  );
+  assert.equal(validateTarget(settings).secretFile, '/app/dev/.local/secrets.enc.json');
   assert.equal(
     validateTarget({ ...settings, secretFile: '/private/dev/custom.enc.json' }).secretFile,
     '/private/dev/custom.enc.json',
@@ -542,6 +827,24 @@ test('Dinahosting HTTP: mismas defensas CSRF, body acotado y credenciales nunca 
   assert.equal((await send({ ...settings, command: 'arbitrary' })).status, 400);
   assert.equal((await send({ ...settings, password: 'x'.repeat(5000) })).status, 413);
   assert.equal((await send(settings)).status, 400);
+  const runRequest = (body, token = state.csrf) =>
+    fetch(origin + '/api/dinahosting/run', {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify(body),
+    });
+  assert.equal(
+    (
+      await runRequest(
+        { step: 'passenger', generation: 'fixture', password: 'fixture-generation-key-16' },
+        'invalid',
+      )
+    ).status,
+    403,
+  );
+  const rejected = await runRequest({ step: 'prepare', password: 'fixture-generation-key-16' });
+  assert.equal(rejected.status, 400);
+  assert.doesNotMatch(await rejected.text(), /fixture-generation-key-16/);
   for (const path of ['/dinahosting.js', '/vault.js'])
     assert.equal((await fetch(origin + path)).status, 200);
   assert.equal((await fetch(origin + '/sftp-runtime.mjs')).status, 404);
@@ -747,7 +1050,11 @@ test(
               handles = new Map();
             let next = 0;
             const attrs = (path) => ({
-              mode: memory.dirs.has(path) ? 0o40755 : memory.links.has(path) ? 0o120777 : 0o100644,
+              mode: memory.dirs.has(path)
+                ? 0o40755
+                : memory.links.has(path)
+                  ? 0o120777
+                  : 0o100000 | (memory.modes.get(path) ?? 0o644),
               size: memory.files.get(path)?.length || 0,
               uid: 1000,
               gid: 1000,
@@ -772,9 +1079,14 @@ test(
               memory.dirs.add(path);
               sftp.status(id, C.OK);
             });
-            sftp.on('OPEN', (id, path, flags) => {
+            sftp.on('SETSTAT', (id, path, attrs) => {
+              memory.modes.set(path, attrs.mode & 0o777);
+              sftp.status(id, C.OK);
+            });
+            sftp.on('OPEN', (id, path, flags, attrs) => {
               if (flags & O.WRITE) {
                 memory.files.set(path, Buffer.alloc(0));
+                memory.modes.set(path, (attrs.mode ?? 0o644) & 0o777);
                 memory.writes.push(path);
               } else if (!memory.files.has(path)) {
                 sftp.status(id, C.NO_SUCH_FILE);
@@ -803,6 +1115,7 @@ test(
               if (memory.files.has(dest)) sftp.status(id, C.FAILURE);
               else {
                 memory.files.set(dest, memory.files.get(source));
+                memory.modes.set(dest, memory.modes.get(source));
                 memory.files.delete(source);
                 sftp.status(id, C.OK);
               }
@@ -859,5 +1172,22 @@ test(
     );
     assert.equal(memory.files.get(secretTarget.secretFile).toString(), remoteFile.encoded);
     assert.equal([...memory.files.keys()].filter((path) => path.endsWith('.enc.json')).length, 1);
+    const passenger = {
+      runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+      keyEnv: 'FIXTURE_KEY',
+    };
+    await configurePassenger(good, target, passenger, 'fixture-generation-key-16');
+    assert.match(
+      memory.files.get('/app/dev/.htaccess').toString(),
+      /SetEnv WEB_TEMPLATE_DESTINATION dinahosting/,
+    );
+    await assert.rejects(
+      configurePassenger(good, target, passenger, 'fixture-next-generation-key-16'),
+      /atómicamente/,
+    );
+    assert.doesNotMatch(
+      memory.files.get('/app/dev/.htaccess').toString(),
+      /fixture-next-generation-key-16/,
+    );
   },
 );

@@ -2,7 +2,7 @@
 
 Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, documentos y secretos. El repositorio admite NeDB, DynamoDB y MySQL/MariaDB. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
 
-**Trabajo aún a medias.** Local está validado por el usuario. Dinahosting tiene implementación y pruebas simuladas, pero falta publicar y aceptar el hosting real. AWS tiene CDK/pipelines; el proceso del launcher y su tear down solo están diseñados. Consulta [estado y siguiente trabajo](docs/estado.md).
+**Trabajo aún a medias.** Local está validado por el usuario. Dinahosting ya sirve la web en el hosting; el login y la aceptación completa de dev/main siguen pendientes. AWS tiene CDK/pipelines; el proceso del launcher y su tear down solo están diseñados. Consulta [estado y siguiente trabajo](docs/estado.md).
 
 ## Inicio local
 

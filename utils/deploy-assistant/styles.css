@@ -420,6 +420,7 @@ select {
 }
 .process-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -1487,6 +1488,10 @@ dialog .dialog-actions {
 }
 .result-options input {
   accent-color: var(--accent);
+}
+.result-options select {
+  width: auto;
+  max-width: 100%;
 }
 .yaml-origins {
   padding: 10px 12px;

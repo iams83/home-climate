@@ -7,11 +7,11 @@ runtime:
 services:
   secrets:
     provider: file
-    file: '${paths.privateDir}/secrets.enc.json'
+    # file es calculado, de solo lectura y relativo a la carpeta de despliegue.
     keyEnv: WEB_TEMPLATE_SECRETS_KEY
   files:
     provider: local
-    directory: '${paths.privateDir}/files'
+    directory: .local/files
   database:
     provider: mysql
     connectionSecret: mysql.connection

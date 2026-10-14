@@ -3,6 +3,7 @@ import type { Config } from '@web-template-project/config';
 import type { Identity } from '@web-template-project/contracts';
 import type { SecretStore } from './ports.js';
 import { resolveSecret } from './secrets.js';
+import { AuthProviderError } from './auth-errors.js';
 export type LoginTransaction = { state: string; nonce: string; verifier: string };
 export interface IdentityProvider {
   authorization(transaction: LoginTransaction, redirectUri: string): Promise<string>;
@@ -17,23 +18,29 @@ export class OidcProvider implements IdentityProvider {
   ) {}
   private async config() {
     this.configuration ??= (async () => {
-      if (!this.auth.clientId) throw new Error('Cliente OAuth no configurado');
+      if (!this.auth.clientId) throw new AuthProviderError('AUTH_CLIENT_NOT_CONFIGURED');
       const issuer =
         this.auth.provider === 'google' ? 'https://accounts.google.com' : this.auth.issuer;
       const clientSecret =
         this.auth.provider === 'google'
-          ? await resolveSecret(this.auth.clientSecret, this.secrets)
+          ? await resolveSecret(this.auth.clientSecret, this.secrets).catch((cause) => {
+              throw new AuthProviderError('AUTH_SECRET_UNAVAILABLE', cause);
+            })
           : undefined;
-      return oidc.discovery(
-        new URL(issuer),
-        this.auth.clientId,
-        clientSecret,
-        clientSecret ? oidc.ClientSecretPost(clientSecret) : oidc.None(),
-        {
-          execute: [oidc.enableNonRepudiationChecks],
-          ...(this.transport ? { [oidc.customFetch]: this.transport } : {}),
-        },
-      );
+      return oidc
+        .discovery(
+          new URL(issuer),
+          this.auth.clientId,
+          clientSecret,
+          clientSecret ? oidc.ClientSecretPost(clientSecret) : oidc.None(),
+          {
+            execute: [oidc.enableNonRepudiationChecks],
+            ...(this.transport ? { [oidc.customFetch]: this.transport } : {}),
+          },
+        )
+        .catch((cause) => {
+          throw new AuthProviderError('AUTH_DISCOVERY_UNAVAILABLE', cause);
+        });
     })().catch((error) => {
       this.configuration = undefined;
       throw error;

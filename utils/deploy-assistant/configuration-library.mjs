@@ -18,4 +18,5 @@ export const {
   collectSecretReferences,
   secretNames,
   configSchema,
+  assertEditableConfiguration,
 } = library;

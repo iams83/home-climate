@@ -55,7 +55,7 @@ async function login(app, user = 'alice') {
 function headers(s) {
   return {
     cookie: s.cookie,
-    Origin: config.origin,
+    Origin: config.app.origin,
     'X-CSRF-Token': s.csrf,
     'Content-Type': 'application/json',
   };
