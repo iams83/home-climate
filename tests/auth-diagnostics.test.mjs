@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { configurationLayers } from './config-fixture.mjs';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { loadConfig } from '../packages/config/dist/index.js';
@@ -55,6 +56,7 @@ test('login: distingue cliente, secreto y discovery sin registrar valores origin
 test('login: errores de proveedor y persistencia conservan JSON genérico; logs solo de fase/código', async () => {
   const config = loadConfig({
     rootDir: resolve(import.meta.dirname, '..'),
+    layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
     environment: 'dev',
     env: {},
   });

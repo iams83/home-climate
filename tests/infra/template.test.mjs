@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { App, DefaultStackSynthesizer, aws_cloudfront as cf } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
@@ -8,14 +8,17 @@ import { FoundationStack } from '../../infra/dist/foundation.js';
 import { ApplicationStack } from '../../infra/dist/application.js';
 import { CertificateStack } from '../../infra/dist/certificate.js';
 import { resolve } from 'node:path';
-import { mkdtemp, cp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { roleArn } from '../../infra/dist/config.js';
 import { tmpdir } from 'node:os';
+import { configurationFixture, writeConfiguration } from '../config-fixture.mjs';
 const root = resolve(import.meta.dirname, '../..');
-test('rechaza cuentas AWS distintas entre dev y main', async () => {
+const configRoot = await configurationFixture({ after });
+test('rechaza cuentas AWS distintas entre dev y main', async (t) => {
   const directory = await mkdtemp(resolve(tmpdir(), 'template-infra-'));
-  await cp(resolve(root, 'config'), resolve(directory, 'config'), { recursive: true });
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeConfiguration(directory);
   await writeFile(
     resolve(directory, 'config/deployments/main/aws.yaml'),
     "infrastructure:\n  aws:\n    accountId: '111122223333'\n",
@@ -26,7 +29,7 @@ test('rechaza cuentas AWS distintas entre dev y main', async () => {
   );
 });
 function setup(environment = 'dev') {
-  const c = infrastructureConfig({ rootDir: root, environment, env: {} });
+  const c = infrastructureConfig({ rootDir: configRoot, environment, env: {} });
   const app = new App();
   const props = {
     env: { account: c.aws.accountId, region: c.aws.region },
@@ -119,6 +122,15 @@ test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuen
       ['Source', 'Tools', 'Foundation', 'Application', 'Publish'],
     );
     const builds = resources.filter((r) => r.Type === 'AWS::CodeBuild::Project');
+    const appBuild = builds.find((r) => r.Properties.Name === `${c.names.stem}-app`);
+    const commands = JSON.parse(appBuild.Properties.Source.BuildSpec).phases.build.commands;
+    assert.ok(
+      commands.indexOf('npm ci --prefix utils/deploy-assistant') > commands.indexOf('npm ci'),
+    );
+    assert.ok(
+      commands.indexOf('npm ci --prefix utils/deploy-assistant') <
+        commands.indexOf('npm run check'),
+    );
     assert.equal(
       builds.filter((r) => r.Properties.Environment.Image === 'aws/codebuild/standard:7.0').length,
       1,
@@ -272,7 +284,7 @@ test('síntesis de la entrada real: templates publicados por su rol y prefijo de
       cwd: root,
       env: {
         ...process.env,
-        WEB_TEMPLATE_ROOT: root,
+        WEB_TEMPLATE_ROOT: configRoot,
         WEB_TEMPLATE_ENVIRONMENT: environment,
         WEB_TEMPLATE_DESTINATION: 'aws',
         WEB_TEMPLATE_PRIVATE_CONFIG: '',

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -18,7 +18,8 @@ import {
   migrateSftpProfile,
   legacySftpFields,
 } from '../utils/deploy-assistant/sftp-uri.mjs';
-const root = resolve(import.meta.dirname, '..');
+import { configurationFixture } from './config-fixture.mjs';
+const root = await configurationFixture({ after });
 const scrypt = createRequire(new URL('../utils/deploy-assistant/vault-model.mjs', import.meta.url))(
   'scrypt-js',
 ).scrypt;
@@ -191,6 +192,11 @@ for (const destination of ['dinahosting', 'local'])
     let generation = 0;
     let unlocked = true;
     let requestedNames = ['needed'];
+    let failedOperation = '';
+    let accessMissing = false,
+      keepMissing = false,
+      reapplies = 0,
+      applyError = '';
     let saved = 0;
     const source = {
       unlocked: () => unlocked,
@@ -220,6 +226,12 @@ for (const destination of ['dinahosting', 'local'])
           SecretVault,
           unifiedSource: () => source,
           unifiedSecret: source.value,
+          reapplyDeployment: async (selected) => {
+            assert.equal(selected, 'dinahosting');
+            reapplies++;
+            if (applyError) throw new Error(applyError);
+            accessMissing = keepMissing;
+          },
           deploymentContext: () => ({
             context: 'fixture',
             csrf: 'fixture',
@@ -230,6 +242,21 @@ for (const destination of ['dinahosting', 'local'])
         fetch: async (url, options) => {
           const body = JSON.parse(options.body);
           requests.push({ url, body });
+          if (accessMissing && url.endsWith('runtime-template'))
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({
+                error: 'Acceso SFTP sin aplicar.',
+                code: 'SFTP_ACCESS_NOT_APPLIED',
+              }),
+            };
+          if (failedOperation && url.endsWith(failedOperation))
+            return {
+              ok: false,
+              status: 500,
+              json: async () => ({ error: 'No se pudo completar la solicitud.' }),
+            };
           return {
             ok: true,
             json: async () =>
@@ -297,4 +324,50 @@ for (const destination of ['dinahosting', 'local'])
     assert.deepEqual(Object.keys(values), previousNames);
     assert.equal(saved, 2);
     assert.equal(requests.filter((request) => request.url.endsWith('runtime-stage')).length, 2);
+    values.needed = 'fixture-runtime-private';
+    requestedNames = ['needed'];
+    failedOperation = 'runtime-template';
+    await assert.rejects(
+      exports.prepareRuntime(destination),
+      /Preparar la configuración del runtime \(HTTP 500\)/,
+    );
+    failedOperation = 'runtime-stage';
+    await assert.rejects(
+      exports.prepareRuntime(destination),
+      /Preparar el sobre cifrado del runtime \(HTTP 500\)/,
+    );
+    assert.equal(reapplies, 0, 'Otros errores no reaplican ni reintentan el acceso');
+    failedOperation = '';
+    accessMissing = true;
+    if (destination === 'dinahosting') {
+      const start = requests.length;
+      await exports.prepareRuntime(destination);
+      assert.equal(reapplies, 1);
+      assert.deepEqual(
+        requests.slice(start).map((request) => request.url),
+        [
+          '/api/configuration/runtime-template',
+          '/api/configuration/runtime-template',
+          '/api/configuration/runtime-stage',
+        ],
+      );
+      accessMissing = true;
+      keepMissing = true;
+      const beforeFailure = requests.length,
+        savesBeforeFailure = saved;
+      await assert.rejects(exports.prepareRuntime(destination), /Acceso SFTP sin aplicar/);
+      assert.equal(reapplies, 2, 'Solo un intento de recuperación por generación');
+      assert.equal(requests.length, beforeFailure + 2);
+      assert.equal(
+        saved,
+        savesBeforeFailure,
+        'No crea ni guarda una contraseña si no consigue preparar la configuración',
+      );
+      applyError = 'fixture-secret-missing';
+      await assert.rejects(exports.prepareRuntime(destination), /fixture-secret-missing/);
+      assert.equal(saved, savesBeforeFailure);
+    } else {
+      await assert.rejects(exports.prepareRuntime(destination), /Acceso SFTP sin aplicar/);
+      assert.equal(reapplies, 0, 'Local nunca aplica un acceso SFTP');
+    }
   });

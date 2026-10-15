@@ -5,6 +5,14 @@ const replacement = process.argv[2];
 if (!replacement || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(replacement) || replacement.length > 32)
   throw new Error('Indica un nombre Unix de hasta 32 caracteres.');
 const root = resolve(import.meta.dirname, '..');
+// This public profile may already name a local installation. An explicit fork must
+// update it too, even when it no longer contains the original package marker.
+const projectLine =
+  /^(project:[ \t]*\r?\n[ \t]+name:[ \t]*)(?:[a-z][a-z0-9-]*|'[a-z][a-z0-9-]*'|"[a-z][a-z0-9-]*")([ \t]*(?:#[^\r\n]*)?)(\r?)$/m;
+if (!projectLine.test(await readFile(resolve(root, 'config/base.yaml'), 'utf8')))
+  throw new Error(
+    'Declara project.name en un bloque YAML en config/base.yaml antes de personalizar el fork.',
+  );
 const files = execFileSync(
   'git',
   ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
@@ -21,8 +29,14 @@ for (const file of new Set(files)) {
     bytes = await readFile(path);
   if (bytes.includes(0)) continue;
   const text = bytes.toString('utf8');
-  if (text.includes(marker)) {
-    await writeFile(path, text.replaceAll(marker, replacement));
+  let updated = text.replaceAll(marker, replacement);
+  if (file === 'config/base.yaml')
+    updated = updated.replace(
+      projectLine,
+      (_, prefix, comment, carriage) => prefix + replacement + comment + carriage,
+    );
+  if (updated !== text) {
+    await writeFile(path, updated);
     count++;
   }
 }

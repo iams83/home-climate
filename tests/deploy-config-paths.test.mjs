@@ -12,6 +12,7 @@ import {
   remoteConfigurationPaths,
 } from '../utils/deploy-assistant/config-paths.mjs';
 import { publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
+import { writeConfiguration } from './config-fixture.mjs';
 
 const repository = resolve(import.meta.dirname, '..');
 const exec = promisify(execFile);
@@ -30,20 +31,7 @@ async function fixture(t) {
     'packages/config/dist',
   ])
     await mkdir(resolve(root, directory), { recursive: true });
-  for (const file of [
-    'base.yaml',
-    'environments/dev.yaml',
-    'environments/main.yaml',
-    'destinations/local.yaml',
-    'destinations/dinahosting.yaml',
-    'deployments/dev/local.yaml',
-    'deployments/main/local.yaml',
-    'deployments/dev/dinahosting.yaml',
-  ])
-    await writeFile(
-      resolve(root, 'config', file),
-      await readFile(resolve(repository, 'config', file)),
-    );
+  await writeConfiguration(root);
   await writeFile(resolve(root, 'package.json'), '{"type":"module"}');
   await writeFile(
     resolve(root, 'packages/config/dist/index.js'),

@@ -51,7 +51,33 @@ export function validateProfile(body) {
       );
     }
   }
-  return values;
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== ''));
+}
+export function profileIdentity(profile) {
+  const normalized = { ...profile };
+  if (normalized['sftp.uri']) {
+    const connection = parseSftpUri(normalized['sftp.uri']);
+    normalized['sftp.uri'] = {
+      ...connection,
+      host: connection.host.toLowerCase(),
+      port: Number(connection.port),
+    };
+  }
+  if (normalized['sftp.fingerprint'])
+    normalized['sftp.fingerprint'] = normalized['sftp.fingerprint'].trim().replace(/=$/, '');
+  return Object.fromEntries(
+    Object.keys(normalized)
+      .sort()
+      .filter((key) => normalized[key] !== '' && normalized[key] !== undefined)
+      .map((key) => [key, normalized[key]]),
+  );
+}
+export function sftpProfileChanges(previous, next) {
+  const before = profileIdentity(previous),
+    after = profileIdentity(next);
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+    (key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+  );
 }
 export function localProfileEnvironment(profile, root) {
   return {

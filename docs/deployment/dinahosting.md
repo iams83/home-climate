@@ -31,8 +31,9 @@ Para construir fuera del launcher, seguir el [contrato de identidad](README.md#r
 ## Aceptación y recuperación
 
 - [ ] Abrir web, `<publicUrl>/api/health`, `/api/docs` y `/api/openapi.json` con el mismo prefijo; confirmar HTTPS y API sin caché.
+- [ ] Obtener 200 en `<publicUrl>/api/health` sin iniciar sesión: comprueba secretos, ficheros, base de datos e identidad. Si devuelve 503, consultar el [diagnóstico privado de recursos](../dinahosting.md#recursos-sin-iniciar-sesión). Las escrituras se verifican con la demo.
 - [ ] Exigir la identidad exacta publicada: `npm run smoke -- URL proyecto entorno revisión`. Proyecto, entorno y revisión deben coincidir con el paquete.
-- [ ] Comprobar 403/404 para fuentes/configuración, `start.cjs`, `.htaccess`, snapshot, sobre y clave. El launcher lo verifica sin leer sus cuerpos. Swagger permanece accesible a través de la aplicación.
+- [ ] Comprobar 403/404 para fuentes/configuración, `start.cjs`, metadatos del paquete, `swagger-ui/` físico, `.htaccess`, snapshot, sobre, clave y `.local/diagnostics/{auth,health}.log`. El launcher lo verifica sin leer sus cuerpos e indica la ruta/HTTP que falla. Si Apache sirve archivos existentes, reaplicar **Configurar Passenger automáticamente** con el launcher actualizado. Swagger permanece accesible a través de `/api/docs`.
 - [ ] Probar Google, nota, fichero y HMAC; reiniciar y verificar persistencia, sesión, logout/nuevo login y aislamiento dev/main. Si falla antes de Google, seguir [diagnóstico](../dinahosting.md#login-antes-de-llegar-a-google).
 - [ ] Comprobar SQL/TLS, limpieza de caducados y copias/restauración. Registrar resultados reales en [estado](../estado.md).
 - [ ] Para recuperar, mantener el sitio detenido y restaurar juntos paquete, snapshot y clave anteriores mediante SFTP externo; reiniciar y ejecutar smoke de esa revisión. El launcher solo publica el checkout actual.

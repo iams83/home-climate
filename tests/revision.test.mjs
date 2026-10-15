@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { configurationLayers } from './config-fixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
@@ -103,11 +104,13 @@ test('artefacto sin Git: revisión persistida, precedencia y rechazo de una vari
 test('health y hello publican la misma revisión capturada al crear la aplicación', async () => {
   const config = loadConfig({
     rootDir: resolve(import.meta.dirname, '..'),
+    layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
     environment: 'dev',
     env: {},
   });
   const application = createApp(config, {
     services: doubles(),
+    identityProvider: { async check() {} },
     revision: 'a'.repeat(40) + '-dirty',
     serveFrontend: false,
   });
@@ -115,7 +118,11 @@ test('health y hello publican la misma revisión capturada al crear la aplicaci�
     const hello = await (await application.app.request('/api/hello')).json();
     const response = await application.app.request('/api/health');
     assert.equal(response.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await response.json(), { ok: true, revision: hello.revision });
+    assert.deepEqual(await response.json(), {
+      ok: true,
+      revision: hello.revision,
+      resources: { secrets: 'OK', files: 'OK', database: 'OK', auth: 'OK' },
+    });
     const spec = await (await application.app.request('/api/openapi.json')).json();
     assert.ok(spec.paths['/api/health']);
   } finally {

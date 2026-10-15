@@ -7,6 +7,7 @@ import {
 } from '../apps/backend/dist/secrets.js';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { resolve } from 'node:path';
+import { configurationLayers } from './config-fixture.mjs';
 
 test('runtime Dinahosting: rutas compuestas con secretos se resuelven desde homeDir', async () => {
   const rootDir = resolve(import.meta.dirname, '..');
@@ -17,6 +18,7 @@ test('runtime Dinahosting: rutas compuestas con secretos se resuelven desde home
     environment: 'dev',
     env: {},
     layerContents: {
+      ...configurationLayers(rootDir),
       [resolve(rootDir, 'config/deployments/dev/dinahosting.yaml')]:
         `app:\n  publicUrl: https://fixture.example/app\n  homeDir: ${JSON.stringify(homeDir)}\nservices:\n  files:\n    directory: \${secret.storage}/files\n  database:\n    provider: nedb\n    file: \${secret.storage}/database.db\n`,
     },

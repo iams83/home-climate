@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, writeFile, rm, mkdir, copyFile } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises';
+import { writeConfiguration } from './config-fixture.mjs';
 import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import {
@@ -243,23 +244,7 @@ test('despliegue: fichero fijo cifrado, CSRF, perfiles ligados a Git y ausencia 
 });
 test('configuración: borradores YAML validados sin escribir ni cambiar otros destinos', async (t) => {
   const { root } = await fixture(t);
-  const source = resolve(import.meta.dirname, '..');
-  for (const directory of [
-    'config',
-    'config/environments',
-    'config/destinations',
-    'config/deployments/dev',
-  ])
-    await mkdir(resolve(root, directory), { recursive: true });
-  for (const file of [
-    'base.yaml',
-    'environments/dev.yaml',
-    'destinations/local.yaml',
-    'destinations/dinahosting.yaml',
-    'deployments/dev/local.yaml',
-    'deployments/dev/dinahosting.yaml',
-  ])
-    await copyFile(resolve(source, 'config', file), resolve(root, 'config', file));
+  await writeConfiguration(root);
   const env = { WEB_TEMPLATE_ENVIRONMENT: 'dev' };
   const path = resolve(root, 'config/deployments/dev/local.yaml');
   const layerContents = {

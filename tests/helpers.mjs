@@ -35,6 +35,7 @@ export function doubles() {
   return {
     repository,
     files: {
+      async check() {},
       async get(key) {
         return filesMap.get(key);
       },
@@ -46,6 +47,7 @@ export function doubles() {
       },
     },
     secrets: {
+      async check() {},
       async get() {
         return 'test-secret-never-exposed';
       },

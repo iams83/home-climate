@@ -7,6 +7,8 @@ function fixture({
   backend = {},
   frontend = {},
   health = {},
+  resources = {},
+  healthStatus = 200,
   missing = false,
   htmlAsset = false,
 } = {}) {
@@ -17,7 +19,15 @@ function fixture({
     calls.push(path);
     if (path === '/demo/api/hello') return Response.json({ ...identity, ...backend });
     if (path === '/demo/api/health')
-      return Response.json({ ok: true, revision: identity.revision, ...health });
+      return Response.json(
+        {
+          ok: true,
+          revision: identity.revision,
+          resources: { secrets: 'OK', files: 'OK', database: 'OK', auth: 'OK', ...resources },
+          ...health,
+        },
+        { status: healthStatus },
+      );
     if (path === '/demo/api/auth/session') return Response.json({ authenticated: false });
     if (path.startsWith('/demo/api/'))
       return Response.json({ error: {} }, { status: path.endsWith('unknown') ? 404 : 401 });
@@ -48,6 +58,9 @@ test('smoke verifica revisión de backend/health/frontend y assets bajo el monta
   await smoke('https://example.test/demo', identity, fetcher);
   assert.ok(calls.includes('/demo/assets/app.js'));
   assert.ok(calls.includes('/demo/assets/app.css'));
+  assert.ok(calls.includes('/demo/api/health'));
+  assert.ok(!calls.includes('/demo/api/health/database'));
+  assert.ok(!calls.includes('/demo/api/auth/login'));
 });
 
 test('smoke rechaza otra identidad/revisión, assets ausentes y HTML en lugar de JS', async () => {
@@ -56,6 +69,8 @@ test('smoke rechaza otra identidad/revisión, assets ausentes y HTML en lugar de
     { backend: { project: 'other-project' } },
     { backend: { environment: 'main' } },
     { health: { revision: 'old' } },
+    { healthStatus: 503 },
+    ...['secrets', 'files', 'database', 'auth'].map((key) => ({ resources: { [key]: 'ERROR' } })),
     { frontend: { revision: 'old' } },
     { missing: true },
     { htmlAsset: true },

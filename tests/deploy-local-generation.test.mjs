@@ -12,6 +12,7 @@ import {
 } from '../utils/deploy-assistant/local-runtime-generation.mjs';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { encryptSecrets, decryptSecrets } from '../apps/backend/dist/secrets.js';
+import { configurationLayers } from './config-fixture.mjs';
 
 const revision = 'a'.repeat(40);
 const password = 'fixture-generation-key-only';
@@ -50,7 +51,7 @@ async function fixture(t) {
   await writeFile(resolve(root, '.generated/REVISION'), revision);
   await writeFile(
     resolve(root, 'config/base.yaml'),
-    await readFile(new URL('../config/base.yaml', import.meta.url), 'utf8'),
+    configurationLayers(root)[resolve(root, 'config/base.yaml')],
   );
   await writeFile(resolve(root, 'config/environments/dev.yaml'), '{}\n');
   const destination = `runtime:\n  mode: node\n  host: 127.0.0.1\n  port: ${port}\nservices:\n  secrets:\n    provider: file\n    keyEnv: FIXTURE_GENERATION_KEY\n  database:\n    provider: nedb\n    file: '\${paths.privateDir}/fixture.db'\n  files:\n    provider: local\n    directory: '\${paths.privateDir}/files'\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: '\${secret.local.google.clientSecret}'\ndemo:\n  signingSecret: '\${secret.local.demo.signingKey}'\n`;

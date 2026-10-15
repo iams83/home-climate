@@ -74,7 +74,15 @@ WEB_TEMPLATE_SECRETS_KEY_FILE=/RUTA_APP/.local/runtime/UUID/passenger-key.json
 
 Las rutas son las vistas por Passenger bajo `app.homeDir`. El navegador entrega transitoriamente al launcher solo la contraseña de esa generación; la contraseña maestra permanece en el navegador. El launcher escribe `passenger-key.json` con `{keyEnv,password}` y permisos **0600**, sin descifrar el sobre ni conservar la clave en estado, logs o archivos locales. `start.cjs` la entrega en memoria al mismo proveedor file usado al arrancar y durante Google/SQL/HMAC; no la añade a `process.env`.
 
-Los `.htaccess` tienen **0644** para que Apache los lea y no contienen contraseñas. `.local/.htaccess` utiliza `Require all denied`. Snapshot, sobre y clave conservan **0600**; Node debe poder leerlos. El paso preserva directivas existentes, rechaza enlaces/conflictos, reemplaza atómicamente y verifica contenido/permisos. Un fallo bloquea el reinicio. La cuenta debe admitir [SetEnv](https://httpd.apache.org/docs/2.4/mod/mod_env.html#setenv) y la protección de `.local`; si los rechaza, consultar soporte. No se genera `PassengerFriendlyErrorPages` porque el hosting lo rechaza en `.htaccess`.
+Los `.htaccess` tienen **0644** para que Apache los lea y no contienen contraseñas. `.local/.htaccess` utiliza `Require all denied`. Snapshot, sobre y clave conservan **0600**; Node debe poder leerlos. El paso preserva directivas existentes, rechaza enlaces/conflictos, reemplaza atómicamente y verifica contenido/permisos. Un fallo bloquea el reinicio. La cuenta debe admitir [SetEnv](https://httpd.apache.org/docs/2.4/mod/mod_env.html#setenv), mod_rewrite y la protección de `.local`; si los rechaza, consultar soporte. No se genera `PassengerFriendlyErrorPages` porque el hosting lo rechaza en `.htaccess`.
+
+Apache puede servir archivos físicos antes de que la petición llegue a Passenger. El bloque gestionado se coloca al principio del `.htaccess` raíz y utiliza [RewriteRule con F/END](https://httpd.apache.org/docs/2.4/rewrite/flags.html#flag_f) para bloquear `apps/`, `config/`, `swagger-ui/`, rutas ocultas y los archivos raíz `start.cjs`, `package.json`, `package-lock.json`, `REVISION` y `ENVIRONMENT`. No cambia sus permisos de lectura para Node. La API, `/assets/`, Swagger bajo `/api/docs` y las rutas SPA siguen pasando a la aplicación.
+
+En una instalación anterior, reinicia el launcher para cargar el código nuevo y vuelve a ejecutar **Configurar Passenger automáticamente** desde el plan de actualización; después repite **Comprobar la publicación**. El bloqueo de `.local` por sí solo no protege el código ni el YAML del paquete.
+
+El usuario de Passenger puede diferir del usuario SFTP. Comprueba sus permisos efectivos: Node necesita leer el runtime y escribir datos/diagnósticos. Un directorio **0755** solo permite escribir a su propietario. Los diagnósticos creados por Node utilizan directorio 0700 y fichero 0600; otro usuario SFTP puede no poder leerlos. La identidad y el acceso compartido deben acordarse con el hosting; el launcher no los deduce del propietario SFTP ni amplía permisos automáticamente.
+
+Si has abierto temporalmente `.local` con `chmod a+w` para diagnosticar, sustituye ese acceso por permisos del usuario/grupo o ACL acordados con el hosting; no mantengas escritura para todos.
 
 **Reiniciar Passenger** es manual desde **Servidor → Otras aplicaciones**. La primera instalación también requiere configurar raíz, Node y entrada en el panel. Tras reiniciar, comprobar que Apache transmite las variables y no expone archivos privados. Passenger utiliza su socket especial `passenger`; host/puerto solo se usan al ejecutar el bundle con Node ordinario. No hay carga automática de `.env`.
 
@@ -84,23 +92,51 @@ La copia del paquete no es atómica y no borra archivos remotos adicionales: man
 
 Si falla el arranque, `start.cjs` informa una categoría fija de configuración, clave, secretos o escucha y termina con código 1 bajo Passenger. No imprime mensajes originales ni valores privados. El aviso `padLevels` no identifica por sí solo la causa.
 
+### Recursos sin iniciar sesión
+
+Abre `<publicUrl>/api/health`, sin iniciar sesión. En main: [comprobar recursos](https://lavandadev.com/web-template/api/health). **Comprobar la publicación**, `npm run smoke -- URL` y la página principal utilizan esta ruta; sustituye a `/api/health/database`.
+
+Devuelve `ok`, `revision` y `resources` con `secrets`, `files`, `database` y `auth`, cada uno `OK` o `ERROR`. HTTP 200 indica que todos están disponibles; HTTP 503 conserva el JSON completo para identificar los fallos. El [contrato de health](arquitectura.md#hello-world-y-contrato-http) especifica qué verifica cada recurso. No acredita escrituras SQL/S3 ni un login completo con Google.
+
+Consultar los fallos por SFTP en `<app.homeDir>/.local/diagnostics/health.log`: última comprobación fallida, fecha UTC y una línea `[health/check] HEALTH_<RECURSO>_UNAVAILABLE` por recurso fallido con un código permitido. No guarda valores, rutas ni mensajes originales. `X-Health-Diagnostics` indica `file`, `write-failed`, `stderr` o `reporter-failed`, con el significado de la tabla de login siguiente. Un éxito no borra el último fallo: comprobar su fecha. `database.log` de versiones anteriores ya no se actualiza.
+
+`ER_DBACCESS_DENIED_ERROR` indica acceso denegado a la **base seleccionada**. Revisar en el panel la base exacta y los privilegios del usuario SQL; la base de la URI, si existe, debe coincidir con `services.database.database`. El adaptador requiere CREATE, SELECT, INSERT, UPDATE y DELETE; no crea la base. Si cambias los secretos `dinahosting.<entorno>.mysql.connection` o `dinahosting.<entorno>.mysql.database`, genera y publica otro runtime y reinicia Passenger. No pegues las credenciales en registros ni conversaciones.
+
 ### Login antes de llegar a Google
 
 `PROVIDER_UNAVAILABLE` puede ocurrir al preparar OIDC o al guardar el estado OAuth en SQL. La API mantiene ese error genérico; Passenger registra una línea privada `[auth/login]`:
 
-| Fase                             | Comprobación                                                               |
-| -------------------------------- | -------------------------------------------------------------------------- |
-| `AUTH_CLIENT_NOT_CONFIGURED`     | Completar clientId público.                                                |
-| `AUTH_SECRET_UNAVAILABLE`        | Referencia Google, subconjunto cifrado, clave y permisos de la generación. |
-| `AUTH_DISCOVERY_UNAVAILABLE`     | HTTPS saliente a accounts.google.com; revisar DNS, conexión y certificado. |
-| `AUTH_AUTHORIZATION_UNAVAILABLE` | Construcción de la URL de autorización.                                    |
-| `AUTH_STATE_STORAGE_UNAVAILABLE` | Acceso SQL y permisos de creación/escritura de records.                    |
+Node también guarda el último fallo en `<app.homeDir>/.local/diagnostics/auth.log`, con fecha UTC, fase y código permitido. Cada fallo reemplaza el anterior; no registra mensajes originales, direcciones, consultas ni valores secretos. El fichero usa permisos 0600, reemplazo atómico y la protección HTTP de `.local`; el smoke del launcher comprueba que no sea accesible. No depende de que el hosting muestre stderr. Un fallo al escribirlo mantiene el 503 y emite solo `AUTH_DIAGNOSTIC_WRITE_FAILED` en stderr.
+
+Los fallos de `GET <apiBase>/auth/login` que generan `PROVIDER_UNAVAILABLE` intentan registrarse, incluidos errores inesperados fuera de las fases OIDC/SQL. La cabecera `X-Auth-Diagnostics` informa solo del resultado de ese registro; no muestra la fase, rutas ni valores privados:
+
+| Valor             | Significado                                                                 |
+| ----------------- | --------------------------------------------------------------------------- |
+| `file`            | El registro privado terminó de escribirse antes de responder.               |
+| `write-failed`    | Falló la escritura. Revisar ruta, permisos y usuario efectivo de Passenger. |
+| `stderr`          | El reporter solo escribe en stderr, sin confirmar un fichero privado.       |
+| `reporter-failed` | El reporter falló de forma inesperada; se conserva el 503 genérico.         |
+
+Si falta la carpeta tras reproducir el error, consulta esa cabecera en Red del navegador. Si falta también la cabecera en un 503, comprueba que Passenger cargó el paquete nuevo y que la respuesta procede de Node. La revisión `SHA-dirty` puede repetirse entre builds distintos del mismo checkout.
+
+Después de publicar esta versión y reiniciar Passenger, reproduce el login y consulta ese fichero mediante SFTP/explorador. En el montaje main preparado corresponde a `/home/lavandadev/www/web-template/.local/diagnostics/auth.log`. Comparte únicamente su línea de diagnóstico. Si aún utilizas una versión anterior, busca `[auth/login]` en la salida stderr de Node/Passenger; el registro de accesos HTTP o un `apache.error.log` sin entradas nuevas no identifica la fase del fallo.
+
+| Fase                             | Comprobación                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------- |
+| `AUTH_CLIENT_NOT_CONFIGURED`     | Completar clientId público.                                                               |
+| `AUTH_SECRET_UNAVAILABLE`        | Referencia Google, subconjunto cifrado, clave y permisos de la generación.                |
+| `AUTH_DISCOVERY_UNAVAILABLE`     | HTTPS saliente a accounts.google.com; revisar DNS, conexión y certificado.                |
+| `AUTH_AUTHORIZATION_UNAVAILABLE` | Construcción de la URL de autorización.                                                   |
+| `AUTH_STATE_STORAGE_UNAVAILABLE` | Acceso SQL y permisos de creación/escritura de records.                                   |
+| `AUTH_LOGIN_UNAVAILABLE`         | Fallo inesperado al preparar el login; revisar el código permitido y stderr de Passenger. |
 
 Solo se añaden códigos de una lista cerrada, como `ENOTFOUND`, `ECONNREFUSED` o `ER_ACCESS_DENIED_ERROR`. Comparte únicamente esa línea, nunca el log completo ni secretos. Un secreto Google incorrecto suele fallar después del retorno; no explica por sí solo un fallo previo a la redirección. Tras cambiar configuración o secretos, generar y publicar otro runtime antes de reiniciar.
 
 ## Actualización y comprobación real
 
-Seguir el [checklist de publicación](deployment/dinahosting.md#primera-publicación-y-cada-actualización). Smoke valida identidad/assets y el launcher comprueba que fuentes, snapshot, sobre y clave responden 403/404 sin leer sus cuerpos. Esto no acredita Google, SQL ni operaciones privadas.
+Seguir el [checklist de publicación](deployment/dinahosting.md#primera-publicación-y-cada-actualización). Smoke valida identidad/assets y estados de todos los recursos; el launcher comprueba que fuentes, diagnósticos, snapshot, sobre y clave responden 403/404 sin leer sus cuerpos. Esto no acredita login completo ni escrituras/operaciones privadas.
+
+Si falla la protección, el error identifica la ruta y el estado HTTP recibido. Solo 403/404 acreditan el bloqueo; un 200 también podría ser un fallback SPA, y un 500 indica un fallo del hosting. No se leen los cuerpos para distinguirlos. Reaplicar las reglas de Passenger y repetir la comprobación; no dar el despliegue por aceptado mientras falle.
 
 Completar login, nota, fichero y HMAC, reiniciar y comprobar persistencia, logout/nuevo login y aislamiento dev/main. Registrar evidencia en [estado](estado.md).
 

@@ -6,7 +6,8 @@ export default defineConfig(({ command }) => {
   const config = loadBuildConfig({ rootDir });
   const runtime = command === 'serve' ? loadConfig({ rootDir }) : undefined;
   const revision = process.env.APP_REVISION?.trim() || loadRevision(config.rootDir);
-  const base = config.app.basePath === '/' ? '' : config.app.basePath;
+  const basePath = runtime?.app.basePath ?? config.app.basePath;
+  const base = basePath === '/' ? '' : basePath;
   const escape = (value: string) =>
     value.replace(
       /[&<>"']/g,
@@ -14,6 +15,7 @@ export default defineConfig(({ command }) => {
         ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!,
     );
   return {
+    envDir: false,
     base: base ? `${base}/` : './',
     plugins: [
       {
@@ -41,7 +43,7 @@ export default defineConfig(({ command }) => {
           host: '127.0.0.1',
           port: 5173,
           proxy: {
-            [runtime.apiBase]: {
+            [runtime.app.apiBase]: {
               target: `http://${runtime.runtime.host}:${runtime.runtime.port}`,
               changeOrigin: false,
               configure(proxy) {
@@ -51,7 +53,7 @@ export default defineConfig(({ command }) => {
                       incoming.headers.origin ?? '',
                     )
                   )
-                    request.setHeader('Origin', runtime.origin);
+                    request.setHeader('Origin', runtime.app.origin);
                 });
               },
             },

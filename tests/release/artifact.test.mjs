@@ -112,10 +112,10 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
   );
   process.chdir(privateDir);
   try {
-    for (const base of ['', '/demo']) {
+    for (const base of ['', '/demo', '/login-error']) {
       const databaseFile = resolve(
         privateDir,
-        `${project}-${environment}-${base ? 'subfolder' : 'root'}.db`,
+        `${project}-${environment}-${base ? base.slice(1) : 'root'}.db`,
       );
       const sessionId = randomBytes(32).toString('base64url');
       const seed = new NedbRepository(databaseFile);
@@ -133,7 +133,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
       }
       await writeFile(
         process.env.WEB_TEMPLATE_PRIVATE_CONFIG,
-        `app:\n  homeDir: ${JSON.stringify(privateDir)}\n  publicUrl: http://localhost:3000${base}\nservices:\n  database:\n    provider: nedb\n    file: ${JSON.stringify(databaseFile)}\n  auth:\n    provider: google\n    clientId: fictional-google-client\n    clientSecret: \u0024{secret.google.clientSecret}\n`,
+        `app:\n  homeDir: ${JSON.stringify(privateDir)}\n  publicUrl: http://localhost:3000${base}\nservices:\n  database:\n    provider: nedb\n    file: ${JSON.stringify(databaseFile)}\n  auth:\n    provider: google\n    clientId: ${base === '/login-error' ? "''" : 'fictional-google-client'}\n    clientSecret: \u0024{secret.google.clientSecret}\n`,
       );
       process.env.WEB_TEMPLATE_RUNTIME_CONFIG = resolve(privateDir, 'runtime.yaml');
       await writeFile(
@@ -156,7 +156,39 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
       assert.equal(process.env.WEB_TEMPLATE_SECRETS_KEY, undefined);
       try {
         const url = `http://127.0.0.1:${server.address().port}${base}`;
+        // Every resource is reported even when Google is not configured.
+        const health = await fetch(url + '/api/health');
+        assert.equal(health.status, base === '/login-error' ? 503 : 200);
+        assert.deepEqual(await health.json(), {
+          ok: base !== '/login-error',
+          revision,
+          resources: {
+            secrets: 'OK',
+            files: 'OK',
+            database: 'OK',
+            auth: base === '/login-error' ? 'ERROR' : 'OK',
+          },
+        });
+        if (base === '/login-error') {
+          assert.equal(health.headers.get('X-Health-Diagnostics'), 'file');
+          assert.match(
+            await readFile(resolve(privateDir, '.local/diagnostics/health.log'), 'utf8'),
+            /HEALTH_AUTH_UNAVAILABLE\n$/,
+          );
+          assert.equal((await fetch(url + '/.local/diagnostics/health.log')).status, 404);
+        }
         const login = await fetch(url + '/api/auth/login', { redirect: 'manual' });
+        if (base === '/login-error') {
+          assert.equal(login.status, 503);
+          assert.equal(login.headers.get('X-Auth-Diagnostics'), 'file');
+          assert.deepEqual(await login.json(), { error: { code: 'PROVIDER_UNAVAILABLE' } });
+          assert.match(
+            await readFile(resolve(privateDir, '.local/diagnostics/auth.log'), 'utf8'),
+            /\[auth\/login\] AUTH_CLIENT_NOT_CONFIGURED\n$/,
+          );
+          assert.equal((await fetch(url + '/.local/diagnostics/auth.log')).status, 404);
+          continue;
+        }
         assert.equal(login.status, 302);
         const authorization = new URL(login.headers.get('location'));
         assert.equal(authorization.origin, 'https://accounts.google.com');

@@ -5,6 +5,37 @@ import { OidcProvider } from '../apps/backend/dist/oidc.js';
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 }),
   jwk = { ...publicKey.export({ format: 'jwk' }), use: 'sig', alg: 'RS256', kid: 'test-key' };
 const encoded = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+test('OIDC health: discovery actual en cada comprobación, sin login ni intercambio de códigos', async () => {
+  let unavailable = false,
+    requests = 0;
+  const provider = new OidcProvider(
+    { provider: 'google', clientId: 'fictional-client', clientSecret: 'google.clientSecret' },
+    {
+      async get() {
+        return 'fictional-secret';
+      },
+    },
+    async (url, options) => {
+      requests++;
+      assert.ok(new URL(url).pathname.endsWith('.well-known/openid-configuration'));
+      assert.ok(!options?.body);
+      if (unavailable) throw { code: 'ENOTFOUND' };
+      return Response.json({
+        issuer: 'https://accounts.google.com',
+        authorization_endpoint: 'https://accounts.google.com/authorize',
+        token_endpoint: 'https://accounts.google.com/token',
+        jwks_uri: 'https://accounts.google.com/jwks',
+        response_types_supported: ['code'],
+        id_token_signing_alg_values_supported: ['RS256'],
+        token_endpoint_auth_methods_supported: ['client_secret_post'],
+      });
+    },
+  );
+  await provider.check();
+  unavailable = true;
+  await assert.rejects(provider.check());
+  assert.equal(requests, 2);
+});
 function jwt(payload, corrupt = false) {
   const input = encoded({ alg: 'RS256', kid: 'test-key' }) + '.' + encoded(payload);
   return (

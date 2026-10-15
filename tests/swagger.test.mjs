@@ -5,9 +5,15 @@ import { resolve } from 'node:path';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { createApp } from '../apps/backend/dist/app.js';
 import { doubles } from './helpers.mjs';
+import { configurationLayers } from './config-fixture.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const baseConfig = loadConfig({ rootDir: root, environment: 'dev', env: {} });
+const baseConfig = loadConfig({
+  rootDir: root,
+  layerContents: configurationLayers(root),
+  environment: 'dev',
+  env: {},
+});
 
 test('Swagger: HTML y archivos propios, CSP sin scripts inline, raíz/subcarpeta y API sin SPA', async () => {
   for (const base of ['', '/demo']) {
@@ -16,6 +22,7 @@ test('Swagger: HTML y archivos propios, CSP sin scripts inline, raíz/subcarpeta
       environment: 'dev',
       env: {},
       layerContents: {
+        ...configurationLayers(root),
         [resolve(root, 'config/deployments/dev/local.yaml')]:
           `app:\n  publicUrl: http://localhost:3000${base}\n`,
       },

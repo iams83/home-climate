@@ -18,6 +18,7 @@ import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
 import { localProfileEnvironment } from '../utils/deploy-assistant/deployment-runtime.mjs';
 import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
 import { encryptSecrets } from '../apps/backend/dist/secrets.js';
+import { writeConfiguration } from './config-fixture.mjs';
 const state = { environment: 'dev', branch: 'dev', context: 'fixture-context' };
 
 test('API exportación: referencias y subconjunto declarado, sin descifrar; rechaza sobres inválidos y cambios de acceso', async (t) => {
@@ -387,29 +388,7 @@ async function fixture(t) {
     assert.ok(root.startsWith(resolve(tmpdir()) + sep) && root.includes('yaml-editor-fixture-'));
     await rm(root, { recursive: true, force: true });
   });
-  for (const dir of [
-    'config',
-    'config/environments',
-    'config/destinations',
-    'config/deployments/dev',
-    'config/deployments/main',
-  ])
-    await mkdir(resolve(root, dir), { recursive: true });
-  for (const file of [
-    'base.yaml',
-    'environments/dev.yaml',
-    'environments/main.yaml',
-    'destinations/local.yaml',
-    'destinations/dinahosting.yaml',
-    'destinations/aws.yaml',
-    'deployments/dev/local.yaml',
-    'deployments/main/local.yaml',
-    'deployments/dev/dinahosting.yaml',
-    'deployments/main/dinahosting.yaml',
-    'deployments/dev/aws.yaml',
-    'deployments/main/aws.yaml',
-  ])
-    await copyFile(new URL('../config/' + file, import.meta.url), resolve(root, 'config', file));
+  await writeConfiguration(root);
   return root;
 }
 test('editor: comparte el cargador fuente sin necesitar dist ni un primer build', async (t) => {

@@ -103,8 +103,12 @@ const transportProfile = (destination: Destination, values: Record<string, strin
         key !== 'secrets.password',
     ),
   );
-async function apply(destination: Destination) {
+async function apply(destination: Destination, renew = false) {
   if (!state?.environment) return;
+  if (destination === 'dinahosting' && !unifiedSource().unlocked())
+    throw new Error(
+      'Desbloquea el almacén unificado para aplicar el acceso SFTP. Se conservan la sesión y el progreso existentes.',
+    );
   const context = state;
   const values = { ...deploymentProfile(destination, context.environment!) };
   let resolutionError = '';
@@ -142,13 +146,34 @@ async function apply(destination: Destination) {
   }
   if (state.context !== context.context)
     throw new Error('Cambió el contexto durante la selección. Reaplica la configuración.');
-  await request('profile', {
+  if (destination === 'dinahosting' && !unifiedSource().unlocked())
+    throw new Error('El almacén se ha bloqueado. Desbloquéalo para aplicar el acceso SFTP.');
+  if (renew && resolutionError) throw new Error(resolutionError);
+  const applied = await request('profile', {
     destination,
     context: context.context,
     ...transportProfile(destination, values),
+    ...(renew ? { renew: 'true' } : {}),
   });
   if (resolutionError) throw new Error(resolutionError);
+  if (destination === 'dinahosting' && applied.configured === false)
+    throw new Error(
+      'Falta el acceso SFTP: define deployment.provider: sftp_copy y deployment.url en el montaje de Dinahosting.',
+    );
   applicationErrors.delete(prefix(destination));
+}
+export async function renewDeploymentAccess() {
+  if (busy) throw new Error('Espera a que termine la aplicación de destinos.');
+  busy = true;
+  try {
+    await apply('dinahosting', true);
+  } catch (cause) {
+    const problem = cause instanceof Error ? cause.message : 'No se pudo renovar el acceso SFTP.';
+    applicationErrors.set(prefix('dinahosting'), problem);
+    throw new Error(problem);
+  } finally {
+    busy = false;
+  }
 }
 async function applyAll() {
   busy = true;
@@ -222,8 +247,9 @@ export async function refreshDeployment() {
   try {
     const next: GitState = await request('state');
     const switched = state && next.branch !== state.branch;
+    const sessionChanged = state && next.root === state.root && next.csrf !== state.csrf;
     state = next;
-    if (switched) {
+    if (switched || sessionChanged) {
       scheduleApplications();
       changed(false);
     }
@@ -295,7 +321,7 @@ export function setupDeployment(options: {
 }) {
   ({ redraw, changed, canSwitch, escape } = options);
   onSourceChanged(() => {
-    scheduleApplications();
+    if (unifiedSource().unlocked()) scheduleApplications();
   });
   document.addEventListener('submit', async (event) => {
     const form = event.target as HTMLFormElement;

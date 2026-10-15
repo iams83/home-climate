@@ -260,6 +260,7 @@ export class PlatformStack extends Stack {
       [
         'export APP_REVISION="$CODEBUILD_RESOLVED_SOURCE_VERSION"',
         'npm ci',
+        'npm ci --prefix utils/deploy-assistant',
         'npm run check',
         'node scripts/pipeline-build.mjs backend',
       ],

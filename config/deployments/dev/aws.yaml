@@ -1,6 +1,6 @@
 # Dominio y retornos adicionales propios de AWS dev.
 app:
-  publicUrl: https://web-template-project-dev.lavandadev.net
+  publicUrl: https://${project.name}-dev.${config.infrastructure.aws.dns.zoneName}
 infrastructure:
   aws:
     cognitoCallbacks: []

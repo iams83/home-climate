@@ -5,7 +5,13 @@ import { randomBytes, timingSafeEqual, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { posix } from 'node:path';
-import { createGitManager, profileFields, validateProfile } from './deployment-runtime.mjs';
+import {
+  createGitManager,
+  profileFields,
+  validateProfile,
+  sftpProfileChanges,
+  profileIdentity,
+} from './deployment-runtime.mjs';
 import { createLocalController, LocalError } from './local-runtime.mjs';
 import { createDinahostingController } from './dinahosting-runtime.mjs';
 import { createLocalSecretStore, secretFileReference } from './local-secrets.mjs';
@@ -211,7 +217,7 @@ export function createAssistantServer(options = {}) {
       context: state.context,
       configuration: snapshotFor(config),
       deployment: config.deployment || null,
-      profile: runtimeConfiguration.profile(destination, state.environment),
+      profile: profileIdentity(runtimeConfiguration.profile(destination, state.environment)),
     });
   async function adoptRuntime(destination, state, result) {
     if (!result.valid) {
@@ -345,6 +351,22 @@ export function createAssistantServer(options = {}) {
             throw new LocalError('Destino no disponible.', 400);
           let result;
           if (path === '/api/configuration/runtime-template') {
+            let connection;
+            if (body.destination === 'dinahosting') {
+              try {
+                connection = parseSftpUri(
+                  runtimeConfiguration.profile(body.destination, state.environment)['sftp.uri'],
+                );
+              } catch {
+                throw Object.assign(
+                  new LocalError(
+                    'El acceso SFTP de este entorno no está aplicado en esta sesión. Pulsa «Aplicar acceso SFTP» antes de generar el runtime Dinahosting.',
+                    409,
+                  ),
+                  { code: 'SFTP_ACCESS_NOT_APPLIED' },
+                );
+              }
+            }
             if (body.destination === 'local') {
               localGuard();
               if (controller.activity?.().busy || controller.activity?.().running)
@@ -373,9 +395,6 @@ export function createAssistantServer(options = {}) {
               body.destination === 'local'
                 ? generationPaths(root, state.environment, generation)
                 : (() => {
-                    const connection = parseSftpUri(
-                      runtimeConfiguration.profile(body.destination, state.environment)['sftp.uri'],
-                    );
                     const directory = posix.join(
                       connection.remoteDir,
                       '.local',
@@ -390,12 +409,7 @@ export function createAssistantServer(options = {}) {
             snapshot.configuration.services.secrets.file =
               body.destination === 'local'
                 ? paths.secretFile
-                : posix.relative(
-                    parseSftpUri(
-                      runtimeConfiguration.profile(body.destination, state.environment)['sftp.uri'],
-                    ).remoteDir,
-                    paths.secretFile,
-                  );
+                : posix.relative(connection.remoteDir, paths.secretFile);
             const names = collectSecretReferences(snapshot.configuration);
             const template = {
               generation,
@@ -592,10 +606,32 @@ export function createAssistantServer(options = {}) {
           fields(body, ['encoded', 'version', 'reference']);
           json(200, await deploymentStore.save(body));
         } else if (path === '/api/deployment/profile') {
-          fields(body, ['destination', 'context', ...profileFields]);
+          fields(body, ['destination', 'context', 'renew', ...profileFields]);
           const state = await git.check(body.context);
           const profile = validateProfile(body);
           const previous = runtimeConfiguration.profile(body.destination, state.environment);
+          if (body.renew !== undefined) {
+            if (body.renew !== 'true' || body.destination !== 'dinahosting')
+              throw new LocalError('Renovación no disponible.', 400);
+            const restoring = !previous['sftp.uri'];
+            const changes = sftpProfileChanges(previous, profile).filter(
+              (key) => !restoring || !['sftp.uri', 'sftp.fingerprint'].includes(key),
+            );
+            if (!profile['sftp.uri'] || changes.length)
+              throw new LocalError(
+                `Cambió el acceso SFTP${changes.length ? ` (${changes.join(', ')})` : ''}. Pulsa «Aplicar acceso SFTP» y revisa el plan de nuevo.`,
+                409,
+              );
+            remote.renewAccess({
+              ...parseSftpUri(profile['sftp.uri']),
+              environment: state.environment,
+              fingerprint: profile['sftp.fingerprint'] || '',
+            });
+            if (restoring)
+              runtimeConfiguration.setProfile(body.destination, state.environment, profile);
+            json(200, { ok: true });
+            return;
+          }
           runtimeConfiguration.setProfile(body.destination, state.environment, profile);
           try {
             if (body.destination === 'local') {
@@ -603,7 +639,7 @@ export function createAssistantServer(options = {}) {
               controller.configure(state.environment, profile);
             } else if (body.destination === 'dinahosting') {
               if (!profile['sftp.uri']) {
-                remote.clear(state.environment);
+                remote.forget(state.environment);
                 json(200, { ok: true, configured: false });
                 return;
               }
@@ -721,6 +757,9 @@ export function createAssistantServer(options = {}) {
     } catch (error) {
       json(error instanceof LocalError ? error.status : 500, {
         error: error instanceof LocalError ? error.message : 'No se pudo completar la solicitud.',
+        ...(error instanceof LocalError && error.code === 'SFTP_ACCESS_NOT_APPLIED'
+          ? { code: error.code }
+          : {}),
       });
     }
   });

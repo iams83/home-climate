@@ -71,24 +71,36 @@ MySQL/MariaDB utiliza transacciones InnoDB: actualización con condición de rev
 
 `deployment.environment`, `deployment.destination` y `deployment.id` agrupan los metadatos automáticos del runtime. `app.basePath`, `app.origin` y `app.apiBase` se calculan desde `app.publicUrl` y `app.apiPath`; ninguno admite declaraciones en capas editables. Los snapshots mantienen el contexto fuera de `configuration` y excluyen el acceso de publicación; el cargador admite el formato anterior. UI y API comparten origen. El prefijo es `/api` en raíz y `<basePath>/api` en un montaje como `/demo`. Las rutas actuales están en [app.ts](../apps/backend/src/app.ts); los siguientes sufijos se añaden a ese prefijo.
 
-| Método y ruta                           | Función                                                              | Acceso                                    |
-| --------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------- |
-| GET `/hello`                            | Saludo, proyecto, entorno, destino y revisión                        | Público                                   |
-| GET `/health`                           | Estado básico del proceso y revisión; no prueba proveedores externos | Público                                   |
-| GET `/config`                           | Proyección pública de configuración                                  | Público                                   |
-| GET `/auth/session`                     | Estado de sesión; identidad/CSRF si existe                           | Público                                   |
-| GET `/auth/login`, GET `/auth/callback` | Inicio y retorno OIDC                                                | Flujo de login                            |
-| POST `/auth/logout`                     | Invalidación de sesión                                               | Sesión + Origin/CSRF                      |
-| GET/PUT `/demo/note`                    | Texto privado por usuario con revisión condicional                   | Sesión; escritura con Origin/CSRF         |
-| GET/PUT/DELETE `/demo/file`             | Fichero de texto privado por usuario                                 | Sesión; escritura/borrado con Origin/CSRF |
-| POST `/demo/secret`                     | Prueba HMAC con `demo.signingKey`, sin devolver el secreto           | Sesión + Origin/CSRF                      |
-| GET `/openapi.json`, GET `/docs`        | Contrato OpenAPI 3.1 y Swagger UI                                    | Público                                   |
+| Método y ruta                           | Función                                                            | Acceso                                    |
+| --------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------- |
+| GET `/hello`                            | Saludo, proyecto, entorno, destino y revisión                      | Público                                   |
+| GET `/health`                           | Estado individual de secretos, ficheros, base de datos e identidad | Público                                   |
+| GET `/config`                           | Proyección pública de configuración                                | Público                                   |
+| GET `/auth/session`                     | Estado de sesión; identidad/CSRF si existe                         | Público                                   |
+| GET `/auth/login`, GET `/auth/callback` | Inicio y retorno OIDC                                              | Flujo de login                            |
+| POST `/auth/logout`                     | Invalidación de sesión                                             | Sesión + Origin/CSRF                      |
+| GET/PUT `/demo/note`                    | Texto privado por usuario con revisión condicional                 | Sesión; escritura con Origin/CSRF         |
+| GET/PUT/DELETE `/demo/file`             | Fichero de texto privado por usuario                               | Sesión; escritura/borrado con Origin/CSRF |
+| POST `/demo/secret`                     | Prueba HMAC con `demo.signingKey`, sin devolver el secreto         | Sesión + Origin/CSRF                      |
+| GET `/openapi.json`, GET `/docs`        | Contrato OpenAPI 3.1 y Swagger UI                                  | Público                                   |
 
 Swagger describe hello, health, autenticación y demo; config sigue siendo una ruta auxiliar fuera del documento OpenAPI. Sus CSS/JS se sirven desde la aplicación y se incluyen en ambos paquetes. «Try it out» utiliza la cookie de la web y obtiene el CSRF actual antes de escribir; hay que iniciar sesión previamente.
 
 Los errores API son JSON con código. Swagger y sus assets son rutas HTML/estáticas explícitas. La reescritura SPA pertenece solo al frontend; una ruta API desconocida devuelve 404 JSON.
 
-JSON malformado devuelve 400 y un cuerpo demasiado grande devuelve 413. Hello, health, config, OpenAPI y Swagger no consultan la sesión ni sus proveedores aunque llegue una cookie; la sesión se carga en las rutas de autenticación que la necesitan y en la demo.
+JSON malformado devuelve 400 y un cuerpo demasiado grande devuelve 413. Hello, config, OpenAPI y Swagger no consultan la sesión ni sus proveedores aunque llegue una cookie; la sesión se carga en las rutas de autenticación que la necesitan y en la demo. Health consulta los recursos de forma independiente, sin sesión ni inicio de login.
+
+El contrato de `GET <apiBase>/health` está en [health.ts](../apps/backend/src/health.ts) y el esquema compartido. Devuelve 200 si todos los recursos responden `OK`, o 503 con el mismo JSON si alguno devuelve `ERROR`:
+
+```json
+{
+  "ok": false,
+  "revision": "SHA",
+  "resources": { "secrets": "OK", "files": "OK", "database": "ERROR", "auth": "OK" }
+}
+```
+
+Cada comprobación tiene un límite de 12 segundos; las peticiones concurrentes comparten trabajo y la siguiente vuelve a comprobar. Secretos abre/descifra el proveedor y valida los nombres necesarios; disco comprueba acceso de lectura/escritura/travesía al directorio, S3 consulta [HeadBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html); documentos lee una clave interna y puede inicializar `records` InnoDB; identidad comprueba cliente, secreto y discovery OIDC actual. No escribe registros ni objetos de prueba, ni inicia OAuth. No acredita CRUD completo ni validez de credenciales Google en el intercambio de códigos. La página principal presenta los estados y permite reintentar, incluso si falla la carga de sesión. El JSON público no incluye valores, nombres lógicos de secretos, rutas ni errores originales. `/hello` permanece como comprobación básica del proceso y la identidad.
 
 ## Empaquetado y despliegue
 

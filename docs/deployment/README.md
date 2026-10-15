@@ -16,7 +16,7 @@ Los checklists describen instalación, actualización y aceptación. Los contrat
 
 La revisión describe el código **en el momento de construir**. Guarda la revisión local en `.generated/REVISION`, la incorpora al HTML y copia el mismo valor en `release/node/REVISION` y `release/aws/REVISION`. El entorno se infiere de Git (main → main; otras ramas con nombre → dev) y se guarda en `.generated/ENVIRONMENT` y `ENVIRONMENT` de ambos paquetes. El backend lee la identidad guardada al arrancar; no necesita Git en el servidor ni cambia si editas el repositorio después. Recompila y reinicia para publicar cambios. Dos builds distintos sin commit pueden tener el mismo `SHA-dirty`; para una publicación reproducible, guarda primero los cambios en un commit.
 
-`GET /api/health` devuelve `{"ok":true,"revision":"<SHA>[-dirty]"}`; en subcarpeta, `<basePath>/api/health`. `/api/hello` incluye la misma revisión. Health comprueba disponibilidad del proceso, no conectividad ni secretos de proveedores.
+El smoke exige 200 en `<basePath>/api/health`, la misma revisión que `/api/hello` y todos los recursos en `OK`. Health comprueba secretos, ficheros, base de datos e identidad sin iniciar sesión; un fallo devuelve 503 con estados por recurso. El [contrato de health](../arquitectura.md#hello-world-y-contrato-http) define alcance y límites; no acredita escrituras ni el flujo privado.
 
 `APP_REVISION` es una entrada explícita para CI/archivos sin `.git` y pruebas. CodeBuild la fija al SHA de origen. Para obtener el Git local automáticamente, elimina una variable heredada antes del build:
 

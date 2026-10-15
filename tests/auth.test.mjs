@@ -8,13 +8,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServices } from '../apps/backend/dist/runtime.js';
 import { resolve } from 'node:path';
+import { configurationLayers } from './config-fixture.mjs';
 const config = loadConfig({
   rootDir: resolve(import.meta.dirname, '..'),
+  layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
   environment: 'dev',
   env: {},
 });
 function setup(services = doubles()) {
   const provider = {
+    async check() {},
     async authorization(t, redirect) {
       return `https://provider.example/authorize?state=${t.state}&redirect_uri=${encodeURIComponent(redirect)}`;
     },
@@ -75,10 +78,9 @@ test('rutas públicas y Swagger no consultan sesión aunque llegue una cookie', 
     throw new Error('NoSQL no disponible');
   };
   const { app } = setup(services);
-  const cookie = 'wts_web-template-project_dev=' + 'a'.repeat(43);
+  const cookie = `wts_${config.project.name}_${config.deployment.environment}=` + 'a'.repeat(43);
   for (const path of [
     '/api/hello',
-    '/api/health',
     '/api/config',
     '/api/docs',
     '/api/openapi.json',

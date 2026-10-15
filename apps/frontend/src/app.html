@@ -5,6 +5,16 @@
     <p>Un punto de partida para conectar interfaz, identidad y recursos.</p>
     <p class="badge">{{status}}</p>
   </header>
+  <section aria-labelledby="resources-heading" ?data-error="{{healthFailed}}">
+    <h2 id="resources-heading">Estado de los recursos</h2>
+    <p role="status" aria-live="polite">{{healthSummary}}</p>
+    <ul class="resource-status">
+      {{healthItems}}
+    </ul>
+    <button class="secondary" @click="{{refreshHealth}}" ?disabled="{{healthChecking}}">
+      Comprobar de nuevo
+    </button>
+  </section>
   <section>
     <h2>Frontend ↔ backend</h2>
     <p>{{hello}}</p>

@@ -30,6 +30,8 @@ Cada nivel contiene lo que conoce su ámbito:
 
 Los montajes Dinahosting dev/main están preparados para esta instalación; confirma sus rutas según [la guía del destino](dinahosting.md). AWS conserva marcadores públicos pendientes de personalizar y obtiene los identificadores reales del catálogo. Local utiliza la misma URL en ambas ramas porque ejecuta el checkout actual. El montaje es opcional si otra capa proporciona la URL y, en Dinahosting, app.homeDir; una mezcla sin URL válida falla.
 
+Las URL de los montajes AWS se derivan de `project.name` y `infrastructure.aws.dns.zoneName`; cambiar esos campos actualiza el dominio calculado. Las pruebas de protocolos generan perfiles ficticios independientes de esta instalación y una comprobación adicional valida las seis composiciones públicas versionadas.
+
 Los mapas se combinan; las listas y escalares se sustituyen. Si cambia `provider`, se reemplaza todo ese bloque: hay que aportar los campos del nuevo proveedor. Se resuelven referencias y se valida el resultado compuesto con un esquema estricto. Los campos desconocidos producen errores con ruta/código, sin imprimir su valor. CDK valida la parte de infraestructura por separado antes de disponer del catálogo.
 
 El [asistente](../utils/deploy-assistant/README.md#configuración-yaml) edita estas capas y valida borradores con el mismo cargador del servicio. La mezcla es de solo lectura. En Dinahosting, las capas versionadas son locales y el YAML privado/catálogo seleccionados se transfieren por SFTP; en Local/AWS todos son locales. La vista AWS sin catálogo es explícitamente tentativa, solo en memoria.
@@ -156,7 +158,7 @@ La contraseña separada se codifica como componente URL antes de conectar. Si in
 
 `mysql` selecciona el mismo adaptador para MySQL y MariaDB, con el conector `mariadb`. El secreto contiene una URI `mysql://USUARIO:CONTRASEÑA@HOST:3306/BASE` o `mariadb://...`; codifica usuario/contraseña como componentes URL. La base de la URI puede omitirse; si aparece, debe coincidir con `database` del YAML. El único parámetro URI admitido es `ssl=true|false`: `ssl=true` activa TLS con validación de certificado; sin parámetro no se activa TLS. El pool tiene límites de conexión (5 s), adquisición (10 s) y socket (10 s). Selecciona una base propia por proyecto/entorno y un servidor con InnoDB; consulta [desarrollo local](desarrollo-local.md) para permisos, limpieza y pruebas.
 
-La configuración se valida al cargarla, pero algunas conexiones y secretos se abren al primer uso. `config:check` y health no demuestran que Google/MySQL/S3 estén operativos. No hay fallback silencioso entre proveedores.
+La configuración se valida al cargarla, pero algunas conexiones y secretos se abren al primer uso. `config:check` no acredita proveedores operativos. `/health` comprueba secretos, ficheros, base de datos e identidad sin iniciar sesión; devuelve estados individuales y 503 si falla alguno. Smoke y la página principal utilizan ese contrato; consulta [alcance de las comprobaciones](arquitectura.md#hello-world-y-contrato-http). No hay fallback silencioso entre proveedores.
 
 Los bloques completos están en [local](../config/destinations/local.yaml), [Dinahosting](../config/destinations/dinahosting.yaml) y [AWS](../config/destinations/aws.yaml).
 

@@ -9,6 +9,7 @@ import type { Context } from 'hono';
 import { publicConfig, loadRevision, type Config } from '@web-template-project/config';
 import {
   helloSchema,
+  healthSchema,
   identitySchema,
   sessionSchema,
   fileSchema,
@@ -20,6 +21,8 @@ import { resolveSecret } from './secrets.js';
 import { ConflictError, HttpError } from './ports.js';
 import { OidcProvider, type IdentityProvider, type LoginTransaction } from './oidc.js';
 import { AuthProviderError } from './auth-errors.js';
+import type { FailureReporter } from './provider-diagnostics.js';
+import { createHealthCheck } from './health.js';
 import { swaggerHtml, swaggerInitializer, swaggerAsset } from './swagger.js';
 
 type Session = { identity: Identity; csrfToken: string };
@@ -53,13 +56,21 @@ export function createApp(
     serveFrontend?: boolean;
     frontendDir?: string;
     revision?: string;
-    reportAuthFailure?: (diagnostic: string) => void;
+    reportAuthFailure?: FailureReporter;
+    reportHealthFailure?: FailureReporter;
   } = {},
 ) {
   const revision = options.revision ?? loadRevision(config.rootDir);
   const services = options.services ?? createServices(config);
   const provider =
     options.identityProvider ?? new OidcProvider(config.services.auth, services.secrets);
+  const checkHealth = createHealthCheck(
+    config,
+    services,
+    provider,
+    revision,
+    options.reportHealthFailure,
+  );
   const api = config.app.apiBase,
     base = config.app.basePath === '/' ? '' : config.app.basePath;
   const cookieName = `wts_${config.project.name}_${config.deployment.environment}`,
@@ -147,12 +158,20 @@ export function createApp(
       path: `${api}/health`,
       responses: {
         200: {
-          description: 'Proceso disponible y revisión compilada; no comprueba proveedores',
-          content: json(z.object({ ok: z.literal(true), revision: z.string() })),
+          description: 'Todos los recursos configurados disponibles',
+          content: json(healthSchema),
+        },
+        503: {
+          description: 'Uno o varios recursos no disponibles; estados sin datos privados',
+          content: json(healthSchema),
         },
       },
     }),
-    (c) => c.json({ ok: true as const, revision }),
+    async (c) => {
+      const { health, diagnosticStatus } = await checkHealth();
+      if (diagnosticStatus) c.header('X-Health-Diagnostics', diagnosticStatus);
+      return c.json(health, health.ok ? 200 : 503);
+    },
   );
   app.get(`${api}/config`, (c) => c.json(publicConfig(config)));
   app.openapi(
@@ -454,16 +473,34 @@ export function createApp(
         return c.text('Compila primero el frontend con npm run build.', 503);
       }
     });
-  app.onError((error, c) => {
-    if (error instanceof AuthProviderError) {
-      (options.reportAuthFailure ?? console.error)(error.diagnostic());
-      return c.json({ error: { code: 'PROVIDER_UNAVAILABLE' } }, 503);
-    }
+  app.onError(async (error, c) => {
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
     if (error instanceof HTTPException && error.status >= 400 && error.status < 500)
       return c.json({ error: { code: 'INVALID_REQUEST' } }, error.status);
     if (error instanceof ConflictError)
       return c.json({ error: { code: 'REVISION_CONFLICT' } }, 409);
+    const authFailure =
+      error instanceof AuthProviderError
+        ? error
+        : c.req.method === 'GET' && c.req.path === `${api}/auth/login`
+          ? new AuthProviderError('AUTH_LOGIN_UNAVAILABLE', error)
+          : undefined;
+    if (authFailure) {
+      try {
+        const result = options.reportAuthFailure
+          ? await options.reportAuthFailure(authFailure.diagnostic())
+          : console.error(authFailure.diagnostic());
+        if (c.req.method === 'GET' && c.req.path === `${api}/auth/login`)
+          c.header(
+            'X-Auth-Diagnostics',
+            result === 'file' || result === 'write-failed' ? result : 'stderr',
+          );
+      } catch {
+        // Diagnostics must never replace the generic provider response.
+        if (c.req.method === 'GET' && c.req.path === `${api}/auth/login`)
+          c.header('X-Auth-Diagnostics', 'reporter-failed');
+      }
+    }
     return c.json({ error: { code: 'PROVIDER_UNAVAILABLE' } }, 503);
   });
   return { app, services, close: () => services.repository.close() };

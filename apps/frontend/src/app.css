@@ -53,6 +53,26 @@ section {
   color: #60736c;
   font-size: 0.85rem;
 }
+section[data-error] {
+  border-color: #b42318;
+  background: #fff5f4;
+}
+.resource-status {
+  list-style: none;
+  padding: 0;
+}
+.resource-status li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+}
+.resource-error {
+  color: #b42318;
+}
+.resource-ok {
+  color: #245d48;
+}
 label {
   display: block;
   font-size: 0.9rem;

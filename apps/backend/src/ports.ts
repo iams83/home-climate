@@ -18,11 +18,13 @@ export interface Repository {
   close(): Promise<void>;
 }
 export interface FileStore {
+  check(): Promise<void>;
   get(key: string): Promise<Uint8Array | undefined>;
   put(key: string, data: Uint8Array): Promise<void>;
   delete(key: string): Promise<void>;
 }
 export interface SecretStore {
+  check(names?: readonly string[]): Promise<void>;
   get(name: string): Promise<string>;
 }
 export class ConflictError extends Error {}

@@ -4,19 +4,20 @@
 
 Perfil predeterminado: Lambda Docker **linux/amd64**, DynamoDB, S3, Secrets Manager y Cognito; frontend S3 privado/CloudFront y API `/api` bajo el mismo dominio. Cada rama dev/main tiene plataforma, pipeline, imágenes y datos propios; cuenta/región, zona DNS y toolkit CDK se comparten. La primera publicación real sigue pendiente.
 
-Este checklist describe los comandos existentes. El [proceso diseñado para el launcher](../aws.md#diseño-del-proceso-aws-del-launcher), todavía pendiente de implementación, coordinará la primera instalación de todos los recursos propios, incluidos ambos CodePipeline, y conservará la publicación automática desde dev/main. Añadirá [Tear down](../aws.md#tear-down) por entorno, con inventario y elección entre conservar o eliminar datos; no hay todavía un comando de retirada del proyecto. Preparar los dos entornos no implica publicarlos simultáneamente: se acepta dev antes de continuar con main.
+Este checklist describe los comandos existentes. El [proceso diseñado para el launcher](../aws.md#diseño-del-proceso-aws-del-launcher), todavía pendiente de implementación, coordinará el aprovisionamiento de todos los recursos propios, incluidos ambos CodePipeline, y conservará la publicación automática desde dev/main. Añadirá [Desmantelamiento](../aws.md#desmantelamiento) por entorno, con inventario y elección entre conservar o eliminar datos; no hay todavía un comando de retirada del proyecto. Preparar los dos entornos no implica publicarlos simultáneamente: se acepta dev antes de continuar con main.
 
 ## Preparación — una vez por proyecto/cuenta
 
 - [ ] Personalizar el fork (hasta 27 caracteres), disponer de commits y ramas `dev` y `main` en el repositorio GitHub elegido.
 - [ ] Completar los datos públicos en [destino AWS](../../config/destinations/aws.yaml): cuenta, región, zona Route 53 existente, hostedZoneId, propietario/repositorio y conexión Git opcional. Los marcadores iniciales no permiten desplegar.
-- [ ] Revisar URL en [dev](../../config/deployments/dev/aws.yaml) y [main](../../config/deployments/main/aws.yaml). Por defecto: `https://web-template-project-dev.lavandadev.net` y `https://web-template-project.lavandadev.net`, montaje en raíz; cambiar proyecto/zona cuando corresponda.
+- [ ] Revisar URL en [dev](../../config/deployments/dev/aws.yaml) y [main](../../config/deployments/main/aws.yaml). Se calculan desde `project.name` y la zona: `https://<proyecto>-dev.<zona>` y `https://<proyecto>.<zona>`, con montaje en raíz.
 - [ ] Confirmar toolkit CDK estándar en la región principal y `us-east-1` para ACM. Si falta, prepararlo como tarea de administración de cuenta siguiendo el [bootstrap oficial](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html); los scripts del proyecto no lo crean.
 - [ ] Preparar AWS CLI y una identidad autorizada mediante perfil/SSO desde una terminal privada. No copiar credenciales a YAML/Git. Para construcción manual de imágenes: Docker linux/amd64 y ECR; el flujo habitual las construye en CodeBuild.
 - [ ] Instalar y revisar síntesis/pruebas desde un clon local, sin seleccionar YAML privado ni catálogo real:
 
   ```powershell
   npm.cmd ci
+  npm.cmd ci --prefix utils/deploy-assistant
   Remove-Item Env:APP_REVISION -ErrorAction SilentlyContinue
   Remove-Item Env:WEB_TEMPLATE_PRIVATE_CONFIG -ErrorAction SilentlyContinue
   $env:WEB_TEMPLATE_DESTINATION = 'local'

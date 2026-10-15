@@ -102,7 +102,7 @@ const viewLabels = {
   secrets: 'Secretos',
   history: 'Historial',
 };
-const processLabels = { test: 'Test', install: 'Primera instalación', update: 'Actualización' };
+const processLabels = { test: 'Test', install: 'Aprovisionamiento', update: 'Actualización' };
 const state = {
   section: (location.hash === '#secrets' ? 'secrets' : 'deployments') as 'deployments' | 'secrets',
   destination: 'local' as Destination,

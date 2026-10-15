@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, readFile, rm, readdir, mkdir, symlink, cp } from 'n
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { encryptSecrets, decryptSecrets } from '../apps/backend/dist/secrets.js';
+import { writeConfiguration } from './config-fixture.mjs';
 import {
   createLocalSecretStore,
   secretFileReference,
@@ -130,7 +131,7 @@ test('secretos locales HTTP: token también en lectura, origen, ruta fija y sin 
 test('launcher: calcula el sobre local por entorno, rechaza rutas privadas y bloquea modo público', async (t) => {
   const { root } = await fixture(t);
   const repository = resolve(import.meta.dirname, '..');
-  await cp(resolve(repository, 'config'), resolve(root, 'config'), { recursive: true });
+  await writeConfiguration(root);
   await cp(resolve(repository, 'packages/config/dist'), resolve(root, 'packages/config/dist'), {
     recursive: true,
   });

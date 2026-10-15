@@ -6,6 +6,7 @@ import { resolveSecret } from './secrets.js';
 import { AuthProviderError } from './auth-errors.js';
 export type LoginTransaction = { state: string; nonce: string; verifier: string };
 export interface IdentityProvider {
+  check(): Promise<void>;
   authorization(transaction: LoginTransaction, redirectUri: string): Promise<string>;
   callback(url: URL, transaction: LoginTransaction, redirectUri: string): Promise<Identity>;
 }
@@ -16,32 +17,36 @@ export class OidcProvider implements IdentityProvider {
     private secrets: SecretStore,
     private transport?: oidc.CustomFetch,
   ) {}
+  private async discover() {
+    if (!this.auth.clientId) throw new AuthProviderError('AUTH_CLIENT_NOT_CONFIGURED');
+    const issuer =
+      this.auth.provider === 'google' ? 'https://accounts.google.com' : this.auth.issuer;
+    const clientSecret =
+      this.auth.provider === 'google'
+        ? await resolveSecret(this.auth.clientSecret, this.secrets).catch((cause) => {
+            throw new AuthProviderError('AUTH_SECRET_UNAVAILABLE', cause);
+          })
+        : undefined;
+    return oidc
+      .discovery(
+        new URL(issuer),
+        this.auth.clientId,
+        clientSecret,
+        clientSecret ? oidc.ClientSecretPost(clientSecret) : oidc.None(),
+        {
+          execute: [oidc.enableNonRepudiationChecks],
+          ...(this.transport ? { [oidc.customFetch]: this.transport } : {}),
+        },
+      )
+      .catch((cause) => {
+        throw new AuthProviderError('AUTH_DISCOVERY_UNAVAILABLE', cause);
+      });
+  }
+  async check() {
+    await this.discover();
+  }
   private async config() {
-    this.configuration ??= (async () => {
-      if (!this.auth.clientId) throw new AuthProviderError('AUTH_CLIENT_NOT_CONFIGURED');
-      const issuer =
-        this.auth.provider === 'google' ? 'https://accounts.google.com' : this.auth.issuer;
-      const clientSecret =
-        this.auth.provider === 'google'
-          ? await resolveSecret(this.auth.clientSecret, this.secrets).catch((cause) => {
-              throw new AuthProviderError('AUTH_SECRET_UNAVAILABLE', cause);
-            })
-          : undefined;
-      return oidc
-        .discovery(
-          new URL(issuer),
-          this.auth.clientId,
-          clientSecret,
-          clientSecret ? oidc.ClientSecretPost(clientSecret) : oidc.None(),
-          {
-            execute: [oidc.enableNonRepudiationChecks],
-            ...(this.transport ? { [oidc.customFetch]: this.transport } : {}),
-          },
-        )
-        .catch((cause) => {
-          throw new AuthProviderError('AUTH_DISCOVERY_UNAVAILABLE', cause);
-        });
-    })().catch((error) => {
+    this.configuration ??= this.discover().catch((error) => {
       this.configuration = undefined;
       throw error;
     });

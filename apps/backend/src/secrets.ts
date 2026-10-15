@@ -132,10 +132,17 @@ export class FileSecrets implements SecretStore {
     private keyEnv: string,
     private env: NodeJS.ProcessEnv = process.env,
   ) {}
-  async get(name: string) {
+  private async values() {
     const key = this.env[this.keyEnv];
     if (!key) throw new Error(`Falta variable de clave: ${this.keyEnv}`);
-    return secret(decryptSecrets(await readFile(this.path, 'utf8'), key), name);
+    return decryptSecrets(await readFile(this.path, 'utf8'), key);
+  }
+  async check(names: readonly string[] = []) {
+    const values = await this.values();
+    for (const name of names) secret(values, name);
+  }
+  async get(name: string) {
+    return secret(await this.values(), name);
   }
 }
 export class AwsSecrets implements SecretStore {
@@ -143,9 +150,18 @@ export class AwsSecrets implements SecretStore {
     private secretId: string,
     private client = new SecretsManagerClient({}),
   ) {}
-  async get(name: string) {
-    const result = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }));
+  private async values() {
+    const result = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }), {
+      abortSignal: AbortSignal.timeout(10000),
+    });
     if (!result.SecretString) throw new Error('Se requiere SecretString JSON');
-    return secret(valuesSchema.parse(JSON.parse(result.SecretString)), name);
+    return valuesSchema.parse(JSON.parse(result.SecretString));
+  }
+  async check(names: readonly string[] = []) {
+    const values = await this.values();
+    for (const name of names) secret(values, name);
+  }
+  async get(name: string) {
+    return secret(await this.values(), name);
   }
 }

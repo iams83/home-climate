@@ -10,7 +10,7 @@ const limit = 256 * 1024;
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const quote = (value) => '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
 
-function managed(original, block, variables = []) {
+function managed(original, block, variables = [], prepend = false) {
   const lines = original.split(/\r?\n/);
   const starts = lines.flatMap((line, i) => (line === begin ? [i] : []));
   const ends = lines.flatMap((line, i) => (line === end ? [i] : []));
@@ -28,7 +28,12 @@ function managed(original, block, variables = []) {
       );
     return false;
   });
-  return kept.join('\n').replace(/\n*$/, '\n') + begin + '\n' + block + '\n' + end + '\n';
+  const remaining = kept.join('\n').replace(/^\n+|\n+$/g, '');
+  const replacement = begin + '\n' + block + '\n' + end;
+  return (
+    (prepend ? [replacement, remaining] : [remaining, replacement]).filter(Boolean).join('\n') +
+    '\n'
+  );
 }
 async function read(client, path) {
   if (!(await safeRemote(client, path, '-'))) return { version: 'missing', text: '' };
@@ -163,21 +168,39 @@ export async function configurePassenger(client, target, runtime, password) {
     runtime.keyEnv,
   ];
   const block = [
+    // Apache serves existing files before Passenger. Protect the physical bundle;
+    // public assets and Swagger remain available through the application's URLs.
+    'RewriteEngine On',
+    'RewriteRule ^(?:apps|config|swagger-ui)(?:/|$) - [F,END,NC]',
+    'RewriteRule ^(?:start\\.cjs|package(?:-lock)?\\.json|REVISION|ENVIRONMENT)(?:/|$) - [F,END,NC]',
+    'RewriteRule (?:^|/)\\. - [F,END]',
     'SetEnv WEB_TEMPLATE_DESTINATION dinahosting',
     `SetEnv WEB_TEMPLATE_RUNTIME_CONFIG ${quote(runtimeFile)}`,
     `SetEnv WEB_TEMPLATE_SECRETS_KEY_FILE ${quote(serverKeyFile)}`,
   ].join('\n');
   await save(client, posix.join(target.remoteDir, '.htaccess'), (text) =>
-    managed(text, block, variables),
+    managed(text, block, variables, true),
   );
 }
 
 export async function verifyProtectedPaths(request, baseUrl, paths) {
   for (const path of paths) {
-    const response = await request(`${baseUrl}/${path}`, { signal: AbortSignal.timeout(15000) });
+    let response;
+    try {
+      response = await request(`${baseUrl.replace(/\/$/, '')}/${path}`, {
+        signal: AbortSignal.timeout(15000),
+        redirect: 'error',
+      });
+    } catch {
+      throw new LocalError(
+        `No se pudo comprobar la protección HTTP de «/${path}» sin seguir redirecciones. Revisa la conexión y Apache/Passenger.`,
+      );
+    }
+    // Never consume source/configuration/secret bodies, even when a file is exposed.
+    await response.body?.cancel().catch(() => {});
     if (![403, 404].includes(response.status))
       throw new LocalError(
-        'El hosting expone código o configuración del paquete. Revisa las directivas de Apache/Passenger.',
+        `No se confirmó la protección HTTP de «/${path}» (HTTP ${response.status}; se esperaba 403 o 404). Repite «Configurar Passenger automáticamente» y revisa Apache/Passenger.`,
       );
   }
 }

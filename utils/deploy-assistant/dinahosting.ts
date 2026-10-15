@@ -1,10 +1,15 @@
 import { renderRuntimeConfiguration, hasUnsavedConfiguration } from './configuration.js';
 import { prepareRuntime } from './runtime-export.js';
-import { renderDeploymentConfiguration, deploymentError, reapplyDeployment } from './deployment.js';
+import {
+  renderDeploymentConfiguration,
+  deploymentError,
+  reapplyDeployment,
+  renewDeploymentAccess,
+} from './deployment.js';
 import { setupTerminal, mountTerminal, clearTerminal, type TerminalStream } from './terminal.js';
 import { renderConfigurationPaths, type ConfigurationPaths } from './local.js';
 import { renderDinahostingVault } from './vault.js';
-import { unifiedSecret } from './secret-source.js';
+import { unifiedSecret, unifiedSource } from './secret-source.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
 type Target = {
   id: string;
@@ -75,6 +80,7 @@ let redraw: () => void,
   escape: (value: string) => string;
 let changeView: (view: 'config' | 'process') => void;
 let poll: ReturnType<typeof setTimeout>;
+let refreshInFlight: Promise<void> | undefined;
 const target = () => data?.targets.find((t) => t.id === data?.selected);
 const busy = () =>
   pending || data?.secretsBusy || data?.job?.status === 'running' || isPlanRunning();
@@ -92,7 +98,13 @@ export function dinahostingContext() {
     failed: data?.job?.status === 'failed',
   };
 }
-export async function refreshDinahosting() {
+export function refreshDinahosting(): Promise<void> {
+  refreshInFlight ??= readDinahostingState().finally(() => {
+    refreshInFlight = undefined;
+  });
+  return refreshInFlight;
+}
+async function readDinahostingState() {
   clearTimeout(poll);
   try {
     const response = await fetch('/api/dinahosting/state', { cache: 'no-store' });
@@ -132,6 +144,8 @@ async function post(path: string, body: Record<string, string>) {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'No se pudo completar la operación.');
+    // Drain any poll begun before the mutation, then read the resulting server state.
+    await refreshInFlight;
     await refreshDinahosting();
     return true;
   } catch (cause) {
@@ -150,7 +164,7 @@ const sequence = createPlanRunner({
           key: `${data.checkout.branch}/${data.process}/${data.selected}`,
           steps: data.steps,
           job: data.job,
-          error: error || undefined,
+          error: error || data.checkout.error || undefined,
         }
       : undefined,
   refresh: refreshDinahosting,
@@ -166,7 +180,30 @@ const sequence = createPlanRunner({
     if (active()) redraw();
   },
 });
+async function renewSftpAccess(id: string) {
+  if (!['connect', 'compare', 'upload', 'passenger'].includes(id)) return;
+  if (!unifiedSource().unlocked()) {
+    if (!target()?.hasCredentials)
+      throw new Error(
+        'Desbloquea el almacén unificado y repite el paso para renovar la sesión SFTP. Se conserva el progreso del plan.',
+      );
+    return;
+  }
+  if (hasUnsavedConfiguration())
+    throw new Error('Guarda los borradores antes de renovar el acceso SFTP.');
+  pending = true;
+  error = '';
+  try {
+    await renewDeploymentAccess();
+    await refreshInFlight;
+    await refreshDinahosting();
+  } finally {
+    pending = false;
+    redraw();
+  }
+}
 async function executeStep(id: string) {
+  await renewSftpAccess(id);
   if (id === 'passenger') {
     const generation = data?.runtimeGeneration;
     if (!generation?.uploaded) throw new Error('Publica primero la generación del runtime.');
@@ -230,7 +267,7 @@ function processView() {
       '',
     )}</div><button type="button" class="button primary" data-dinahosting-action="${sequence.state().running ? 'stop-plan' : 'run-plan'}" ${!sequence.state().running && (busy() || !target() || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment || hasUnsavedConfiguration()) ? 'disabled' : ''}>${icon(sequence.state().running ? 'stop' : 'play')}${sequence.state().running ? 'Detener secuencia' : sequence.state().status === 'waiting' ? 'Continuar plan' : 'Ejecutar plan'}</button></div>
   ${sequence.state().message ? `<p class="notice ${sequence.state().status === 'failed' ? 'production' : ''}" role="${sequence.state().status === 'failed' ? 'alert' : 'status'}">${escape(sequence.state().message)}</p>` : ''}
-  <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${labels[data.process]}</span><span>${target() ? 'SFTP' : 'PENDIENTE DE CONFIGURACIÓN'}</span></div><div class="step-list">${data.steps.map((s, i) => `<button class="step ${i === index ? 'selected' : ''} ${s.completed ? 'done' : ''}" data-dinahosting-step="${s.id}"><span class="step-number">${s.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(s.title)}</strong><small>${s.completed ? (s.completed.manual ? 'Confirmado por el usuario' : 'Completado') : s.manual ? 'Confirmación del usuario' : 'Comando / comprobación'}</small></span>${icon(s.manual ? 'external' : 'chevron')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso Dinahosting"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
+  <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${labels[data.process]}</span><span>${target() ? 'SFTP' : 'ACCESO SFTP PENDIENTE'}</span></div><div class="step-list">${data.steps.map((s, i) => `<button class="step ${i === index ? 'selected' : ''} ${s.completed ? 'done' : ''}" data-dinahosting-step="${s.id}"><span class="step-number">${s.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(s.title)}</strong><small>${s.completed ? (s.completed.manual ? 'Confirmado por el usuario' : 'Completado') : s.manual ? 'Confirmación del usuario' : 'Comando / comprobación'}</small></span>${icon(s.manual ? 'external' : 'chevron')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso Dinahosting"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
   <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge">${step.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${data.steps.length}</div><h2>${escape(step.title)}</h2><p class="detail-description">${escape(step.description)}</p>${step.checks.map((check) => `<div class="check-row">${icon(step.completed ? 'check' : 'info')}${escape(check)}<span class="badge">${step.completed ? (step.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}<div class="command-block"><div class="command-label">OPERACIÓN DEL ASISTENTE · REAL</div><code>${escape(step.command)}</code></div>${blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}${data.progress && busy() ? `<p role="status">Archivos: ${data.progress.done} / ${data.progress.total}</p>` : ''}<div class="detail-actions">${next ? `<button class="button primary" data-dinahosting-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}${action('run', busy() ? 'Operación en curso…' : step.completed ? 'Repetir paso' : step.manual ? 'Revisar y confirmar' : 'Ejecutar este paso', step.manual ? 'check' : 'play', blocked || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment, !step.completed)}${target() ? `<a class="button quiet" href="${escape(target()!.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>` : ''}</div></div></section></div>${['compare', 'maintenance', 'upload'].includes(selectedStep) ? comparisonView() : ''}`;
 }
 export function renderDinahosting(nextView: string) {
@@ -238,7 +275,7 @@ export function renderDinahosting(nextView: string) {
   if (!data) return '<div class="notice">Consultando Dinahosting…</div>' + configView();
   const current = target();
   const profileError = deploymentError('dinahosting');
-  const heading = `<header class="workspace-heading"><span class="field-label">DINAHOSTING · ENTORNO ${data.checkout.branch === 'main' ? 'MAIN' : 'DEV'}</span><div class="local-controls">${action('config', 'Configuración', 'settings')}</div></header>${current ? `<div class="target-strip"><div class="target-identity">${icon('server')}<div><strong>${escape(current.name)} <span class="badge accent">${escape(current.environment)}</span></strong><code>${escape(current.host)}:${escape(current.port)}${escape(current.remoteDir)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(data.checkout.branch)}</button></div>` : '<div class="notice">Configura el destino del entorno inferido de Git para continuar.</div>'}`;
+  const heading = `<header class="workspace-heading"><span class="field-label">DINAHOSTING · ENTORNO ${data.checkout.branch === 'main' ? 'MAIN' : 'DEV'}</span><div class="local-controls">${action('config', 'Configuración', 'settings')}</div></header>${current ? `<div class="target-strip"><div class="target-identity">${icon('server')}<div><strong>${escape(current.name)} <span class="badge accent">${escape(current.environment)}</span></strong><code>${escape(current.host)}:${escape(current.port)}${escape(current.remoteDir)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(data.checkout.branch)}</button></div>` : '<div class="notice" role="status">El acceso SFTP de este entorno aún no está aplicado en esta sesión. Pulsa «Aplicar acceso SFTP» para usar la configuración guardada.</div>'}`;
   let content = '';
   if (view === 'config' || view === 'secrets') content = configView();
   else if (view === 'history')
@@ -259,9 +296,7 @@ export function renderDinahosting(nextView: string) {
   return (
     heading +
     (profileError ? `<p class="notice production" role="alert">${escape(profileError)}</p>` : '') +
-    (!current || profileError
-      ? `<div class="detail-actions">${action('apply-profile', 'Aplicar configuración de Dinahosting', 'refresh')}</div>`
-      : '') +
+    `<div class="detail-actions">${action('apply-profile', 'Aplicar acceso SFTP', 'refresh')}</div>` +
     (current && (data.checkout.branch === 'main' ? 'main' : 'dev') !== current.environment
       ? `<div class="notice production">El checkout está en ${escape(data.checkout.branch)}. Refresca la configuración del entorno actual para continuar.</div>`
       : '') +
@@ -403,12 +438,21 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   }
   if (mode === 'confirm') {
     document.querySelector<HTMLDialogElement>('#modal')!.close();
-    const confirmed = await post('run', {
-      step: selectedStep,
-      confirmation: 'confirmed',
-      ...(selectedStep === 'upload' ? { plan: data!.comparison!.id } : {}),
-    });
-    if (confirmed) await sequence.resume();
+    const plan = selectedStep === 'upload' ? data!.comparison?.id : undefined;
+    try {
+      await renewSftpAccess(selectedStep);
+      if (selectedStep === 'upload' && (!plan || data!.comparison?.id !== plan))
+        throw new Error('Cambió el plan de subida. Compara el paquete y confirma de nuevo.');
+      const confirmed = await post('run', {
+        step: selectedStep,
+        confirmation: 'confirmed',
+        ...(plan ? { plan } : {}),
+      });
+      if (confirmed) await sequence.resume();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'No se pudo ejecutar el paso.';
+      redraw();
+    }
     return true;
   }
   return true;

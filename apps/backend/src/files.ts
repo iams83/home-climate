@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { mkdir, lstat, open, rename, unlink, realpath } from 'node:fs/promises';
+import { mkdir, lstat, open, rename, unlink, realpath, access } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -7,6 +7,7 @@ import {
   GetObjectCommand,
   PutObjectCommand,
   DeleteObjectCommand,
+  HeadBucketCommand,
 } from '@aws-sdk/client-s3';
 import type { FileStore } from './ports.js';
 function validKey(key: string) {
@@ -22,6 +23,10 @@ function missing(error: unknown) {
 export class DiskFiles implements FileStore {
   constructor(private directory: string) {
     this.directory = resolve(directory);
+  }
+  async check() {
+    await this.path('health-check');
+    await access(this.directory, constants.R_OK | constants.W_OK | constants.X_OK);
   }
   private async path(key: string) {
     validKey(key);
@@ -90,6 +95,11 @@ export class S3Files implements FileStore {
     private bucket: string,
     private client = new S3Client({}),
   ) {}
+  async check() {
+    await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }), {
+      abortSignal: AbortSignal.timeout(10000),
+    });
+  }
   async get(key: string) {
     validKey(key);
     try {

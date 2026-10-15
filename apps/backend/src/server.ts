@@ -4,6 +4,8 @@ import { loadConfig } from '@web-template-project/config';
 import { createApp } from './app.js';
 import { FileSecrets, AwsSecrets, resolveRuntimeConfiguration } from './secrets.js';
 import { createServices } from './runtime.js';
+import { createAuthFailureReporter } from './auth-diagnostics.js';
+import { createHealthFailureReporter } from './health-diagnostics.js';
 declare global {
   var PhusionPassenger: { configure(options: { autoInstall: boolean }): void } | undefined;
 }
@@ -44,7 +46,15 @@ export async function startServer(
     () => resolveRuntimeConfiguration(config, secrets),
   );
   const application = await startupStage('APPLICATION_INITIALIZATION_FAILED', () =>
-    createApp(config, { services: createServices(config, { secrets }) }),
+    createApp(config, {
+      services: createServices(config, { secrets }),
+      reportAuthFailure: createAuthFailureReporter(
+        config.deployment.destination === 'dinahosting' ? config.app.homeDir : undefined,
+      ),
+      reportHealthFailure: createHealthFailureReporter(
+        config.deployment.destination === 'dinahosting' ? config.app.homeDir : undefined,
+      ),
+    }),
   );
   await startupStage('LISTEN_FAILED', () =>
     globalThis.PhusionPassenger?.configure({ autoInstall: false }),

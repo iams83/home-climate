@@ -83,7 +83,7 @@ async function fixture(t, options = {}) {
       const server=createServer((request,response)=> {
         response.setHeader('Content-Type','application/json');
         if(request.url==='/api/hello') response.end(JSON.stringify(identity));
-        else if(request.url==='/api/health') response.end(JSON.stringify({ok:true,revision:identity.revision}));
+        else if(request.url==='/api/health') response.end(JSON.stringify({ok:true,revision:identity.revision,resources:{secrets:'OK',files:'OK',database:'OK',auth:'OK'}}));
         else if(request.url==='/api/auth/session') response.end('{}');
         else if(request.url==='/api/demo/note') {response.statusCode=401;response.end('{}');}
         else if(request.url==='/api/unknown') {response.statusCode=404;response.end('{}');}

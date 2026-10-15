@@ -6,9 +6,11 @@ El perfil local selecciona NeDB embebida (`@seald-io/nedb`), disco, fichero cifr
 
 Sigue el [inicio local del README](../README.md) desde la raíz, con Node 22.16 o superior. Prepara la configuración y los secretos antes de arrancar; saludo, health y Swagger son públicos una vez encendido el servidor. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal. Inicia OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`, donde termina el retorno del proveedor.
 
+Vite utiliza el montaje efectivo del runtime: si `app.publicUrl` termina en `/demo`, abre `http://localhost:5173/demo/`; su proxy atiende `/demo/api`. La compilación comprueba también `vite.config.ts` y utiliza únicamente la configuración pública del build.
+
 El entorno se infiere de Git al compilar: `main` utiliza main y cualquier otra rama utiliza dev. No necesitas definir `WEB_TEMPLATE_ENVIRONMENT`; quita valores heredados para usar esa selección automática. Tras cambiar de rama, recompila. La variable explícita permanece para CI/pruebas. HEAD separado necesita una rama. No se carga `.env` de forma automática.
 
-Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ignorados. El backend lee `.generated/REVISION` al arrancar y el frontend incorpora la misma revisión. Si defines `APP_REVISION`, debe coincidir con el valor compilado. `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API y descarga los assets. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`. El [checklist local](deployment/local.md) reúne los pasos de instalación y aceptación.
+Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ignorados. El backend lee `.generated/REVISION` al arrancar y el frontend incorpora la misma revisión. Si defines `APP_REVISION`, debe coincidir con el valor compilado. `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API, comprueba los recursos sin iniciar sesión y descarga los assets. Los estados individuales también se consultan en `<apiBase>/health`; no acreditan CRUD completo ni login real. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`. El [checklist local](deployment/local.md) reúne los pasos de instalación y aceptación.
 
 El [asistente](../utils/deploy-assistant/README.md#servidor-local) separa preparación y ejecución: instalar/actualizar deja el sistema armado y apagado; la cabecera permite encender, apagar o forzar un arranque sin preparación verificada.
 

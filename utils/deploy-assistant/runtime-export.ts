@@ -1,6 +1,6 @@
 import { SecretVault } from './vault-model.mjs';
 import { unifiedSource, unifiedSecret } from './secret-source.js';
-import { deploymentContext } from './deployment.js';
+import { deploymentContext, reapplyDeployment } from './deployment.js';
 const exportsByContext = new Map<
   string,
   { passwordName: string; runtimeFile: string; keyEnv: string; count: number }
@@ -27,10 +27,25 @@ export async function prepareRuntime(destination: string) {
       body: JSON.stringify({ destination, context: context.context, ...data }),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
+    if (!response.ok) {
+      const phase =
+        operation === 'runtime-template'
+          ? 'Preparar la configuración del runtime'
+          : 'Preparar el sobre cifrado del runtime';
+      throw Object.assign(
+        new Error(
+          `${phase} (HTTP ${response.status}): ${result.error || 'No se pudo completar la solicitud.'}`,
+        ),
+        { code: result.code },
+      );
+    }
     return result;
   };
-  const template = await request('runtime-template');
+  const template = await request('runtime-template').catch(async (cause) => {
+    if (destination !== 'dinahosting' || cause.code !== 'SFTP_ACCESS_NOT_APPLIED') throw cause;
+    await reapplyDeployment('dinahosting');
+    return request('runtime-template');
+  });
   const values = new Map<string, string>();
   const missing: string[] = [];
   for (const name of template.names) {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, symlink, cp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, symlink, mkdir, readFile, rm } from 'node:fs/promises';
+import { writeConfiguration } from './config-fixture.mjs';
 import { resolve, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { encryptSecrets, decryptSecrets, FileSecrets } from '../apps/backend/dist/secrets.js';
@@ -11,13 +12,12 @@ import { createServices } from '../apps/backend/dist/runtime.js';
 test('ficheros configurados: rutas relativas a la aplicación y absolutas, cwd distinto y dos instalaciones', async (t) => {
   const directory = await mkdtemp(resolve(tmpdir(), 'template-file-paths-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const source = resolve(import.meta.dirname, '../config');
   for (const destination of ['local', 'dinahosting']) {
     for (const mode of ['relative', 'absolute']) {
       for (const instance of ['first', 'second']) {
         const rootDir = resolve(directory, destination, mode, instance, 'app');
         await mkdir(rootDir, { recursive: true });
-        await cp(source, resolve(rootDir, 'config'), { recursive: true });
+        await writeConfiguration(rootDir);
         const homeDir = destination === 'dinahosting' ? resolve(rootDir, '../runtime') : rootDir;
         const fileDirectory = resolve(homeDir, '../private/files');
         const privateFile = resolve(rootDir, 'test-profile.yaml');

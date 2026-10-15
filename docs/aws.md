@@ -1,4 +1,4 @@
-# AWS: creación por capas y publicación
+# AWS: aprovisionamiento y publicación
 
 La infraestructura está definida en CDK TypeScript y se valida mediante síntesis sin credenciales. Los datos de ejemplo no sirven para desplegar. La primera ejecución real sigue pendiente; consulta [estado](estado.md). El contrato YAML está en [configuración](configuracion.md).
 
@@ -8,11 +8,11 @@ En el [asistente](../utils/deploy-assistant/README.md), AWS comparte el editor Y
 
 ## Diseño del proceso AWS del launcher
 
-**Pendiente de implementación.** El launcher actual simula el proceso AWS; CDK y CodePipeline sí están implementados. La vista ofrecerá **Primera instalación**, **Actualización**, **Test** y **Tear down**, acreditando cada paso por su resultado real.
+**Pendiente de implementación.** El launcher actual simula el proceso AWS; CDK y CodePipeline sí están implementados. La vista ofrecerá **Aprovisionamiento**, **Actualización**, **Test** y **Desmantelamiento**, acreditando cada paso por su resultado real.
 
-La instalación creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se aceptará dev antes de publicar main. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
+El aprovisionamiento creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se aceptará dev antes de publicar main. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
 
-### Etapas de primera instalación
+### Etapas de aprovisionamiento
 
 | Etapa            | Operación y condición para continuar                                                                        |
 | ---------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -48,7 +48,7 @@ La [escritura con ClientRequestToken](https://docs.aws.amazon.com/secretsmanager
 
 Entre Application y Publish se añadirá una comprobación real: con generación compatible continúa automáticamente; si falta, falla indicando los nombres pendientes, sin desplegar application. Tras preparar secretos se reintenta esa etapa de la misma ejecución. No habrá aprobación manual por commit ni una pausa ficticia dependiente del navegador.
 
-### Tear down
+### Desmantelamiento
 
 Retirará dev, main o ambos mediante inventarios independientes. Excluye almacén local, zona Route 53, toolkit CDK y conexiones Git externas compartidas. Una CodeConnection propia creada por platform sí se retira.
 
@@ -84,16 +84,16 @@ Orden de implementación:
 2. Identidad, configuración, toolkit, síntesis y diff; consultas acotadas a cuenta/proyecto/entorno.
 3. Plataforma, autorización Git y seguimiento/reintento por SHA.
 4. Generaciones en Secrets Manager, permisos y control previo a Publish.
-5. Tear down con inventario, detención, retención/eliminación y recuperación parcial.
+5. Desmantelamiento con inventario, detención, retención/eliminación y recuperación parcial.
 6. Smoke/aceptación real dev, después main y coexistencia. Probar retirada/reinstalación con datos ficticios antes de eliminar datos reales.
 
 Pruebas: cuenta o rama incorrecta, cambios de plan, conexión pendiente, fallos de stacks/pipeline, resultados ambiguos, referencias ausentes, aislamiento, ausencia de secretos en salidas, catálogos sintéticos rechazados y recursos compartidos protegidos. Este diseño no modifica todavía los stacks/scripts ni añade un comando de retirada.
 
 ## Preparación del fork y de la cuenta
 
-Personaliza el marcador antes de crear recursos. Usa un nombre de hasta 27 caracteres para que proyecto-main quepa en el límite de 32. En `config/destinations/aws.yaml` completa la cuenta de doce dígitos, región, zona Route 53 existente y repositorio GitHub. La cuenta/región son comunes a dev/main; la zona compartida predeterminada es `lavandadev.net`. Cambia también las URL en `config/deployments/{dev,main}/aws.yaml` si cambias la zona.
+Personaliza el marcador antes de crear recursos. Usa un nombre de hasta 27 caracteres para que proyecto-main quepa en el límite de 32. En `config/destinations/aws.yaml` completa la cuenta de doce dígitos, región, zona Route 53 existente y repositorio GitHub. La cuenta/región son comunes a dev/main; la zona compartida predeterminada es `lavandadev.net`. Los montajes `config/deployments/{dev,main}/aws.yaml` calculan la URL desde `project.name` y `infrastructure.aws.dns.zoneName`.
 
-El primer destino CloudFront usa la raíz del dominio, con API en `/api`. Main publica `web-template-project.lavandadev.net`; dev publica `web-template-project-dev.lavandadev.net`. La API no tiene un subdominio adicional.
+El primer destino CloudFront usa la raíz del dominio, con API en `/api`. Main publica `<proyecto>.<zona>`; dev publica `<proyecto>-dev.<zona>`. La API no tiene un subdominio adicional.
 
 El editor y CDK comparten la validación del dominio, HTTPS/raíz, límite de nombres y cuenta/región comunes. Completa los ajustes de despliegue antes de ejecutar CDK. La imagen contiene solo las capas públicas de compilación; CDK entrega a Lambda la composición de despliegue con referencias y el catálogo mediante variables de entorno. Un YAML privado seleccionado al ejecutar CDK participa en esa composición, aunque no se copie a la imagen. Debe contener referencias, nunca valores secretos. Seleccionarlo únicamente en el editor no actualiza Lambda.
 
@@ -121,7 +121,7 @@ Secuencia de pipeline, para las ramas homónimas `dev` y `main`:
 1. **Source** obtiene Git desde CodeConnections.
 2. **Tools** usa CodeBuild administrado para crear/verificar la imagen de herramientas del entorno. Así no necesita una imagen que aún no existe.
 3. **Foundation** usa esa imagen ECR para desplegar recursos persistentes y certificado, publicando el catálogo de recursos de identidad/datos.
-4. **Application** usa herramientas ECR, instala desde lockfile, verifica el proyecto y construye la imagen Lambda y el artefacto frontend.
+4. **Application** usa herramientas ECR, instala desde los lockfiles de raíz y launcher (`npm ci` y `npm ci --prefix utils/deploy-assistant`), verifica el proyecto y construye la imagen Lambda y el artefacto frontend.
 5. **Publish** despliega Lambda/HTTP API/CloudFront con los identificadores reales, sincroniza frontend, espera la invalidación y ejecuta smoke público.
 
 CodePipeline V2 en modo QUEUED serializa ejecuciones por entorno. Las plataformas dev/main y sus imágenes son distintas. No hay builds de PR ni previews. Reejecutar la plataforma no se añade a cada cambio de aplicación: actualiza manualmente la plataforma cuando cambien sus recursos, herramientas seleccionadas o permisos.

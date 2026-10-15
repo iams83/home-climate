@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   loadConfig,
@@ -13,7 +13,8 @@ import {
 import { mkdtemp, cp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-const root = resolve(import.meta.dirname, '..');
+import { configurationFixture } from './config-fixture.mjs';
+const root = await configurationFixture({ after });
 
 test('contexto y URLs calculadas: una ubicación canónica, referencias y snapshots antiguos compatibles', () => {
   const privateFile = resolve(root, 'fixture-context-tree.yaml');

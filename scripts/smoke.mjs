@@ -47,6 +47,9 @@ export async function smoke(origin, expected = {}, fetcher = fetch) {
   const health = await json('/api/health');
   if (health.ok !== true || health.revision !== hello.revision)
     throw new Error('Health no corresponde a la revisión del backend');
+  for (const resource of ['secrets', 'files', 'database', 'auth'])
+    if (health.resources?.[resource] !== 'OK')
+      throw new Error(`Recurso no disponible en health: ${resource}`);
   await json('/api/auth/session');
   await json('/api/unknown', 404);
   await json('/api/demo/note', 401);
@@ -88,6 +91,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     throw new Error('Uso: npm run smoke -- URL [proyecto entorno revisión]');
   await smoke(origin, project ? { project, environment, revision } : {});
   console.log(
-    'Smoke público completado: identidad/revisión coherentes y assets disponibles. Login y recursos requieren la comprobación autenticada del navegador.',
+    'Smoke público completado: identidad/revisión coherentes, recursos comprobados y assets disponibles. Login y escrituras requieren la comprobación autenticada del navegador.',
   );
 }

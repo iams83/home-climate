@@ -45,7 +45,7 @@ AWS sin catálogo muestra identificadores `tentative-*` solo en memoria. No acre
 
 YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `deployment`. La selección explícita de YAML privado/catálogo utiliza los metadatos `deployment.<destino>.<entorno>.config.privatefile` y `deployment.<destino>.<entorno>.config.resourcesfile` del almacén. **Guardar y aplicar selección** los persiste cifrados si está desbloqueado; en otro caso duran la sesión.
 
-Cada destino se aplica independientemente. Un fallo de Local no bloquea Dinahosting/AWS; los reintentos afectan a destinos pendientes. **Proceso** Dinahosting permite explorar sin conexión y muestra el error concreto y **Aplicar configuración de Dinahosting**; hasta aplicarla, deshabilita ejecución.
+Cada destino se aplica independientemente. Un fallo de Local no bloquea Dinahosting/AWS; los reintentos afectan a destinos pendientes. **Proceso** Dinahosting permite explorar sin conexión y muestra el error concreto y **Aplicar acceso SFTP**; hasta aplicarlo, deshabilita ejecución. Tener YAML válido no implica que el acceso esté aplicado en la sesión. Tras reiniciar el launcher, el navegador detecta la nueva sesión y reaplica los destinos usando el almacén desbloqueado; los sondeos normales conservan el progreso. Si falta el bloque SFTP, indica los campos necesarios. Bloquear el almacén no reaplica perfiles vacíos ni elimina la sesión SFTP ya preparada. Al desbloquearlo, reaplicar un acceso vigente idéntico conserva pasos, paquete y generación; cambiar el destino invalida el plan. Los pasos que necesitan leer el maestro siguen exigiendo su desbloqueo. Un perfil SFTP incompleto retira las credenciales y la comparación, sin eliminar el destino, el paquete ni los pasos anteriores a la conexión; un perfil válido permite retomarlos.
 
 ## SFTP por URI
 
@@ -59,11 +59,15 @@ deployment:
 
 La contraseña separada se codifica como componente URL. Credenciales interpoladas dentro de url deben estar ya codificadas. Puerto inicial 22; IPv6 entre corchetes; carpeta absoluta específica, sin raíz genérica, segmentos relativos, consulta ni fragmento.
 
-**Consultar huella SSH** obtiene la clave sin autenticar: contrastarla por un canal de confianza antes de guardarla. La conexión exige esa huella. Credenciales temporales caducan a los 30 minutos; reaplicar selección para recuperarlas. No aparecen en comandos, logs ni snapshots.
+**Consultar huella SSH** obtiene la clave sin autenticar: contrastarla por un canal de confianza antes de guardarla. La conexión exige esa huella. Las credenciales no aparecen en comandos, logs ni snapshots.
 
 ## Secretos del runtime
 
 Local/Dinahosting exigen YAML y almacén guardados para generar. Primero comprueban variables resueltas y entradas necesarias no vacías; un fallo enumera nombres y no crea archivos/clave.
+
+Dinahosting también exige el acceso SFTP aplicado en la sesión para calcular las rutas remotas. Ante `409 / SFTP_ACCESS_NOT_APPLIED`, **Generar runtime** aplica el acceso desde el almacén desbloqueado y reintenta una sola vez, antes de crear la generación o guardar su contraseña. Otros errores no se reintentan. **Aplicar acceso SFTP** está siempre visible en el detalle para recuperar la sesión manualmente. Aplicar un acceso idéntico conserva paquete y pasos. Los errores identifican la fase (configuración o sobre cifrado) y el estado HTTP; la salida de build/validación anterior puede haber terminado correctamente.
+
+Las credenciales SFTP de sesión caducan a los 30 minutos. Antes de conectar, comparar, subir o configurar Passenger, el navegador las renueva desde el almacén desbloqueado mediante una petición que conserva pasos, paquete, comparación y generación. Compara la conexión interpretada: campos vacíos/ausentes, codificaciones equivalentes de URI y relleno de huella no constituyen cambios; usuario y contraseña conservan su texto exacto tras una sola decodificación. Si se perdió el perfil de sesión, lo recupera únicamente para el destino ya seleccionado y sin cambiar las capas privadas. Los cambios reales enumeran los campos afectados, sin valores, y exigen aplicar y revisar el plan. Con el almacén bloqueado puede utilizar una sesión vigente; si ha caducado, pide desbloquear y repetir el paso. La subida mantiene la comparación que el usuario confirmó.
 
 | Salida             | Contenido                                                                                                                    |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -74,7 +78,7 @@ Local/Dinahosting exigen YAML y almacén guardados para generar. Primero comprue
 El navegador descifra/cifra el subconjunto; la contraseña maestra permanece allí. Generar asigna un UUID y fija rutas calculadas. Cambios de capas/acceso/contexto invalidan lo preparado. Cambiar secretos no altera generaciones existentes: generar otra para aplicarlos. No se reemplazan/borran generaciones anteriores.
 
 - **Local:** `.local/<entorno>/local/deployments/<UUID>/`; el YAML selecciona ese sobre, nunca el maestro. `current-runtime.json` conserva selección/rutas/huellas, sin clave. Arrancar reutiliza esa generación y entrega su clave privadamente al proceso.
-- **Dinahosting:** `<carpeta SFTP>/.local/runtime/<UUID>/`; snapshot/sobre con 0600 y verificación. `services.secrets.file` es relativo a `app.homeDir`, la carpeta vista por Passenger, y no puede salir de ella. Tras subir, **Configurar Passenger automáticamente** recibe transitoriamente la clave de generación, escribe `passenger-key.json` (0600) y su ruta en SetEnv. `start.cjs` la inyecta en el proveedor file, sin modificar process.env. El launcher no descifra el sobre ni conserva la clave en logs/estado/archivos locales. Ver [contrato de Passenger](../../docs/dinahosting.md#crear-y-publicar-el-paquete).
+- **Dinahosting:** `<carpeta SFTP>/.local/runtime/<UUID>/`; snapshot/sobre con 0600 y verificación. `services.secrets.file` es relativo a `app.homeDir`, la carpeta vista por Passenger, y no puede salir de ella. Tras subir, **Configurar Passenger automáticamente** recibe transitoriamente la clave de generación, escribe `passenger-key.json` (0600) y su ruta en SetEnv. Coloca al principio del `.htaccess` raíz reglas para bloquear código/configuración físicos antes de que Apache los sirva. `start.cjs` inyecta la clave en el proveedor file, sin modificar process.env. El launcher no descifra el sobre ni conserva la clave en logs/estado/archivos locales. Ver [contrato de Passenger](../../docs/dinahosting.md#crear-y-publicar-el-paquete).
 - **AWS:** runtime actual con Secrets Manager/CDK; la exportación de subconjuntos y versiones fijadas desde el launcher sigue pendiente.
 
 Después de preparar una generación vigente, Resultado efectivo muestra ID/rutas concretos; antes, conserva la referencia pendiente. Reiniciar/recuperar usa el ID guardado, sin crear otro.
@@ -91,13 +95,13 @@ La cabecera muestra el estado del proceso propio sin reemplazar borradores. Cerr
 
 ## Procesos y consola
 
-**Ejecutar plan** encadena pasos pendientes Local/Dinahosting y espera cada resultado; omite completados y se detiene ante fallo, desconexión o cambio de contexto. Solo una secuencia entre ambos destinos. Guardar borradores antes de iniciarla.
+**Ejecutar plan** encadena pasos pendientes Local/Dinahosting y espera cada resultado; omite completados y se detiene ante fallo, desconexión o cambio de contexto. Solo una secuencia entre ambos destinos. Las lecturas de estado simultáneas comparten una solicitud; tras cambiar de plan se exige una lectura posterior a ese cambio. Un fallo temporal al consultar Git conserva la última rama/revisión y el progreso, mostrando el error de consulta. Guardar borradores antes de iniciarla.
 
 Tareas manuales y subida SFTP pausan para revisión/confirmación y luego continúan. **Continuar plan** retoma pendientes; **Detener secuencia** deja terminar el trabajo activo sin lanzar otro. Cerrar/recargar interrumpe el encadenamiento, pero no cancela trabajos enviados.
 
 **Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. Historial hasta reiniciar el launcher; consola ANSI/TTY redimensionable. Aceptación funcional manual.
 
-Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales y la copia del paquete no es atómica. El plan automatiza configuración Passenger, pero mantenimiento, reinicio y aceptación requieren intervención. **Test** no genera runtime, publica ni reinicia. Seguir el [checklist](../../docs/deployment/dinahosting.md).
+Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales y la copia del paquete no es atómica. El plan automatiza configuración Passenger, pero mantenimiento, reinicio y aceptación requieren intervención. **Comprobar la publicación** verifica también todos los recursos sin iniciar sesión; [diagnóstico y límites](../../docs/dinahosting.md#recursos-sin-iniciar-sesión). **Test** no genera runtime, publica ni reinicia. Seguir el [checklist](../../docs/deployment/dinahosting.md).
 
 ## Gestor de secretos independiente
 

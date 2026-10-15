@@ -147,7 +147,7 @@ const definitions = {
     id: 'smoke',
     title: 'Comprobar frontend y API',
     description:
-      'Comprueba hello, health, sesión pública, errores, identidad de frontend/backend y assets. No valida login ni persistencia.',
+      'Comprueba hello, health, recursos sin login, sesión pública, errores, identidad de frontend/backend y assets. No valida login, escrituras ni persistencia.',
     command: 'smoke(URL, proyecto, entorno, revisión)',
     checks: ['Proceso propio disponible', 'Identidad esperada del build'],
   },
@@ -730,7 +730,7 @@ export function createLocalController({
         fetcher,
       );
       log(
-        'Smoke público correcto: identidad y assets coherentes. El flujo privado queda pendiente.',
+        'Smoke público correcto: recursos, identidad y assets coherentes. El flujo privado queda pendiente.',
         'success',
       );
     } else if (id === 'accept') {

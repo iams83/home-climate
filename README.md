@@ -2,7 +2,7 @@
 
 Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, documentos y secretos. El repositorio admite NeDB, DynamoDB y MySQL/MariaDB. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
 
-**Trabajo aún a medias.** Local está validado por el usuario. Dinahosting ya sirve la web en el hosting; el login y la aceptación completa de dev/main siguen pendientes. AWS tiene CDK/pipelines; el proceso del launcher y su tear down solo están diseñados. Consulta [estado y siguiente trabajo](docs/estado.md).
+**Trabajo aún a medias.** Local está validado por el usuario. Dinahosting main sirve la web con MariaDB y login Google confirmados por el usuario; falta completar su aceptación y verificar dev. AWS tiene CDK/pipelines; el proceso del launcher y su desmantelamiento solo están diseñados. Consulta [estado y siguiente trabajo](docs/estado.md).
 
 ## Inicio local
 
@@ -42,8 +42,8 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la
 
 ## Crear un proyecto desde un fork
 
-1. Elige un nombre Unix; usa **hasta 27 caracteres** si vas a desplegar en AWS. Antes de instalar o desplegar, ejecuta `node scripts/fork-name.mjs mi-proyecto`. El script sustituye el marcador `web-template-project` en los archivos de texto no ignorados, incluido el lockfile. Revisa `git diff`.
-2. Ejecuta `npm install` y `npm run check`.
+1. Elige un nombre Unix; usa **hasta 27 caracteres** si vas a desplegar en AWS. Antes de instalar o desplegar, ejecuta `node scripts/fork-name.mjs mi-proyecto`. El script sustituye el marcador `web-template-project` en los archivos de texto no ignorados, incluido el lockfile, y actualiza `project.name` en `config/base.yaml` aunque ya estuviera personalizado. Revisa `git diff`.
+2. Ejecuta `npm install`, `npm ci --prefix utils/deploy-assistant` y `npm run check`.
 3. Configura los destinos necesarios. Los únicos entornos son `dev` y `main`; producción siempre se llama `main`. Local selecciona el destino `local` y el entorno de la rama Git; Dinahosting lee el entorno guardado al compilar el paquete.
 4. Guarda configuración privada, secretos y datos fuera de Git y del paquete publicado. Cada proyecto y entorno debe utilizar su propia base de datos.
 5. Si usas AWS, completa los datos de cuenta, zona y repositorio y sigue [la preparación de las plataformas](docs/aws.md). Cada rama tiene recursos, pipeline e imágenes propios.
@@ -60,8 +60,10 @@ Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la
 | `npm run check`               | Comprueba TypeScript del asistente y ejecuta las tres suites anteriores |
 | `npm run release`             | Genera `release/node/` y `release/aws/`                                 |
 | `npm run aws:synth`           | Sintetiza cuatro stacks del entorno seleccionado; no despliega          |
-| `npm run smoke -- URL`        | Comprueba API, identidad/revisión de frontend/backend y assets          |
+| `npm run smoke -- URL`        | Comprueba API, recursos, identidad/revisión y assets                    |
 
 `npm test` omite MySQL/MariaDB externo salvo activación explícita. Las pruebas OIDC/AWS usan servicios simulados; sus límites y las comprobaciones reales necesarias están en [estado](docs/estado.md).
+
+Las suites necesitan también las dependencias independientes del launcher. Las pruebas de protocolos utilizan perfiles ficticios propios; otra prueba valida los YAML públicos versionados sin abrir proveedores ni secretos. El build del frontend comprueba TypeScript tanto de `src/` como de `vite.config.ts`.
 
 El build guarda el entorno y la revisión Git (`SHA[-dirty]`) compartidos por frontend/backend. Para comprobar una publicación concreta: `npm run smoke -- URL proyecto entorno revisión`. Consulta el [contrato de identidad y despliegue](docs/deployment/README.md#revisión-que-se-publica) para CI, paquetes sin Git y verificación en dev/main.

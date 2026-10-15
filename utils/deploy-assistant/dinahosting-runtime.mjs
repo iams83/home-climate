@@ -107,7 +107,7 @@ const definitions = {
   passenger: {
     title: 'Configurar Passenger automáticamente',
     description:
-      'Actualiza el bloque SetEnv de .htaccess con el destino, la ruta del runtime y la clave de esta generación. Conserva las directivas del hosting, protege .local y verifica la escritura antes de permitir el reinicio.',
+      'Actualiza el bloque gestionado de .htaccess con las variables del runtime y reglas que bloquean el código y configuración físicos antes de servirlos por Apache. Conserva las directivas del hosting, protege .local y verifica la escritura antes de permitir el reinicio.',
     checks: [
       'Generación publicada y vigente',
       'Almacén unificado desbloqueado',
@@ -130,8 +130,13 @@ const definitions = {
   smoke: {
     title: 'Comprobar la publicación',
     description:
-      'Comprueba la URL, la revisión exacta de frontend/backend y sus assets. Rechaza redirecciones y archivos de código/configuración públicamente accesibles.',
-    checks: ['HTTPS', 'Identidad del paquete', 'Fuentes/configuración no públicas'],
+      'Comprueba la URL, la revisión exacta de frontend/backend, sus assets y el acceso de lectura a la base de datos sin iniciar sesión en Google. Rechaza redirecciones y archivos de código/configuración públicamente accesibles.',
+    checks: [
+      'HTTPS',
+      'Identidad del paquete',
+      'Recursos disponibles sin login',
+      'Fuentes/configuración no públicas',
+    ],
     command: 'smoke · URL y revisión seleccionadas',
   },
   accept: {
@@ -249,8 +254,9 @@ export function createDinahostingController({
           : '';
     } catch {
       info = {
-        branch: 'desconocida',
-        revision: '',
+        ...info,
+        branch: info?.branch || 'desconocida',
+        revision: info?.revision || '',
         error: 'No se pudo consultar Git. Comprueba el checkout y Git en PATH.',
         root,
         node: process.versions.node,
@@ -282,6 +288,19 @@ export function createDinahostingController({
       username && password && ((!changedHost && !changedUser) || body.password)
         ? { username, password, expires: Date.now() + 30 * 60 * 1000 }
         : null;
+    if (
+      old &&
+      JSON.stringify(old.public) === JSON.stringify(publicTarget) &&
+      (!old.credentials ||
+        (old.credentials.username === credentials?.username &&
+          old.credentials.password === credentials?.password)) &&
+      old.configurationReady === (configurationReady !== false) &&
+      old.fileSecrets === (fileSecrets !== false)
+    ) {
+      old.credentials = credentials;
+      selected = publicTarget.id;
+      return;
+    }
     targets.set(publicTarget.id, { public: publicTarget, credentials });
     targets.get(publicTarget.id).configurationReady = body.configurationReady !== false;
     targets.get(publicTarget.id).fileSecrets = body.fileSecrets !== false;
@@ -303,9 +322,12 @@ export function createDinahostingController({
       reset();
     }
   }
-  function forget() {
+  function forget(environment) {
     requireIdle();
-    target().credentials = null;
+    const current = environment ? targets.get(environment) : target();
+    if (!current) return;
+    current.credentials = null;
+    if (environment && environment !== selected) return;
     for (const id of [
       'connect',
       'compare',
@@ -318,6 +340,37 @@ export function createDinahostingController({
     ])
       completed.delete(id);
     comparison = null;
+  }
+  function renewAccess(body) {
+    requireIdle();
+    const current = target();
+    if (
+      body.environment !== current.public.environment ||
+      body.host?.toLowerCase() !== current.public.host.toLowerCase() ||
+      Number(body.port) !== Number(current.public.port) ||
+      body.remoteDir !== current.public.remoteDir ||
+      body.fingerprint?.trim().replace(/=$/, '') !== current.public.fingerprint
+    )
+      throw new LocalError(
+        'Cambió el acceso SFTP. Aplica el acceso y revisa el plan de nuevo.',
+        409,
+      );
+    if (
+      typeof body.username !== 'string' ||
+      !body.username ||
+      body.username.length > 128 ||
+      /[\x00-\x1f\x7f]/.test(body.username) ||
+      typeof body.password !== 'string' ||
+      !body.password ||
+      Buffer.byteLength(body.password) > 1024 ||
+      /\x00/.test(body.password)
+    )
+      throw new LocalError('Credenciales SFTP inválidas.', 400);
+    current.credentials = {
+      username: body.username,
+      password: body.password,
+      expires: Date.now() + 30 * 60 * 1000,
+    };
   }
   function clear(environment) {
     requireIdle();
@@ -381,7 +434,7 @@ export function createDinahostingController({
     if (!t.credentials || Date.now() >= t.credentials.expires) {
       t.credentials = null;
       throw new LocalError(
-        'Introduce de nuevo las credenciales SFTP; la sesión caduca tras 30 minutos.',
+        'La sesión SFTP ha caducado o no tiene acceso. Desbloquea el almacén unificado y repite el paso para renovarla.',
       );
     }
     const client = await sftpFactory();
@@ -636,9 +689,16 @@ export function createDinahostingController({
       );
       if (smokeCheck === smoke) {
         const protectedPaths = [
+          '.local/diagnostics/auth.log',
+          '.local/diagnostics/health.log',
+          '.local/diagnostics/database.log',
           'config/base.yaml',
           'apps/backend/dist/server.js',
           'start.cjs',
+          'package.json',
+          'REVISION',
+          'ENVIRONMENT',
+          'swagger-ui/swagger-ui-bundle.js',
           '.htaccess',
         ];
         const generated = target().runtime;
@@ -653,7 +713,7 @@ export function createDinahostingController({
         await verifyProtectedPaths(checkedFetch, t.url, protectedPaths);
       }
       log(
-        'Smoke de la revisión publicada correcto. El flujo autenticado requiere aceptación manual.',
+        'Smoke de la revisión publicada y recursos correctos. Login y escrituras requieren aceptación manual.',
         'success',
       );
       return;
@@ -872,6 +932,7 @@ export function createDinahostingController({
     configurationPending,
     secrets,
     configure,
+    renewAccess,
     select,
     forget,
     clear,

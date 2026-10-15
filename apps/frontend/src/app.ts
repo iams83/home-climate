@@ -1,6 +1,8 @@
-import { LitElement, unsafeCSS } from 'lit';
+import { LitElement, unsafeCSS, html } from 'lit';
 import {
   helloSchema,
+  healthSchema,
+  type Health,
   sessionSchema,
   type Hello,
   type SessionInfo,
@@ -13,6 +15,9 @@ class TemplateApp extends LitElement {
   static styles = unsafeCSS(styles);
   static properties = {
     hello: { state: true },
+    health: { state: true },
+    healthChecking: { state: true },
+    healthUnavailable: { state: true },
     session: { state: true },
     note: { state: true },
     file: { state: true },
@@ -21,6 +26,9 @@ class TemplateApp extends LitElement {
     busy: { state: true },
   };
   private hello?: Hello;
+  private health?: Health;
+  private healthChecking = true;
+  private healthUnavailable = false;
   private session: SessionInfo = { authenticated: false };
   private note = '';
   private file = '';
@@ -49,6 +57,28 @@ class TemplateApp extends LitElement {
     return value;
   }
   private async load() {
+    await Promise.all([this.loadHealth(), this.loadApplication()]);
+  }
+  private async loadHealth() {
+    this.healthChecking = true;
+    try {
+      const response = await fetch(this.api + 'health', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
+      });
+      const health = healthSchema.parse(await response.json());
+      if (response.status !== (health.ok ? 200 : 503)) throw new Error('Estado HTTP incoherente');
+      this.health = health;
+      this.healthUnavailable = false;
+    } catch {
+      this.health = undefined;
+      this.healthUnavailable = true;
+    } finally {
+      this.healthChecking = false;
+    }
+  }
+  private async loadApplication() {
     try {
       this.hello = helloSchema.parse(await this.request('hello'));
       this.session = sessionSchema.parse(await this.request('auth/session'));
@@ -85,6 +115,30 @@ class TemplateApp extends LitElement {
       deployment: this.hello
         ? `${this.hello.environment} · ${this.hello.destination} · revisión ${this.hello.revision}`
         : '',
+      healthFailed: this.healthUnavailable || this.health?.ok === false,
+      healthSummary: this.healthChecking
+        ? 'Comprobando recursos…'
+        : this.healthUnavailable
+          ? 'No se pudo comprobar el estado de los recursos.'
+          : this.health?.ok
+            ? 'Todos los recursos están disponibles.'
+            : 'Hay recursos con errores.',
+      healthItems: this.health
+        ? Object.entries(this.health.resources).map(
+            ([resource, status]) => html`
+              <li>
+                <span
+                  >${({ secrets: 'Secretos', files: 'Ficheros', database: 'Base de datos', auth: 'Identidad' } as Record<string, string>)[resource]}</span
+                >
+                <strong class=${status === 'ERROR' ? 'resource-error' : 'resource-ok'}
+                  >${status}</strong
+                >
+              </li>
+            `,
+          )
+        : [],
+      healthChecking: this.healthChecking,
+      refreshHealth: () => void this.loadHealth(),
       docs: this.api + 'docs',
       schema: this.api + 'openapi.json',
       identity: this.session.identity
