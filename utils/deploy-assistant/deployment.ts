@@ -121,7 +121,7 @@ async function apply(destination: Destination, renew = false) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'No se pudo cargar el acceso de despliegue.');
     if (result.connection?.provider === 'sftp_copy') {
-      const resolved = resolvePreviewSecrets(result.connection, unifiedSecret);
+      const resolved = resolvePreviewSecrets(result.connection.sftp, unifiedSecret);
       if (resolved.errors.length) {
         delete values['sftp.uri'];
         resolutionError = resolved.errors.join(' ');
@@ -135,7 +135,7 @@ async function apply(destination: Destination, renew = false) {
         try {
           url = new URL(connection.url);
         } catch {
-          throw new Error('deployment.url: la URL SFTP no es válida.');
+          throw new Error('infrastructure.sftp.url: la URL SFTP no es válida.');
         }
         if (connection.password !== undefined)
           url.password = encodeURIComponent(connection.password);
@@ -158,7 +158,7 @@ async function apply(destination: Destination, renew = false) {
   if (resolutionError) throw new Error(resolutionError);
   if (destination === 'dinahosting' && applied.configured === false)
     throw new Error(
-      'Falta el acceso SFTP: define deployment.provider: sftp_copy y deployment.url en el montaje de Dinahosting.',
+      'Falta el acceso SFTP: define infrastructure.provider: sftp_copy e infrastructure.sftp.url en el montaje de Dinahosting.',
     );
   applicationErrors.delete(prefix(destination));
 }
@@ -289,7 +289,7 @@ export function renderDeploymentConfiguration(
         ]
       : []),
   ];
-  return `<section class="panel"><div class="panel-heading"><span>Selección y acceso · ${escape(destination)}</span><span>${unifiedSource().unlocked() ? 'Almacén unificado desbloqueado' : 'Almacén unificado bloqueado'}</span></div><p class="workflow-note">Configura el acceso SFTP en el bloque deployment del YAML mediante referencias al almacén unificado. Los campos antiguos permiten migrar la instalación actual.</p><form data-deployment-form="${destination}" autocomplete="off"><input type="hidden" name="context" value="${escape(state?.context || '')}" /><div class="form-grid">${fields.map(([name = '', label]) => `<div class="form-field"><label>${label}</label><input name="${name}" type="${name === 'sftp.uri' ? 'password' : 'text'}" value="${escape(values[name] || '')}" maxlength="1024" ${disabled ? 'disabled' : ''} /></div>`).join('')}</div><button class="button quiet" type="submit" ${disabled || busy ? 'disabled' : ''}>Guardar y aplicar selección</button><a class="button quiet" href="#secrets">Abrir almacén unificado</a><p class="vault-form-error" role="status">${escape(message)}</p></form></section>`;
+  return `<section class="panel"><div class="panel-heading"><span>Selección y acceso · ${escape(destination)}</span><span>${unifiedSource().unlocked() ? 'Almacén unificado desbloqueado' : 'Almacén unificado bloqueado'}</span></div><p class="workflow-note">Configura el acceso SFTP en el bloque infrastructure.sftp del YAML (infrastructure.provider: sftp_copy) mediante referencias al almacén unificado. Los campos antiguos permiten migrar la instalación actual.</p><form data-deployment-form="${destination}" autocomplete="off"><input type="hidden" name="context" value="${escape(state?.context || '')}" /><div class="form-grid">${fields.map(([name = '', label]) => `<div class="form-field"><label>${label}</label><input name="${name}" type="${name === 'sftp.uri' ? 'password' : 'text'}" value="${escape(values[name] || '')}" maxlength="1024" ${disabled ? 'disabled' : ''} /></div>`).join('')}</div><button class="button quiet" type="submit" ${disabled || busy ? 'disabled' : ''}>Guardar y aplicar selección</button><a class="button quiet" href="#secrets">Abrir almacén unificado</a><p class="vault-form-error" role="status">${escape(message)}</p></form></section>`;
 }
 export async function deploymentClick(button: HTMLButtonElement) {
   const action = button.dataset.deploymentAction;

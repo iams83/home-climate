@@ -31,16 +31,59 @@
   <div ?hidden="{{anonymous}}">
     <section>
       <h2>NoSQL · dato privado</h2>
+      <p role="status" aria-live="polite">{{noteStatus}}</p>
+      <button
+        class="secondary"
+        @click="{{retryNote}}"
+        ?hidden="{{noteRetryHidden}}"
+        ?disabled="{{busy}}"
+      >
+        Reintentar carga de la nota
+      </button>
       <label for="note">Texto guardado para tu usuario</label
-      ><textarea id="note" .value="{{note}}" @input="{{noteInput}}"></textarea
-      ><button @click="{{saveNote}}" ?disabled="{{busy}}">Guardar dato</button>
+      ><textarea
+        id="note"
+        .value="{{note}}"
+        @input="{{noteInput}}"
+        ?disabled="{{noteDisabled}}"
+      ></textarea
+      ><button @click="{{saveNote}}" ?disabled="{{noteDisabled}}">Guardar dato</button>
+      <div ?hidden="{{noteConflictHidden}}">
+        <button class="secondary" @click="{{reloadNoteConflict}}" ?disabled="{{busy}}">
+          Consultar versión actual
+        </button>
+        <div ?hidden="{{noteRemoteHidden}}">
+          <p>Versión actual guardada:</p>
+          <pre>{{noteRemote}}</pre>
+          <button class="secondary" @click="{{useRemoteNote}}" ?disabled="{{busy}}">
+            Usar la versión actual
+          </button>
+          <button class="secondary" @click="{{keepNoteDraft}}" ?disabled="{{busy}}">
+            Conservar mi texto para guardar
+          </button>
+        </div>
+      </div>
     </section>
     <section>
       <h2>Ficheros · texto privado</h2>
+      <p role="status" aria-live="polite">{{fileStatus}}</p>
+      <button
+        class="secondary"
+        @click="{{retryFile}}"
+        ?hidden="{{fileRetryHidden}}"
+        ?disabled="{{busy}}"
+      >
+        Reintentar carga del fichero
+      </button>
       <label for="file">Contenido de demo.txt</label
-      ><textarea id="file" .value="{{file}}" @input="{{fileInput}}"></textarea
-      ><button @click="{{saveFile}}" ?disabled="{{busy}}">Guardar fichero</button
-      ><button class="secondary" @click="{{deleteFile}}" ?disabled="{{busy}}">
+      ><textarea
+        id="file"
+        .value="{{file}}"
+        @input="{{fileInput}}"
+        ?disabled="{{fileDisabled}}"
+      ></textarea
+      ><button @click="{{saveFile}}" ?disabled="{{fileDisabled}}">Guardar fichero</button
+      ><button class="secondary" @click="{{deleteFile}}" ?disabled="{{fileDisabled}}">
         Eliminar fichero
       </button>
     </section>

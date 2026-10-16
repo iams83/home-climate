@@ -11,6 +11,15 @@ import markup from './app.html?raw';
 import styles from './app.css?raw';
 import { externalTemplate } from './external-template.js';
 const view = externalTemplate(markup);
+type ResourceState = 'pending' | 'loading' | 'ready' | 'error' | 'conflict';
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 class TemplateApp extends LitElement {
   static styles = unsafeCSS(styles);
   static properties = {
@@ -21,6 +30,9 @@ class TemplateApp extends LitElement {
     session: { state: true },
     note: { state: true },
     file: { state: true },
+    noteState: { state: true },
+    noteConflict: { state: true },
+    fileState: { state: true },
     notice: { state: true },
     proof: { state: true },
     busy: { state: true },
@@ -32,6 +44,9 @@ class TemplateApp extends LitElement {
   private session: SessionInfo = { authenticated: false };
   private note = '';
   private file = '';
+  private noteState: ResourceState = 'pending';
+  private noteConflict?: { text: string; revision: number };
+  private fileState: ResourceState = 'pending';
   private notice = 'Conectando con el backend…';
   private proof = '';
   private busy = false;
@@ -43,6 +58,7 @@ class TemplateApp extends LitElement {
     void this.load();
   }
   private async request(path: string, method = 'GET', body?: unknown) {
+    const session = this.session;
     const response = await fetch(this.api + path, {
       method,
       credentials: 'same-origin',
@@ -52,9 +68,27 @@ class TemplateApp extends LitElement {
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
+    if (response.status === 401 && this.session === session) this.clearSession();
     const value = await response.json();
-    if (!response.ok) throw new Error(value.error?.code ?? `HTTP ${response.status}`);
+    if (!response.ok)
+      throw new ApiError(
+        response.status === 401
+          ? 'La sesión ha caducado. Inicia sesión de nuevo.'
+          : (value.error?.code ?? `HTTP ${response.status}`),
+        response.status,
+      );
+    if (this.session !== session) throw new Error('La sesión cambió durante la operación.');
     return value;
+  }
+  private clearSession() {
+    this.session = { authenticated: false };
+    this.note = '';
+    this.file = '';
+    this.revision = 0;
+    this.noteState = 'pending';
+    this.fileState = 'pending';
+    this.noteConflict = undefined;
+    this.proof = '';
   }
   private async load() {
     await Promise.all([this.loadHealth(), this.loadApplication()]);
@@ -83,20 +117,56 @@ class TemplateApp extends LitElement {
       this.hello = helloSchema.parse(await this.request('hello'));
       this.session = sessionSchema.parse(await this.request('auth/session'));
       if (this.session.authenticated) {
-        const [note, file] = await Promise.all([
-          this.request('demo/note'),
-          this.request('demo/file'),
-        ]);
-        this.note = note.text;
-        this.revision = note.revision;
-        this.file = file.text;
+        const session = this.session;
+        const loaded = await Promise.all([this.loadDemo('note'), this.loadDemo('file')]);
+        if (this.session !== session) return;
+        if (loaded.some((ready) => !ready)) {
+          this.notice = 'Hay datos sin cargar. Reintenta su lectura antes de modificarlos.';
+          return;
+        }
       }
       this.notice = 'Comunicación lista.';
     } catch (error) {
       this.notice = `No se pudo completar la operación: ${error instanceof Error ? error.message : 'Error'}`;
     }
   }
+  private async loadDemo(resource: 'note' | 'file') {
+    const state = resource === 'note' ? 'noteState' : 'fileState';
+    const session = this.session;
+    if (this.busy || !session.authenticated || this[state] === 'loading') return false;
+    this[state] = 'loading';
+    try {
+      const value = await this.request(`demo/${resource}`);
+      if (this.session !== session) return false;
+      if (
+        typeof value.text !== 'string' ||
+        (resource === 'note' && (!Number.isSafeInteger(value.revision) || value.revision < 0))
+      )
+        throw new Error('Respuesta inválida');
+      if (resource === 'note') {
+        this.note = value.text;
+        this.revision = value.revision;
+      } else this.file = value.text;
+      this[state] = 'ready';
+      if (this.noteState === 'ready' && this.fileState === 'ready')
+        this.notice = 'Comunicación lista.';
+      return true;
+    } catch (error) {
+      if (this.session === session) this[state] = 'error';
+      else if (error instanceof ApiError && error.status === 401) this.notice = error.message;
+      return false;
+    }
+  }
+  private async demoAction(resource: 'note' | 'file', fn: () => Promise<void>) {
+    if (
+      !this.session.authenticated ||
+      (resource === 'note' ? this.noteState : this.fileState) !== 'ready'
+    )
+      return;
+    await this.action(fn);
+  }
   private async action(fn: () => Promise<void>) {
+    if (this.busy || !this.session.authenticated) return;
     this.busy = true;
     try {
       await fn();
@@ -106,6 +176,29 @@ class TemplateApp extends LitElement {
     } finally {
       this.busy = false;
     }
+  }
+  private async reloadNoteConflict() {
+    if (this.noteState !== 'conflict') return;
+    await this.action(async () => {
+      const value = await this.request('demo/note');
+      if (
+        typeof value.text !== 'string' ||
+        !Number.isSafeInteger(value.revision) ||
+        value.revision < 0
+      )
+        throw new Error('Respuesta inválida');
+      this.noteConflict = { text: value.text, revision: value.revision };
+    });
+  }
+  private resolveNoteConflict(useRemote: boolean) {
+    if (this.busy || !this.session.authenticated || !this.noteConflict) return;
+    if (useRemote) this.note = this.noteConflict.text;
+    this.revision = this.noteConflict.revision;
+    this.noteConflict = undefined;
+    this.noteState = 'ready';
+    this.notice = useRemote
+      ? 'Versión actual cargada.'
+      : 'Tu texto se conserva. Revisa la edición y pulsa Guardar dato para publicarla.';
   }
   render() {
     return view({
@@ -148,6 +241,32 @@ class TemplateApp extends LitElement {
       authenticated: this.session.authenticated,
       anonymous: !this.session.authenticated,
       busy: this.busy,
+      noteDisabled: this.busy || this.noteState !== 'ready',
+      fileDisabled: this.busy || this.fileState !== 'ready',
+      noteStatus:
+        this.noteState === 'conflict'
+          ? 'La nota cambió en otra pestaña. Tu texto se conserva; consulta la versión actual antes de decidir.'
+          : this.noteState === 'ready'
+            ? ''
+            : this.noteState === 'error'
+              ? 'No se pudo cargar la nota. Reintenta antes de editarla.'
+              : 'Cargando nota…',
+      fileStatus:
+        this.fileState === 'ready'
+          ? ''
+          : this.fileState === 'error'
+            ? 'No se pudo cargar el fichero. Reintenta antes de editarlo.'
+            : 'Cargando fichero…',
+      noteRetryHidden: this.noteState !== 'error',
+      fileRetryHidden: this.fileState !== 'error',
+      retryNote: () => void this.loadDemo('note'),
+      noteConflictHidden: this.noteState !== 'conflict',
+      noteRemoteHidden: !this.noteConflict,
+      noteRemote: this.noteConflict?.text ?? '',
+      reloadNoteConflict: () => void this.reloadNoteConflict(),
+      useRemoteNote: () => this.resolveNoteConflict(true),
+      keepNoteDraft: () => this.resolveNoteConflict(false),
+      retryFile: () => void this.loadDemo('file'),
       note: this.note,
       file: this.file,
       notice: this.notice,
@@ -159,19 +278,27 @@ class TemplateApp extends LitElement {
         this.file = (e.target as HTMLTextAreaElement).value;
       },
       saveNote: () =>
-        void this.action(async () => {
-          const result = await this.request('demo/note', 'PUT', {
-            text: this.note,
-            expectedRevision: this.revision,
-          });
-          this.revision = result.revision;
+        void this.demoAction('note', async () => {
+          try {
+            const result = await this.request('demo/note', 'PUT', {
+              text: this.note,
+              expectedRevision: this.revision,
+            });
+            this.revision = result.revision;
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 409) {
+              this.noteState = 'conflict';
+              this.noteConflict = undefined;
+            }
+            throw error;
+          }
         }),
       saveFile: () =>
-        void this.action(async () => {
+        void this.demoAction('file', async () => {
           await this.request('demo/file', 'PUT', { text: this.file });
         }),
       deleteFile: () =>
-        void this.action(async () => {
+        void this.demoAction('file', async () => {
           await this.request('demo/file', 'DELETE');
           this.file = '';
         }),
@@ -183,10 +310,7 @@ class TemplateApp extends LitElement {
       logout: () =>
         void this.action(async () => {
           await this.request('auth/logout', 'POST');
-          this.session = { authenticated: false };
-          this.note = '';
-          this.file = '';
-          this.proof = '';
+          this.clearSession();
         }),
     });
   }

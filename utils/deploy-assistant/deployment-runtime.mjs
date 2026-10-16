@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { LocalError, publicEnvironment } from './local-runtime.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
+import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
 
 const exec = promisify(execFile);
 export const deploymentEnvironment = (branch) =>
@@ -123,7 +124,7 @@ export function createGitManager({ root, env, guard = () => {} }) {
           untracked: lines.filter((line) => line.startsWith('??')).length,
         },
         context: createHash('sha256')
-          .update(JSON.stringify([branch, sha, status]))
+          .update(JSON.stringify([branch, sha, status, sourceFingerprint(root)]))
           .digest('hex'),
       };
     } catch {

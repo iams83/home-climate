@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import {
   loadBuildConfig,
   loadConfig,
   loadAwsDeployment,
   publicConfig,
+  secretNames,
 } from '../packages/config/dist/index.js';
 
 // Validate the versioned public installation as well as the isolated protocol fixtures.
@@ -49,5 +51,26 @@ test('perfiles versionados: configuración válida y dominio AWS derivado del pr
       assert.equal(config.deployment.environment, environment);
       assert.equal(config.deployment.destination, destination);
     }
+  }
+});
+
+test('guías: las entradas de HMAC de los ejemplos coinciden con los perfiles públicos', async () => {
+  const rootDir = resolve(import.meta.dirname, '..');
+  const guide = await readFile(resolve(rootDir, 'docs/desarrollo-local.md'), 'utf8');
+  const example = JSON.parse(guide.match(/```json\s*([\s\S]*?)```/)[1]);
+  const powershell = guide.match(/\$entradas = @\{([\s\S]*?)\n\}/)[1];
+  const local = loadConfig({ rootDir, environment: 'dev', destination: 'local', env: {} });
+  for (const name of [
+    ...secretNames(local.services.auth.clientSecret),
+    ...secretNames(local.demo.signingSecret),
+  ]) {
+    assert.ok(Object.hasOwn(example, name), `Falta ${name} en el JSON de entrada`);
+    assert.ok(powershell.includes(`'${name}'`), `Falta ${name} en la entrada PowerShell`);
+  }
+  const remoteGuide = await readFile(resolve(rootDir, 'docs/dinahosting.md'), 'utf8');
+  for (const environment of ['dev', 'main']) {
+    const remote = loadConfig({ rootDir, environment, destination: 'dinahosting', env: {} });
+    for (const name of secretNames(remote.demo.signingSecret))
+      assert.ok(remoteGuide.includes('`' + name + '`'), `Falta ${name} en la tabla Dinahosting`);
   }
 });

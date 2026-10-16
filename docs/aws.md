@@ -6,88 +6,9 @@ Para ejecutar preparación, primera publicación y actualizaciones en orden, sig
 
 En el [asistente](../utils/deploy-assistant/README.md), AWS comparte el editor YAML y el almacén unificado de secretos locales. Su configuración selecciona dev/main desde Git. YAML privado y catálogo son ficheros locales; sin catálogo real, la mezcla es tentativa, con recursos ilustrativos solo en memoria. Los campos CLI/SSO, rol y sesión siguen siendo provisionales: el proceso y la publicación a Secrets Manager todavía no conectan a AWS. Cuenta, región, zona y repositorio permanecen en YAML.
 
-## Diseño del proceso AWS del launcher
+Instalación/actualización empiezan comprobando **Git local real**: limpio continúa; con cambios exige aceptar que la versión podría no ser trazable, incluso al saltar ese paso. El historial distingue **Git comprobado** de **Simulado/Omitido · simulación**. Ningún paso conecta a AWS. El [contrato común](deployment/README.md#revisión-que-se-publica) define consentimiento y cancelación. CodePipeline publica commits de la rama remota; los cambios locales deben llegar a ella para desplegarse.
 
-**Pendiente de implementación.** El launcher actual simula el proceso AWS; CDK y CodePipeline sí están implementados. La vista ofrecerá **Aprovisionamiento**, **Actualización**, **Test** y **Desmantelamiento**, acreditando cada paso por su resultado real.
-
-El aprovisionamiento creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se aceptará dev antes de publicar main. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
-
-### Etapas de aprovisionamiento
-
-| Etapa            | Operación y condición para continuar                                                                        |
-| ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| 1. Identidad     | Perfil CLI/SSO y rol opcional; STS confirma cuenta/región del YAML y sesión utilizable                      |
-| 2. Configuración | Proyecto, dominio y repositorio sin marcadores; commit limpio disponible en la rama remota del entorno      |
-| 3. Dependencias  | Node, lockfile, AWS CLI y CDK; Docker local solo para la vía manual                                         |
-| 4. Plan          | Pruebas, síntesis y diff por stack/región; toolkit principal/us-east-1 y recursos compartidos identificados |
-| 5. Plataforma    | aws:platform crea ECR, roles, builds, artefactos y pipeline; esperar CloudFormation                         |
-| 6. Conexión Git  | Autorizar CodeConnections en consola si falta; esperar AVAILABLE                                            |
-| 7. Ejecución     | Identificar ejecución y SHA exactos; adoptar la iniciada por platform si coincide                           |
-| 8. Recursos      | Seguir Source → Tools → Foundation; obtener datos, identidad, certificado y catálogo reales                 |
-| 9. Runtime       | Preparar snapshot y subconjunto de secretos si no existe una generación compatible                          |
-| 10. Build        | Application construye imagen linux/amd64 y frontend con el mismo SHA, sin secretos                          |
-| 11. Publicación  | Comprobar generación compatible; Publish despliega, sincroniza e invalida CloudFront                        |
-| 12. Smoke        | Verificar URL/HTTPS, proyecto, entorno, SHA, assets y comportamiento API                                    |
-| 13. Aceptación   | Cognito, nota, fichero, HMAC, persistencia, recuperación y aislamiento reales                               |
-
-Runtime y Build pueden solaparse tras Foundation; ambos deben terminar antes de Publish. No se duplicarán ejecuciones ni se adoptará otra revisión silenciosamente. En AWS, una rama local distinta de main no demuestra que su commit esté en la rama remota dev.
-
-**Actualización** sigue el pipeline existente. Solo incorpora revisión/despliegue de platform cuando cambian plataforma, IAM o toolsVersion. Código ordinario reutiliza secretos compatibles; cambios de referencias o valores requieren una generación nueva.
-
-**Test** verifica configuración, identidad y recursos existentes, smoke de la revisión publicada y aceptación manual. No crea recursos, publica secretos ni inicia ejecuciones; obtiene el SHA esperado de la publicación, sin presuponer el HEAD local.
-
-### Runtime y fuente de secretos
-
-El almacén unificado alimentará las generaciones AWS con las mismas dependencias de runtime que Local/Dinahosting, incluidas referencias en strings y nombres antiguos Google/MySQL/demo; se excluye el acceso de publicación. Secrets Manager cifra el subconjunto y Lambda lo consulta mediante IAM, sin sobre file ni contraseña de apertura.
-
-El navegador seleccionará entradas del almacén desbloqueado y guardado. Un worker local dedicado recibirá únicamente ese subconjunto en memoria y lo enviará mediante SDK a un ARN validado para cuenta/región/proyecto/entorno. No recibirá la clave maestra ni el almacén completo; no habrá valores en argumentos, variables de build, archivos temporales, logs, errores, CloudFormation ni artefactos. AWS usará la cadena de credenciales del perfil/SSO, sin guardarlas como secretos de aplicación.
-
-Cada preparación creará una versión pendiente con generación e idempotencia; un manifiesto sin valores conservará ARN, versión, nombres y revisión/configuración. Publish comprobará compatibilidad con el commit y fijará versionId en WEB_TEMPLATE_RUNTIME_CONFIGURATION. Actualmente AwsSecrets consulta AWSCURRENT: hace falta ampliar esquema/proveedor para [leer una versión concreta](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html).
-
-La [escritura con ClientRequestToken](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html) permitirá reconciliar resultados ambiguos sin generar versiones en cada reintento. Publish coordinará promoción y registro; se conservarán las versiones necesarias para rollback con retención acotada. Preparar valores nuevos no alterará el runtime publicado. Foundation creará el contenedor, dejando de generar demo.signingKey en este flujo; las instalaciones antiguas que usan AWSCURRENT necesitan transición explícita.
-
-Entre Application y Publish se añadirá una comprobación real: con generación compatible continúa automáticamente; si falta, falla indicando los nombres pendientes, sin desplegar application. Tras preparar secretos se reintenta esa etapa de la misma ejecución. No habrá aprobación manual por commit ni una pausa ficticia dependiente del navegador.
-
-### Desmantelamiento
-
-Retirará dev, main o ambos mediante inventarios independientes. Excluye almacén local, zona Route 53, toolkit CDK y conexiones Git externas compartidas. Una CodeConnection propia creada por platform sí se retira.
-
-| Modalidad                           | Resultado                                                                                                                                                                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Conservar datos**, predeterminada | Eliminar stacks/servicios de ejecución y conservar recursos Retain: datos, usuarios, secreto, imágenes, artefactos, logs y certificado. Enumerar identificadores y costes restantes                                |
-| **Eliminar recursos y datos**       | Además, eliminar los retenidos aprobados, incluidas versiones/marcadores de buckets e imágenes ECR. Programar el secreto para eliminación con periodo de recuperación; distinguir eliminación completa y pendiente |
-
-Secuencia:
-
-1. Consultar STS, stacks, IDs físicos, pertenencia, dependencias y ejecuciones, sin leer secretos.
-2. Presentar y confirmar un plan concreto de cuenta/proyecto/entornos, modalidad y recursos a eliminar/conservar. Para eliminar datos, indicar pérdida y copias externas.
-3. Desactivar disparadores y bloquear transiciones; detener ejecuciones activas/en espera y esperar CodeBuild/CloudFormation. Refrescar el inventario dentro del alcance confirmado.
-4. Retirar application y esperar eliminación de CloudFront, API, Lambda y DNS propios.
-5. Retirar foundation/certificate respetando Retain.
-6. Retirar platform al final, manteniendo los roles de las otras capas hasta terminar.
-7. Conservar los retenidos o eliminar exclusivamente los aprobados usando una identidad externa que sobreviva a platform.
-8. Verificar eliminados, conservados, pendientes y fallidos; no declarar retirada completa con operaciones activas.
-
-Consultar/preparar planes es de lectura. La confirmación precede a la primera modificación remota; cambios que amplíen el alcance requieren revisión. No se borran recursos por prefijo solamente. Si hay un fallo, se reanuda desde el estado real y no se reactivan publicaciones automáticamente.
-
-Se usará [Stop and wait](https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-stop.html), comprobando también los servicios subyacentes; abandonar no espera sus acciones. [Retain conserva recursos al eliminar stacks](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html): reinstalar exige importación/reconciliación, no recrear nombres ocupados. Conservar Cognito no conserva necesariamente cliente/dominio; se registran para reconstruirlos. La [eliminación programada del secreto](https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_delete-secret.html) también debe resolverse antes de reutilizar su nombre. La retirada no cambia permanentemente las políticas de retención de las instalaciones normales.
-
-### Estado, recuperación y fases de implementación
-
-La cabecera mostrará entorno, cuenta/región, URL, SHA esperado/publicado y ejecución. Estados: pendiente, listo, ejecutando, esperando acción externa, completado y fallido. Sesión caducada, referencia ausente y error de stack/pipeline nunca se acreditan como completados. Cambiar cuenta/configuración/entorno/generación/SHA invalida planes afectados.
-
-Se persistirán solo identificadores públicos y resultados saneados para retomar seguimiento tras reiniciar el launcher. Cerrar el navegador no cancela AWS; dejar de seguir y detener una ejecución son acciones distintas. Recuperar una publicación requiere imagen, frontend, snapshot y versión de secretos coherentes; no revierte datos/foundation.
-
-Orden de implementación:
-
-1. Controlador y vista de las cuatro operaciones; planes/estados y pruebas simuladas; sin credenciales se explora con ejecución deshabilitada.
-2. Identidad, configuración, toolkit, síntesis y diff; consultas acotadas a cuenta/proyecto/entorno.
-3. Plataforma, autorización Git y seguimiento/reintento por SHA.
-4. Generaciones en Secrets Manager, permisos y control previo a Publish.
-5. Desmantelamiento con inventario, detención, retención/eliminación y recuperación parcial.
-6. Smoke/aceptación real dev, después main y coexistencia. Probar retirada/reinstalación con datos ficticios antes de eliminar datos reales.
-
-Pruebas: cuenta o rama incorrecta, cambios de plan, conexión pendiente, fallos de stacks/pipeline, resultados ambiguos, referencias ausentes, aislamiento, ausencia de secretos en salidas, catálogos sintéticos rechazados y recursos compartidos protegidos. Este diseño no modifica todavía los stacks/scripts ni añade un comando de retirada.
+Para operar lo implementado, sigue [preparación del fork y de la cuenta](#preparación-del-fork-y-de-la-cuenta), [comandos](#comandos) y [recuperación](#permisos-recuperación-y-retirada). El [diseño del launcher](#diseño-del-proceso-aws-del-launcher), al final de esta guía, recoge el trabajo pendiente.
 
 ## Preparación del fork y de la cuenta
 
@@ -182,6 +103,92 @@ Al cambiar permisos o límites, actualiza platform de cada entorno afectado ante
 
 Los recursos persistentes y ECR tienen Retain. Eliminar un stack no borra sus datos y tampoco elimina la zona/toolkit. Para reconstruir stacks retirados con recursos retenidos, utiliza importación/reconciliación de CloudFormation; no intentes recrear el mismo nombre sin inventario previo. Los clientes/dominios Cognito, rutas y distribución son configuración de aplicación que habrá que recuperar junto al pool.
 
+La política HTTPS del bucket de ficheros también tiene Retain al eliminar o reemplazar foundation. Así se conserva su protección junto a los datos y CloudFormation no necesita eliminar esa política con el rol de ejecución. Retirar los datos y su política requiere el inventario y la identidad externa de la modalidad de eliminación completa; no se amplían los permisos del runtime ni se elimina esa protección al conservar datos.
+
 Para rollback conserva el SHA de imagen y artefacto frontend del mismo commit, redepliega application y vuelve a publicar ese frontend. Si también cambió infraestructura, revisa primero el diff: volver a una revisión de aplicación no revierte por sí solo los cambios persistentes. No hay migraciones automáticas entre proveedores.
 
 Tras publicar, comprueba en navegador login, nota, fichero y HMAC; verifica persistencia, aislamiento dev/main y recuperación de una revisión coherente. Registra la evidencia y las comprobaciones de coexistencia/IAM en [estado](estado.md).
+
+## Diseño del proceso AWS del launcher
+
+**Pendiente de implementación.** El launcher actual simula el proceso AWS; CDK y CodePipeline sí están implementados. La vista ofrecerá **Aprovisionamiento**, **Actualización**, **Test** y **Desmantelamiento**, acreditando cada paso por su resultado real.
+
+El aprovisionamiento creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se aceptará dev antes de publicar main. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
+
+### Etapas de aprovisionamiento
+
+| Etapa            | Operación y condición para continuar                                                                        |
+| ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| 0. Git local     | Comprobación inicial ya implementada: limpio continúa; cambios requieren consentimiento vigente             |
+| 1. Identidad     | Perfil CLI/SSO y rol opcional; STS confirma cuenta/región del YAML y sesión utilizable                      |
+| 2. Configuración | Proyecto, dominio y repositorio sin marcadores; commit limpio disponible en la rama remota del entorno      |
+| 3. Dependencias  | Node, lockfile, AWS CLI y CDK; Docker local solo para la vía manual                                         |
+| 4. Plan          | Pruebas, síntesis y diff por stack/región; toolkit principal/us-east-1 y recursos compartidos identificados |
+| 5. Plataforma    | aws:platform crea ECR, roles, builds, artefactos y pipeline; esperar CloudFormation                         |
+| 6. Conexión Git  | Autorizar CodeConnections en consola si falta; esperar AVAILABLE                                            |
+| 7. Ejecución     | Identificar ejecución y SHA exactos; adoptar la iniciada por platform si coincide                           |
+| 8. Recursos      | Seguir Source → Tools → Foundation; obtener datos, identidad, certificado y catálogo reales                 |
+| 9. Runtime       | Preparar snapshot y subconjunto de secretos si no existe una generación compatible                          |
+| 10. Build        | Application construye imagen linux/amd64 y frontend con el mismo SHA, sin secretos                          |
+| 11. Publicación  | Comprobar generación compatible; Publish despliega, sincroniza e invalida CloudFront                        |
+| 12. Smoke        | Verificar URL/HTTPS, proyecto, entorno, SHA, assets y comportamiento API                                    |
+| 13. Aceptación   | Cognito, nota, fichero, HMAC, persistencia, recuperación y aislamiento reales                               |
+
+Runtime y Build pueden solaparse tras Foundation; ambos deben terminar antes de Publish. No se duplicarán ejecuciones ni se adoptará otra revisión silenciosamente. En AWS, una rama local distinta de main no demuestra que su commit esté en la rama remota dev.
+
+**Actualización** sigue el pipeline existente. Solo incorpora revisión/despliegue de platform cuando cambian plataforma, IAM o toolsVersion. Código ordinario reutiliza secretos compatibles; cambios de referencias o valores requieren una generación nueva.
+
+**Test** verifica configuración, identidad y recursos existentes, smoke de la revisión publicada y aceptación manual. No crea recursos, publica secretos ni inicia ejecuciones; obtiene el SHA esperado de la publicación, sin presuponer el HEAD local.
+
+### Runtime y fuente de secretos
+
+El almacén unificado alimentará las generaciones AWS con las mismas dependencias de runtime que Local/Dinahosting, incluidas referencias en strings y nombres antiguos Google/MySQL/demo; se excluye el acceso de publicación. Secrets Manager cifra el subconjunto y Lambda lo consulta mediante IAM, sin sobre file ni contraseña de apertura.
+
+El navegador seleccionará entradas del almacén desbloqueado y guardado. Un worker local dedicado recibirá únicamente ese subconjunto en memoria y lo enviará mediante SDK a un ARN validado para cuenta/región/proyecto/entorno. No recibirá la clave maestra ni el almacén completo; no habrá valores en argumentos, variables de build, archivos temporales, logs, errores, CloudFormation ni artefactos. AWS usará la cadena de credenciales del perfil/SSO, sin guardarlas como secretos de aplicación.
+
+Cada preparación creará una versión pendiente con generación e idempotencia; un manifiesto sin valores conservará ARN, versión, nombres y revisión/configuración. Publish comprobará compatibilidad con el commit y fijará versionId en WEB_TEMPLATE_RUNTIME_CONFIGURATION. Actualmente AwsSecrets consulta AWSCURRENT: hace falta ampliar esquema/proveedor para [leer una versión concreta](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html).
+
+La [escritura con ClientRequestToken](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html) permitirá reconciliar resultados ambiguos sin generar versiones en cada reintento. Publish coordinará promoción y registro; se conservarán las versiones necesarias para rollback con retención acotada. Preparar valores nuevos no alterará el runtime publicado. Foundation creará el contenedor, dejando de generar demo.signingKey en este flujo; las instalaciones antiguas que usan AWSCURRENT necesitan transición explícita.
+
+Entre Application y Publish se añadirá una comprobación real: con generación compatible continúa automáticamente; si falta, falla indicando los nombres pendientes, sin desplegar application. Tras preparar secretos se reintenta esa etapa de la misma ejecución. No habrá aprobación manual por commit ni una pausa ficticia dependiente del navegador.
+
+### Desmantelamiento
+
+Retirará dev, main o ambos mediante inventarios independientes. Excluye almacén local, zona Route 53, toolkit CDK y conexiones Git externas compartidas. Una CodeConnection propia creada por platform sí se retira.
+
+| Modalidad                           | Resultado                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Conservar datos**, predeterminada | Eliminar stacks/servicios de ejecución y conservar recursos Retain: datos, usuarios, secreto, imágenes, artefactos, logs y certificado. Enumerar identificadores y costes restantes                                |
+| **Eliminar recursos y datos**       | Además, eliminar los retenidos aprobados, incluidas versiones/marcadores de buckets e imágenes ECR. Programar el secreto para eliminación con periodo de recuperación; distinguir eliminación completa y pendiente |
+
+Secuencia:
+
+1. Consultar STS, stacks, IDs físicos, pertenencia, dependencias y ejecuciones, sin leer secretos.
+2. Presentar y confirmar un plan concreto de cuenta/proyecto/entornos, modalidad y recursos a eliminar/conservar. Para eliminar datos, indicar pérdida y copias externas.
+3. Desactivar disparadores y bloquear transiciones; detener ejecuciones activas/en espera y esperar CodeBuild/CloudFormation. Refrescar el inventario dentro del alcance confirmado.
+4. Retirar application y esperar eliminación de CloudFront, API, Lambda y DNS propios.
+5. Retirar foundation/certificate respetando Retain.
+6. Retirar platform al final, manteniendo los roles de las otras capas hasta terminar.
+7. Conservar los retenidos o eliminar exclusivamente los aprobados usando una identidad externa que sobreviva a platform.
+8. Verificar eliminados, conservados, pendientes y fallidos; no declarar retirada completa con operaciones activas.
+
+Consultar/preparar planes es de lectura. La confirmación precede a la primera modificación remota; cambios que amplíen el alcance requieren revisión. No se borran recursos por prefijo solamente. Si hay un fallo, se reanuda desde el estado real y no se reactivan publicaciones automáticamente.
+
+Se usará [Stop and wait](https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-stop.html), comprobando también los servicios subyacentes; abandonar no espera sus acciones. [Retain conserva recursos al eliminar stacks](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html): reinstalar exige importación/reconciliación, no recrear nombres ocupados. Conservar Cognito no conserva necesariamente cliente/dominio; se registran para reconstruirlos. La [eliminación programada del secreto](https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_delete-secret.html) también debe resolverse antes de reutilizar su nombre. La retirada no cambia permanentemente las políticas de retención de las instalaciones normales.
+
+### Estado, recuperación y fases de implementación
+
+La cabecera mostrará entorno, cuenta/región, URL, SHA esperado/publicado y ejecución. Estados: pendiente, listo, ejecutando, esperando acción externa, completado y fallido. Sesión caducada, referencia ausente y error de stack/pipeline nunca se acreditan como completados. Cambiar cuenta/configuración/entorno/generación/SHA invalida planes afectados.
+
+Se persistirán solo identificadores públicos y resultados saneados para retomar seguimiento tras reiniciar el launcher. Cerrar el navegador no cancela AWS; dejar de seguir y detener una ejecución son acciones distintas. Recuperar una publicación requiere imagen, frontend, snapshot y versión de secretos coherentes; no revierte datos/foundation.
+
+Orden de implementación:
+
+1. Controlador y vista de las cuatro operaciones; planes/estados y pruebas simuladas; sin credenciales se explora con ejecución deshabilitada.
+2. Identidad, configuración, toolkit, síntesis y diff; consultas acotadas a cuenta/proyecto/entorno.
+3. Plataforma, autorización Git y seguimiento/reintento por SHA.
+4. Generaciones en Secrets Manager, permisos y control previo a Publish.
+5. Desmantelamiento con inventario, detención, retención/eliminación y recuperación parcial.
+6. Smoke/aceptación real dev, después main y coexistencia. Probar retirada/reinstalación con datos ficticios antes de eliminar datos reales.
+
+Pruebas: cuenta o rama incorrecta, cambios de plan, conexión pendiente, fallos de stacks/pipeline, resultados ambiguos, referencias ausentes, aislamiento, ausencia de secretos en salidas, catálogos sintéticos rechazados y recursos compartidos protegidos. Este diseño no modifica todavía los stacks/scripts ni añade un comando de retirada.

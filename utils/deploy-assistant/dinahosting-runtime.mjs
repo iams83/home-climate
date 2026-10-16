@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolve } from 'node:path';
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { digest } from './yaml-files.mjs';
 import { LocalError, publicEnvironment, gitCheckout, npmCli } from './local-runtime.mjs';
 import { createTerminalJournal, runPtyCommand, terminalDimensions } from './terminal-runtime.mjs';
@@ -22,8 +22,16 @@ import { deploymentEnvironment } from './deployment-runtime.mjs';
 import { readRemoteYaml, saveRemoteYaml } from './yaml-files.mjs';
 import { validateEnvelope } from './local-secrets.mjs';
 import { configurePassenger, verifyProtectedPaths } from './passenger-runtime.mjs';
+import { inventoryRemoval, removeInventory, removalRoot } from './sftp-removal.mjs';
+import {
+  gitCleanStep,
+  gitCleanReview,
+  needsGitConfirmation,
+  dirtyGitWarning,
+} from './git-clean-check.mjs';
 const exec = promisify(execFile);
 const definitions = {
+  'git-clean': gitCleanStep,
   prepare: {
     title: 'Comprobar checkout y destino',
     description:
@@ -147,9 +155,57 @@ const definitions = {
     command: 'Navegador · login → datos → reinicio',
     manual: true,
   },
+  retire: {
+    title: 'Detener Passenger y conservar las copias',
+    description:
+      'Detén la aplicación Passenger desde el panel antes de borrar. Conserva fuera de la carpeta SFTP las copias que necesites del paquete, datos, base de datos y generaciones de secretos. Se eliminará todo el contenido de esta carpeta, incluidos archivos ocultos y datos privados.',
+    checks: [
+      'Passenger detenido',
+      'Carpeta exclusiva de esta instalación',
+      'Copias conservadas fuera del destino',
+    ],
+    command: 'Panel Dinahosting · detener aplicación y revisar copias',
+    manual: true,
+  },
+  inventory: {
+    title: 'Enumerar todo el contenido SFTP',
+    description:
+      'Lista los ficheros, enlaces y subcarpetas de la carpeta seleccionada, incluidos .local y archivos ocultos. Solo consulta nombres y metadatos, sin leer contenidos. Revisa el inventario completo antes de confirmar el borrado.',
+    checks: [
+      'Destino y entorno correctos',
+      'Inventario completo sin descargar archivos',
+      'Enlaces sin seguir su destino',
+    ],
+    command: 'SFTP · list · lstat',
+  },
+  remove: {
+    title: 'Borrar el contenido SFTP',
+    description:
+      'Borra definitivamente las entradas del inventario confirmado, una a una, con las carpetas después de sus hijos. Incluye datos, secretos remotos, generaciones y archivos adicionales. La carpeta raíz se conserva vacía. Si cambia el inventario o falla una operación, vuelve a enumerar lo que queda y confirma de nuevo.',
+    checks: [
+      'Inventario revisado y confirmado',
+      'Passenger sigue detenido',
+      'Borrado irreversible y secuencial',
+    ],
+    command: 'SFTP · delete por fichero/enlace · rmdir no recursivo por carpeta',
+  },
+  cleanup: {
+    title: 'Retirar los recursos del panel',
+    description:
+      'El contenido SFTP ya está eliminado. Puedes borrar la aplicación Node/Passenger y su carpeta vacía desde Dinahosting; eliminar la base de datos y el usuario SQL exclusivos de esta instalación; retirar el subdominio, DNS/TLS y accesos SFTP exclusivos si ya no se usan; y quitar el retorno OAuth de este entorno en Google. Conserva los recursos compartidos con otras instalaciones. Revisa las copias y retira manualmente los datos en rutas externas y las entradas locales del almacén que ya no necesites.',
+    checks: [
+      'Aplicación Passenger retirada',
+      'Base de datos y usuario exclusivos retirados',
+      'Dominios, OAuth y accesos exclusivos revisados',
+      'Rutas externas y secretos locales revisados',
+    ],
+    command: 'Panel Dinahosting · base de datos · Google · almacén local',
+    manual: true,
+  },
 };
 const plans = {
   install: [
+    'git-clean',
     'prepare',
     'dependencies',
     'build',
@@ -166,6 +222,7 @@ const plans = {
     'accept',
   ],
   update: [
+    'git-clean',
     'prepare',
     'build',
     'config',
@@ -181,6 +238,7 @@ const plans = {
     'accept',
   ],
   test: ['prepare', 'build', 'config', 'connect', 'compare', 'smoke', 'accept'],
+  uninstall: ['prepare', 'retire', 'connect', 'inventory', 'remove', 'cleanup'],
 };
 export function createDinahostingController({
   root,
@@ -191,6 +249,7 @@ export function createDinahostingController({
   manifestReader = packageManifest,
   configReader,
   verifyRuntime,
+  onRemoval = () => {},
   smokeCheck = smoke,
   guard = () => {},
   allowHttp = false,
@@ -209,7 +268,8 @@ export function createDinahostingController({
     info = null,
     artifact = null,
     config = null,
-    comparison = null;
+    comparison = null,
+    removal = null;
   let logs = [],
     history = [],
     closing = false,
@@ -235,12 +295,12 @@ export function createDinahostingController({
   };
   const reset = () => {
     completed.clear();
-    artifact = config = comparison = job = progress = null;
+    artifact = config = comparison = removal = job = progress = null;
   };
   async function refresh() {
     try {
       const next = await checkout(root, safeEnv);
-      if (info && (next.branch !== info.branch || next.revision !== info.revision)) {
+      if (info && gitCleanReview(next) !== gitCleanReview(info)) {
         const runningJob = active() ? job : null;
         reset();
         for (const target of targets.values()) delete target.runtime;
@@ -340,6 +400,8 @@ export function createDinahostingController({
     ])
       completed.delete(id);
     comparison = null;
+    removal = null;
+    for (const id of ['inventory', 'remove', 'cleanup']) completed.delete(id);
   }
   function renewAccess(body) {
     requireIdle();
@@ -452,7 +514,7 @@ export function createDinahostingController({
     } catch (error) {
       if (error instanceof LocalError) throw error;
       throw new LocalError(
-        'La operación SFTP falló. Comprueba huella SSH, acceso, ruta, permisos y conexión. Mantén el sitio detenido si la copia no terminó.',
+        'La operación SFTP falló. Comprueba huella SSH, acceso, ruta, permisos y conexión. Mantén el sitio detenido si la operación no terminó.',
       );
     } finally {
       clearTimeout(timeout);
@@ -461,6 +523,13 @@ export function createDinahostingController({
     }
   }
   async function manifest() {
+    if (
+      info.fingerprint !== undefined &&
+      (
+        await readFile(resolve(root, '.generated/SOURCE_FINGERPRINT'), 'utf8').catch(() => '')
+      ).trim() !== info.fingerprint
+    )
+      throw new LocalError('Las fuentes no corresponden al build. Vuelve a construir.');
     return manifestReader(root, {
       environment: target().public.environment,
       revision: info.revision,
@@ -469,7 +538,7 @@ export function createDinahostingController({
   async function perform(id, body) {
     await refresh();
     const t = target().public;
-    if (id !== 'probe' && !target().configurationReady)
+    if (id !== 'probe' && processKind !== 'uninstall' && !target().configurationReady)
       throw new LocalError(
         'Carga y valida todas las capas en Configuración antes de ejecutar el proceso.',
       );
@@ -494,7 +563,92 @@ export function createDinahostingController({
       throw new LocalError(
         'Comprueba Node y Git: la rama del checkout debe coincidir con la instalación seleccionada.',
       );
+    if (processSteps().includes('git-clean') && id !== 'git-clean' && !completed.has('git-clean'))
+      throw new LocalError('Completa primero la comprobación de Git.');
+    if (id === 'git-clean') {
+      if (needsGitConfirmation(info, body)) throw new LocalError(dirtyGitWarning);
+      log(
+        info.dirty
+          ? 'Usuario: continuar con cambios Git; la versión podría no ser trazable.'
+          : 'Git limpio. Se puede continuar.',
+        'success',
+      );
+      return;
+    }
     if (id === 'prepare') return;
+    if (processKind === 'uninstall') {
+      if (id === 'retire' || id === 'cleanup') {
+        if (body.confirmation !== 'confirmed')
+          throw new LocalError('Revisa las tareas manuales y confirma antes de continuar.');
+        return;
+      }
+      removalRoot(t.remoteDir);
+      for (const other of targets.values())
+        if (
+          other.public.id !== t.id &&
+          other.public.host.toLowerCase() === t.host.toLowerCase() &&
+          other.public.port === t.port &&
+          (other.public.remoteDir === t.remoteDir ||
+            other.public.remoteDir.startsWith(t.remoteDir + '/') ||
+            t.remoteDir.startsWith(other.public.remoteDir + '/'))
+        )
+          throw new LocalError(
+            'La carpeta SFTP se solapa con otra instalación configurada. Se bloquea la desinstalación.',
+          );
+      if (id === 'connect') {
+        await withSftp(async (client) => {
+          // The inventory step will also verify all ancestors without following links.
+          if ((await client.exists(t.remoteDir)) !== 'd')
+            throw new LocalError(
+              'La carpeta SFTP de la aplicación debe existir y ser un directorio.',
+            );
+        });
+        return;
+      }
+      if (id === 'inventory') {
+        const entries = await withSftp((client) => inventoryRemoval(client, t.remoteDir));
+        removal = {
+          id: randomUUID(),
+          root: t.remoteDir,
+          entries,
+          removed: new Set(),
+          usable: true,
+        };
+        log(
+          `Inventario preparado: ${entries.length} entradas en ${t.remoteDir}. Revisa la lista completa antes de confirmar.`,
+        );
+        return;
+      }
+      if (id === 'remove') {
+        if (
+          !removal?.usable ||
+          removal.root !== t.remoteDir ||
+          body.plan !== removal.id ||
+          body.confirmation !== 'confirmed'
+        )
+          throw new LocalError('Enumera el contenido y confirma el inventario de borrado vigente.');
+        const reviewed = removal;
+        reviewed.usable = false;
+        // Any attempted removal requires a fresh generation before publishing again.
+        delete target().runtime;
+        onRemoval();
+        await withSftp((client) =>
+          removeInventory(client, t.remoteDir, reviewed.entries, (done, total, entry) => {
+            reviewed.removed.add(entry.path);
+            progress = { done, total };
+            log(
+              `Eliminado ${done}/${total}: ${entry.path}${entry.type === 'directory' ? '/' : ''}`,
+            );
+          }),
+        );
+        log(
+          `Contenido SFTP eliminado y carpeta vacía verificada: ${t.remoteDir}. Retira ahora los recursos exclusivos desde el panel.`,
+          'success',
+        );
+        return;
+      }
+      throw new LocalError('Paso desconocido.', 400);
+    }
     const childEnv = {
       ...safeEnv,
       WEB_TEMPLATE_ROOT: root,
@@ -511,6 +665,7 @@ export function createDinahostingController({
       await run(process.execPath, [await npmCli(safeEnv), 'run', 'test:release'], {
         env: childEnv,
       });
+      await refresh();
       artifact = await manifest();
       log(
         `Paquete: ${artifact.project} · ${artifact.environment} · ${artifact.revision} · ${artifact.files.length} ficheros.`,
@@ -734,6 +889,8 @@ export function createDinahostingController({
     if (['prepare', 'dependencies', 'build'].includes(id)) {
       artifact = config = comparison = null;
     } else if (['config', 'connect', 'compare'].includes(id)) comparison = null;
+    if (processKind === 'uninstall' && ['prepare', 'retire', 'connect', 'inventory'].includes(id))
+      removal = null;
     job = {
       id: randomUUID(),
       step: id,
@@ -752,7 +909,10 @@ export function createDinahostingController({
           if (id !== 'probe')
             completed.set(id, {
               time: new Date().toLocaleTimeString('es-ES'),
-              manual: Boolean(definitions[id].manual),
+              manual: Boolean(definitions[id].manual || (id === 'git-clean' && info.dirty)),
+              ...(id === 'git-clean' && body.confirmation
+                ? { confirmation: body.confirmation }
+                : {}),
             });
           log('Operación completada.', 'success');
         },
@@ -807,6 +967,19 @@ export function createDinahostingController({
       comparison: comparison
         ? { id: comparison.id, entries: comparison.entries.map(({ previous, ...entry }) => entry) }
         : null,
+      removal: removal
+        ? {
+            id: removal.id,
+            root: removal.root,
+            usable: removal.usable,
+            entries: removal.entries.map(({ path, type, size }) => ({
+              path,
+              type,
+              size,
+              deleted: removal.removed.has(path),
+            })),
+          }
+        : null,
       progress,
       job: job && { ...job },
       secretsBusy,
@@ -824,12 +997,63 @@ export function createDinahostingController({
       steps: processSteps().map((id) => ({
         id,
         ...definitions[id],
+        ...(id === 'git-clean'
+          ? { manual: Boolean(info?.dirty), review: gitCleanReview(info) }
+          : {}),
+        ...(id === 'cleanup' && completed.get('remove')?.skipped
+          ? {
+              description:
+                'El borrado SFTP se ha omitido: la carpeta puede conservar archivos y datos. Revisa y retira manualmente ese contenido antes de cerrar la desinstalación. ' +
+                definitions.cleanup.description.replace(
+                  'El contenido SFTP ya está eliminado. ',
+                  '',
+                ),
+            }
+          : {}),
         completed: completed.get(id) || null,
       })),
       logs: [...logs],
       history: [...history],
       terminal: terminal.snapshot(),
     };
+  }
+  async function skip(id, body = {}) {
+    requireIdle();
+    guard('skip');
+    await refresh();
+    requireIdle();
+    if (!processSteps().includes(id)) throw new LocalError('Paso desconocido.', 400);
+    if (id === 'git-clean') {
+      if (info?.error) throw new LocalError(info.error);
+      if (needsGitConfirmation(info, body)) throw new LocalError(dirtyGitWarning);
+    }
+    completed.set(id, {
+      time: new Date().toLocaleTimeString('es-ES'),
+      manual: id === 'git-clean' && info.dirty,
+      skipped: true,
+      ...(id === 'git-clean' && body.confirmation ? { confirmation: body.confirmation } : {}),
+    });
+    const now = new Date().toISOString();
+    job = {
+      id: randomUUID(),
+      step: id,
+      status: 'skipped',
+      error: null,
+      startedAt: now,
+      finishedAt: now,
+    };
+    if (id === 'remove' && removal) removal.usable = false;
+    history.push({ ...job, process: processKind, target: selected });
+    if (history.length > 100) history.shift();
+    log(
+      id === 'git-clean'
+        ? info.dirty
+          ? 'Git comprobado: el usuario confirma continuar con una versión que podría no ser trazable.'
+          : 'Git comprobado: limpio.'
+        : `${definitions[id].title}: omitido por el usuario, sin ejecutar ni verificar.`,
+      'warn',
+    );
+    return job.id;
   }
   const resize = (cols, rows) => {
     const dimensions = terminalDimensions(cols, rows);
@@ -937,6 +1161,7 @@ export function createDinahostingController({
     forget,
     clear,
     launch,
+    skip,
     snapshot,
     resize,
     close,

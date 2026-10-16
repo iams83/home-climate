@@ -12,10 +12,11 @@ services:
     clientSecret: '${secret.dinahosting.dev.google.clientSecret}'
 demo:
   signingSecret: '${secret.dinahosting.dev.demo.signingKey}'
-deployment:
+infrastructure:
   provider: sftp_copy
-  # Guardar el usuario codificado como componente URL si contiene caracteres especiales.
-  url: 'sftp://${secret.dinahosting.dev.sftp.user}@lavandadev.com:22/home/lavandadev/www/web-template-dev'
-  password: '${secret.dinahosting.dev.sftp.password}'
-  # Huella SHA256 verificada del servidor, compartida con main; no es una contraseña.
-  fingerprint: '${secret.dinahosting.sftp.fingerprint}'
+  sftp:
+    # Guardar el usuario codificado como componente URL si contiene caracteres especiales.
+    url: 'sftp://${secret.dinahosting.dev.sftp.user}@lavandadev.com:22/home/lavandadev/www/web-template-dev'
+    password: '${secret.dinahosting.dev.sftp.password}'
+    # Huella SHA256 verificada del servidor, compartida con main; no es una contraseña.
+    fingerprint: '${secret.dinahosting.sftp.fingerprint}'

@@ -79,8 +79,10 @@ test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña centr
                 ? {
                     connection: {
                       provider: 'sftp_copy',
-                      url: 'sftp://${secret.user}@example.invalid/app',
-                      password: '${secret.password}',
+                      sftp: {
+                        url: 'sftp://${secret.user}@example.invalid/app',
+                        password: '${secret.password}',
+                      },
                     },
                   }
                 : {},
@@ -140,11 +142,12 @@ test('build: ignora montaje, YAML privado y snapshots, sin necesitar catálogo n
 
 test('snapshot: conserva referencias, declara la demo y excluye secretos de publicación', async () => {
   const c = loadConfig({ rootDir: root, environment: 'dev', destination: 'local', env: {} });
-  c.deployment = {
-    ...c.deployment,
+  c.infrastructure = {
     provider: 'sftp_copy',
-    url: 'sftp://${secret.publish.user}@example.invalid/app',
-    password: '${secret.publish.password}',
+    sftp: {
+      url: 'sftp://${secret.publish.user}@example.invalid/app',
+      password: '${secret.publish.password}',
+    },
   };
   c.services.auth.clientId = '${secret.oauth.clientId}';
   c.services.files.directory = '${secret.storage.directory}';
@@ -157,6 +160,7 @@ test('snapshot: conserva referencias, declara la demo y excluye secretos de publ
     'storage.directory',
   ]);
   assert.equal(snapshot.configuration.deployment, undefined);
+  assert.equal(snapshot.configuration.infrastructure, undefined);
   const loaded = loadConfig({
     rootDir: root,
     environment: 'dev',

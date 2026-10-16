@@ -13,7 +13,7 @@ Dev/main necesitan aplicaciones Passenger, bases y directorios de datos distinto
 Las decisiones comunes viven en [el destino](../config/destinations/dinahosting.yaml). URL, acceso SFTP y particularidades del servidor pertenecen a `config/deployments/<entorno>/dinahosting.yaml` o al YAML privado explícito. El build no lee esas capas.
 
 - `app.publicUrl`: URL canónica, incluida la subcarpeta. Google debe autorizar su retorno `<publicUrl>/api/auth/callback`.
-- `app.homeDir`: directorio absoluto visto por Passenger, equivalente a la carpeta de `deployment.url` vista por SFTP. Pueden diferir por chroot. Solo se declara en Montaje/YAML privado.
+- `app.homeDir`: directorio absoluto visto por Passenger, equivalente a la carpeta de `infrastructure.sftp.url` vista por SFTP. Pueden diferir por chroot. Solo se declara en Montaje/YAML privado.
 - Las rutas relativas de disco, NeDB y secretos parten de `app.homeDir`; las capas YAML siguen partiendo del proyecto. Disco utiliza `.local/files` inicialmente.
 - `app.basePath`, `app.origin`, `app.apiBase` y `services.secrets.file` son calculados y de solo lectura. Declararlos en una capa editable falla.
 - Cada generación asigna `deployment.id` y calcula `services.secrets.file` como `.local/runtime/<UUID>/secrets.enc.json`. No admite rutas absolutas ni salidas de `app.homeDir`.
@@ -52,11 +52,12 @@ Confirma las rutas con las aplicaciones del panel y registra ambos retornos Goog
 | `dinahosting.<entorno>.google.clientSecret` | Secreto del cliente Google configurado.                                   |
 | `dinahosting.<entorno>.mysql.connection`    | URI MySQL/MariaDB con credenciales codificadas como componentes URL.      |
 | `dinahosting.<entorno>.mysql.database`      | Base asignada al entorno; debe coincidir con la URI si esta incluye base. |
-| `dinahosting.<entorno>.demo.signingKey`     | Valor aleatorio para HMAC.                                                |
+| `dinahosting.dev.demo.signingKey`           | Valor aleatorio para HMAC de dev.                                         |
+| `demo.signingKey`                           | Valor para HMAC que referencia el montaje main vigente.                   |
 | `dinahosting.<entorno>.sftp.user`           | Usuario SFTP, codificado como componente URL si es necesario.             |
 | `dinahosting.<entorno>.sftp.password`       | Contraseña SFTP.                                                          |
 
-Ambos montajes referencian además `dinahosting.sftp.fingerprint`: huella SSH verificada de lavandadev.com con formato `SHA256:…`. Son trece nombres, sin valores creados automáticamente. El almacén real no se ha consultado. Cada sobre del servidor incluye solo las cuatro entradas de Google/SQL/HMAC de su entorno; el acceso SFTP queda fuera.
+Ambos montajes referencian además `dinahosting.sftp.fingerprint`: huella SSH verificada de lavandadev.com con formato `SHA256:…`. Son trece nombres, sin valores creados automáticamente. El almacén real no se ha consultado. Cada sobre del servidor incluye solo las cuatro entradas de Google/SQL/HMAC que referencia su montaje; el acceso SFTP queda fuera. Local y main utilizan el nombre lógico `demo.signingKey` del almacén unificado; dev utiliza su referencia propia. Cambiar esos nombres requiere actualizar las referencias YAML y generar otro runtime.
 
 ## Crear y publicar el paquete
 
@@ -140,4 +141,24 @@ Si falla la protección, el error identifica la ruta y el estado HTTP recibido. 
 
 Completar login, nota, fichero y HMAC, reiniciar y comprobar persistencia, logout/nuevo login y aislamiento dev/main. Registrar evidencia en [estado](estado.md).
 
-Para recuperar, restaurar juntos paquete, snapshot y clave de la generación anterior y ejecutar smoke con su revisión. El launcher publica desde el checkout actual; restaurar una copia anterior requiere un cliente SFTP externo. No hay limpieza automática de generaciones ni migración de datos entre proveedores.
+Para recuperar, restaurar juntos paquete, snapshot y clave de la generación anterior y ejecutar smoke con su revisión. El launcher publica desde el checkout actual; restaurar una copia anterior requiere un cliente SFTP externo. Instalar y actualizar conservan las generaciones anteriores. No hay migración de datos entre proveedores.
+
+## Desinstalación
+
+En **Dinahosting → Proceso → Desinstalación**, el launcher vacía todo el contenido de la carpeta indicada en `infrastructure.sftp.url` para el entorno de la rama actual. Conserva la carpeta raíz. Incluye archivos adicionales al paquete, ocultos, `.htaccess`, datos, diagnósticos, snapshots, sobres y claves de todas las generaciones remotas dentro de ella. No necesita construir un paquete ni generar o validar el runtime: necesita el acceso SFTP aplicado en la sesión.
+
+1. **Comprobar checkout y destino**: revisar host, entorno y carpeta; debe pertenecer solo a esta instalación.
+2. **Detener Passenger y conservar las copias**: detener la aplicación desde el panel y guardar las copias necesarias fuera de la carpeta que se va a vaciar, incluida la base de datos. Confirmar esta tarea manual.
+3. **Comprobar conexión SFTP** y **Enumerar todo el contenido SFTP**: obtener la lista completa con rutas relativas, tipo y tamaño, en orden de borrado. Solo se consultan nombres y metadatos; no se descargan ni descifran archivos. Los enlaces se enumeran como enlaces, sin recorrer su destino.
+4. **Borrar el contenido SFTP**: revisar de nuevo el inventario, host, entorno y carpeta del diálogo y pulsar **Confirmar y borrar todo el contenido SFTP**. El plan automático siempre pausa antes de esta confirmación. Se reenumera y contrasta el inventario antes del primer borrado; se usa `delete` para cada fichero/enlace y `rmdir` no recursivo para cada carpeta vacía, después de sus hijos. Cada eliminación se verifica y aparece en el progreso/consola. `.htaccess` se deja para el final de cada carpeta.
+5. **Retirar los recursos del panel**: completar la retirada manual y confirmarla en el launcher.
+
+El inventario se compara mediante rutas, tipos, tamaños, fecha de modificación, permisos y propietario; no mediante hashes de contenido. Mantener Passenger detenido y evitar cambios SFTP durante el proceso. Se rechazan raíces genéricas, enlaces en los ancestros, rutas inválidas, tipos especiales y carpetas solapadas con otra instalación conocida por la sesión. El inventario admite hasta 20000 entradas y 64 niveles.
+
+Ante fallo, desconexión o cambio observado, el borrado se detiene. Las eliminaciones realizadas no se deshacen. El inventario conserva las entradas eliminadas y ofrece **Volver a enumerar para reintentar** en el detalle del borrado y junto a la lista. Este botón, igual que **Ejecutar plan** tras un borrado fallido, ejecuta solo el inventario de los restos; después hay que revisar y confirmar una lista nueva. Se puede volver al paso de inventario desde la lista de pasos. Una sesión SFTP todavía vigente se reutiliza aunque el borrado haya eliminado el YAML privado del runtime; si caducó, hay que desbloquear el almacén y renovar el acceso. Cambiar de plan/destino/rama o reiniciar el launcher invalida el inventario. Tras intentar borrar, hay que preparar una generación nueva para volver a publicar.
+
+**Saltar paso** permite omitir cualquier etapa, incluido el borrado fallido, sin ejecutar SFTP. El historial registra la omisión y el siguiente paso permite continuar. Si se omite el borrado, la retirada manual avisa de que la carpeta puede conservar archivos; no se declara vacía ni se ejecuta una eliminación sin confirmar.
+
+El último paso indica qué puede retirar el usuario: aplicación Node/Passenger y carpeta vacía; base de datos y usuario SQL exclusivos; subdominio/DNS/TLS y acceso SFTP exclusivos que ya no se usen; retorno OAuth de este entorno en Google; datos en rutas externas; y entradas locales del almacén que ya no necesite. Mantener los recursos compartidos con otras instalaciones y las copias que se quieran conservar. El launcher no borra automáticamente esos recursos externos ni el almacén unificado local. Repetir la retirada de forma independiente en dev/main cuando corresponda.
+
+Si falla una entrada durante el borrado, el diagnóstico identifica su ruta relativa y un código SFTP permitido, sin publicar el mensaje original del servidor. `SFTP_PERMISSION_DENIED`, `EACCES` o `EPERM` requieren revisar con el hosting el propietario y los permisos de la carpeta padre para el usuario SFTP. Por ejemplo, `tmp/restart.txt` puede haber sido creado por Passenger con otra identidad. El launcher no amplía permisos automáticamente. Los cambios de interfaz se cargan al recargar la página y conservan el estado del servidor; los cambios del diagnóstico backend requieren reiniciar el launcher y preparar un inventario nuevo.

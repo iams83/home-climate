@@ -20,6 +20,11 @@ import {
 } from '../utils/deploy-assistant/sftp-runtime.mjs';
 import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
 import {
+  inventoryRemoval,
+  removeInventory,
+  removalRoot,
+} from '../utils/deploy-assistant/sftp-removal.mjs';
+import {
   configurePassenger,
   verifyProtectedPaths,
 } from '../utils/deploy-assistant/passenger-runtime.mjs';
@@ -116,7 +121,9 @@ function memorySftp() {
     dirs = new Set(['/', '/app', '/app/dev']),
     links = new Set(),
     writes = [],
-    reads = [];
+    reads = [],
+    removals = [],
+    modified = new Map();
   const client = {
     async connect() {},
     async end() {},
@@ -125,6 +132,31 @@ function memorySftp() {
     },
     async stat(p) {
       return { size: files.get(p).length, mode: modes.get(p) ?? 0o600 };
+    },
+    async lstat(p) {
+      if (!links.has(p) && !dirs.has(p) && !files.has(p)) throw new Error('Missing fixture path');
+      return {
+        size: files.get(p)?.length || 0,
+        modifyTime: modified.get(p) || 1000,
+        mode: modes.get(p) ?? 0o600,
+        uid: 1000,
+        gid: 1000,
+        isSymbolicLink: links.has(p),
+        isDirectory: !links.has(p) && dirs.has(p),
+        isFile: !links.has(p) && files.has(p),
+      };
+    },
+    async list(p) {
+      if (!dirs.has(p) || links.has(p)) throw new Error('Not a fixture directory');
+      return [...new Set([...files.keys(), ...dirs, ...links])]
+        .filter((path) => path.startsWith(p + '/') && !path.slice(p.length + 1).includes('/'))
+        .map((path) => ({ name: path.slice(p.length + 1) }));
+    },
+    async rmdir(p, recursive) {
+      assert.equal(recursive, false, 'Nunca se permite rmdir recursivo');
+      assert.deepEqual(await client.list(p), [], 'Solo se borran carpetas vacías');
+      removals.push({ path: p, type: 'directory' });
+      dirs.delete(p);
     },
     async get(p, stream) {
       reads.push(p);
@@ -161,10 +193,12 @@ function memorySftp() {
       files.delete(source);
     },
     async delete(path) {
+      removals.push({ path, type: links.has(path) ? 'link' : 'file' });
       files.delete(path);
+      links.delete(path);
     },
   };
-  return { client, files, dirs, links, writes, reads, modes };
+  return { client, files, dirs, links, writes, reads, modes, removals, modified };
 }
 async function settle(controller) {
   for (let i = 0; i < 500; i++) {
@@ -175,6 +209,11 @@ async function settle(controller) {
   throw new Error('fixture timeout');
 }
 async function run(controller, step, body = {}) {
+  if (step === 'prepare') {
+    const gate = (await controller.snapshot()).steps.find((s) => s.id === 'git-clean');
+    if (gate && !gate.completed)
+      await run(controller, 'git-clean', { confirmation: 'confirmed', review: gate.review });
+  }
   controller.launch(step, body);
   const s = await settle(controller);
   assert.equal(s.job.status, 'passed', s.job.error);
@@ -218,6 +257,390 @@ async function controllerFixture(t, extras = {}) {
   await controller.snapshot();
   return { controller, memory, root, manifest, calls };
 }
+
+async function uninstallInventory(controller) {
+  controller.select({ process: 'uninstall' });
+  await run(controller, 'prepare');
+  await run(controller, 'retire', { confirmation: 'confirmed' });
+  await run(controller, 'connect');
+  return run(controller, 'inventory');
+}
+
+test('Dinahosting: Git limpio abre instalación y actualización sin confirmar; test y retirada no cambian', async (t) => {
+  const { controller, calls } = await controllerFixture(t);
+  for (const process of ['install', 'update']) {
+    controller.select({ process });
+    const gate = (await controller.snapshot()).steps[0];
+    assert.equal(gate.id, 'git-clean');
+    assert.equal(gate.manual, false);
+    assert.throws(() => controller.launch('prepare'), /pasos anteriores/);
+    await run(controller, 'git-clean');
+    await run(controller, 'prepare');
+  }
+  for (const process of ['test', 'uninstall']) {
+    controller.select({ process });
+    assert.equal((await controller.snapshot()).steps[0].id, 'prepare');
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('Dinahosting: Git con cambios exige confirmar el estado vigente y no permite eludirlo con Saltar paso', async (t) => {
+  let fingerprint = 'first';
+  const { controller, calls } = await controllerFixture(t, {
+    checkout: async () => ({ branch: 'dev', sha: revision, revision, dirty: true, fingerprint }),
+  });
+  const gate = (await controller.snapshot()).steps[0];
+  controller.launch('git-clean');
+  assert.match((await settle(controller)).job.error, /podría no ser trazable/);
+  await assert.rejects(controller.skip('git-clean'), /podría no ser trazable/);
+  fingerprint = 'changed';
+  await assert.rejects(
+    controller.skip('git-clean', { confirmation: 'confirmed', review: gate.review }),
+    /podría no ser trazable/,
+  );
+  const next = (await controller.snapshot()).steps[0];
+  await run(controller, 'git-clean', { confirmation: 'confirmed', review: next.review });
+  assert.equal((await controller.snapshot()).steps[0].completed.confirmation, 'confirmed');
+  await controller.skip('git-clean', { confirmation: 'confirmed', review: next.review });
+  assert.equal((await controller.snapshot()).steps[0].completed.manual, true);
+  assert.equal(calls.length, 0);
+});
+
+test('Dinahosting: otra edición dirty retira el paquete y rechaza la huella del build anterior', async (t) => {
+  let fingerprint = '1'.repeat(64);
+  const { root, controller, memory } = await controllerFixture(t, {
+    checkout: async () => ({ branch: 'dev', revision, sha: revision, dirty: true, fingerprint }),
+  });
+  await mkdir(resolve(root, '.generated'));
+  await writeFile(resolve(root, '.generated/SOURCE_FINGERPRINT'), fingerprint);
+  for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
+  assert.ok((await controller.snapshot()).built);
+  fingerprint = '2'.repeat(64);
+  const changed = await controller.snapshot();
+  assert.equal(changed.built, null);
+  assert.equal(changed.comparison, null);
+  assert.ok(changed.steps.every((step) => !step.completed));
+  assert.throws(() => controller.launch('upload'), /pasos anteriores/);
+  for (const step of ['prepare', 'dependencies']) await run(controller, step);
+  controller.launch('build');
+  const failed = await settle(controller);
+  assert.equal(failed.job.status, 'failed');
+  assert.match(failed.job.error, /fuentes no corresponden/);
+  assert.equal(memory.writes.length, 0);
+  await writeFile(resolve(root, '.generated/SOURCE_FINGERPRINT'), fingerprint);
+  await run(controller, 'build');
+  assert.ok((await controller.snapshot()).built);
+});
+
+test('Dinahosting: Saltar paso recorre todos los planes sin build, SFTP ni acreditación de recursos', async (t) => {
+  const { controller, memory, calls } = await controllerFixture(t, { branchManaged: true });
+  for (const process of ['install', 'update', 'test', 'uninstall']) {
+    controller.select({ process });
+    for (const id of (await controller.snapshot()).steps.map((step) => step.id)) {
+      await controller.skip(id);
+      const state = await controller.snapshot();
+      assert.equal(state.steps.find((step) => step.id === id).completed.skipped, true);
+      assert.equal(state.job.status, 'skipped');
+      assert.equal(state.history.at(-1).status, 'skipped');
+      assert.equal(state.built, null);
+      assert.equal(state.runtimeGeneration, null);
+    }
+  }
+  assert.equal(calls.length, 0);
+  assert.deepEqual(memory.reads, []);
+  assert.deepEqual(memory.writes, []);
+  assert.deepEqual(memory.removals, []);
+  assert.match(
+    (await controller.snapshot()).steps.find((step) => step.id === 'cleanup').description,
+    /borrado SFTP se ha omitido/,
+  );
+  await assert.rejects(controller.skip('probe'), /Paso desconocido/);
+  controller.launch('prepare');
+  const repeated = await settle(controller);
+  assert.equal(repeated.steps[0].completed.skipped, undefined);
+  assert.equal(repeated.steps[1].completed, null);
+});
+
+test('Dinahosting: omitir el borrado fallido permite pasar a retirada manual sin eliminar los restos', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  memory.files.set('/app/dev/keep.txt', Buffer.from('fixture'));
+  const inventory = await uninstallInventory(controller);
+  controller.launch('remove', { confirmation: 'confirmed', plan: 'wrong' });
+  assert.equal((await settle(controller)).job.status, 'failed');
+  await controller.skip('remove');
+  const state = await controller.snapshot();
+  assert.equal(state.job.status, 'skipped');
+  assert.equal(state.removal.usable, false);
+  assert.equal(state.steps.find((step) => step.id === 'remove').completed.skipped, true);
+  assert.deepEqual(memory.removals, []);
+  assert.equal(memory.files.get('/app/dev/keep.txt').toString(), 'fixture');
+  await run(controller, 'cleanup', { confirmation: 'confirmed' });
+  await run(controller, 'inventory');
+  const repeated = await controller.snapshot();
+  assert.notEqual(repeated.removal.id, inventory.removal.id);
+  assert.equal(repeated.steps.find((step) => step.id === 'remove').completed, null);
+});
+
+for (const environment of ['dev', 'main'])
+  test(`Desinstalación ${environment}: inventario completo sin leer secretos, confirmación y borrado secuencial dentro de la carpeta`, async (t) => {
+    let invalidated = 0;
+    const { controller, memory, calls } = await controllerFixture(t, {
+      fixtureEnvironment: environment,
+      branchManaged: true,
+      onRemoval: () => invalidated++,
+      manifestReader: () => {
+        throw Error('No necesita un paquete');
+      },
+      configReader: () => {
+        throw Error('No necesita validar el runtime');
+      },
+    });
+    const root = `/app/${environment}`;
+    await memory.client.mkdir(root + '/.local/runtime/old');
+    await memory.client.mkdir(root + '/empty');
+    memory.files.set(
+      root + '/.local/runtime/old/secrets.enc.json',
+      Buffer.from('fictional-private-never-read'),
+    );
+    memory.files.set(root + '/start.cjs', Buffer.from('fixture-code'));
+    memory.files.set(root + '/.htaccess', Buffer.from('Require all denied'));
+    memory.files.set('/app/other/untouched.txt', Buffer.from('keep sibling'));
+    memory.links.add(root + '/outside-link');
+    controller.configurationPending();
+    const inventory = await uninstallInventory(controller);
+    assert.equal(inventory.built, null);
+    assert.equal(calls.length, 0);
+    assert.ok(
+      inventory.removal.entries.some(
+        (entry) => entry.path === '.local/runtime/old/secrets.enc.json',
+      ),
+    );
+    assert.ok(inventory.removal.entries.some((entry) => entry.type === 'link'));
+    assert.doesNotMatch(JSON.stringify(inventory), /fictional-private-never-read/);
+    assert.deepEqual(memory.reads, []);
+    assert.deepEqual(memory.removals, []);
+    controller.launch('remove', { plan: inventory.removal.id });
+    assert.match((await settle(controller)).job.error, /confirma/);
+    assert.deepEqual(memory.removals, []);
+    controller.launch('remove', { plan: 'old-plan', confirmation: 'confirmed' });
+    assert.equal((await settle(controller)).job.status, 'failed');
+    const done = await run(controller, 'remove', {
+      plan: inventory.removal.id,
+      confirmation: 'confirmed',
+    });
+    assert.deepEqual(
+      memory.removals.map((entry) => entry.path),
+      inventory.removal.entries.map((entry) => root + '/' + entry.path),
+    );
+    assert.ok(done.removal.entries.every((entry) => entry.deleted));
+    assert.equal(memory.removals.at(-1).path, root + '/.htaccess');
+    assert.ok(memory.dirs.has(root), 'La carpeta raíz se conserva');
+    assert.equal(memory.files.get('/app/other/untouched.txt').toString(), 'keep sibling');
+    assert.deepEqual(memory.reads, []);
+    assert.equal(invalidated, 1);
+    assert.match(
+      done.steps.find((step) => step.id === 'cleanup').description,
+      /base de datos.*usuario SQL.*OAuth/,
+    );
+    await run(controller, 'cleanup', { confirmation: 'confirmed' });
+  });
+
+test('Desinstalación: los cambios de metadatos invalidan la confirmación sin borrar y exigen enumerar de nuevo', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  memory.files.set('/app/dev/data.txt', Buffer.from('before'));
+  const first = await uninstallInventory(controller);
+  memory.files.set('/app/dev/data.txt', Buffer.from('after!'));
+  memory.modified.set('/app/dev/data.txt', 2000);
+  controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
+  let state = await settle(controller);
+  assert.match(state.job.error, /cambió desde el inventario/);
+  assert.equal(state.removal.usable, false);
+  assert.deepEqual(memory.removals, []);
+  controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
+  assert.match((await settle(controller)).job.error, /Enumera/);
+  state = await run(controller, 'inventory');
+  assert.notEqual(state.removal.id, first.removal.id);
+  await run(controller, 'remove', { plan: state.removal.id, confirmation: 'confirmed' });
+});
+
+test('Desinstalación: fallo parcial conserva el progreso, se detiene y permite revisar y confirmar los restos', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  for (const file of ['a.txt', 'b.txt', 'c.txt'])
+    memory.files.set('/app/dev/' + file, Buffer.from(file));
+  const first = await uninstallInventory(controller);
+  const remove = memory.client.delete;
+  memory.client.delete = async (path) => {
+    if (path.endsWith('/b.txt')) throw Error('fixture-sensitive-failure');
+    return remove(path);
+  };
+  controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
+  const failed = await settle(controller);
+  assert.equal(failed.job.status, 'failed');
+  assert.equal(failed.progress.done, 1);
+  assert.equal(failed.removal.entries[0].deleted, true);
+  assert.equal(memory.removals.length, 1);
+  assert.ok(memory.files.has('/app/dev/c.txt'));
+  assert.doesNotMatch(JSON.stringify(failed), /fixture-sensitive-failure/);
+  memory.client.delete = remove;
+  const second = await run(controller, 'inventory');
+  assert.deepEqual(
+    second.removal.entries.map((entry) => entry.path),
+    ['b.txt', 'c.txt'],
+  );
+  await run(controller, 'remove', { plan: second.removal.id, confirmation: 'confirmed' });
+});
+
+test('Desinstalación: diagnóstico identifica ruta y códigos SFTP permitidos sin publicar mensajes privados', async () => {
+  for (const [code, expected] of [
+    [3, 'SFTP_PERMISSION_DENIED'],
+    ['3', 'SFTP_PERMISSION_DENIED'],
+    [4, 'SFTP_FAILURE'],
+    ['ECONNRESET', 'ECONNRESET'],
+    ['fixture-sensitive-code', 'SFTP_ERROR'],
+  ]) {
+    const memory = memorySftp();
+    await memory.client.mkdir('/app/dev/tmp');
+    memory.files.set('/app/dev/tmp/restart.txt', Buffer.alloc(0));
+    const reviewed = await inventoryRemoval(memory.client, '/app/dev');
+    memory.client.delete = async () => {
+      throw Object.assign(Error('fixture-sensitive-message'), { code });
+    };
+    await assert.rejects(removeInventory(memory.client, '/app/dev', reviewed), (error) => {
+      assert.ok(error.message.includes('tmp/restart.txt'));
+      assert.ok(error.message.includes(expected));
+      assert.doesNotMatch(error.message, /fixture-sensitive/);
+      if (expected === 'SFTP_PERMISSION_DENIED') assert.match(error.message, /carpeta padre/);
+      return true;
+    });
+    assert.deepEqual(memory.removals, []);
+  }
+});
+
+test('Desinstalación: rechaza raíces genéricas, solapamiento, enlaces en ancestros y nombres que salen del destino', async (t) => {
+  assert.equal(
+    removalRoot('/web-template'),
+    '/web-template',
+    'Admite una carpeta propia bajo un chroot',
+  );
+  for (const path of [
+    '/',
+    '/home',
+    '/tmp',
+    '/home/user',
+    '/home/user/www',
+    '/var/www',
+    '/srv/app',
+    '/app/dev/../main',
+    '/app/dev/',
+  ])
+    assert.throws(() => removalRoot(path), /carpeta SFTP específica/);
+  const { controller, memory } = await controllerFixture(t);
+  controller.configure({ ...settings, id: 'other', remoteDir: '/app/dev/other' });
+  controller.select({ id: 'dev', process: 'uninstall' });
+  await run(controller, 'prepare');
+  await run(controller, 'retire', { confirmation: 'confirmed' });
+  controller.launch('connect');
+  assert.match((await settle(controller)).job.error, /solapa/);
+  assert.deepEqual(memory.removals, []);
+  for (const link of ['/app', '/app/dev']) {
+    memory.links.add(link);
+    await assert.rejects(inventoryRemoval(memory.client, '/app/dev'), /enlace/);
+    memory.links.delete(link);
+  }
+  for (const name of ['../main', '/app/main', '.', '..', 'bad\\name', 'bad\nname']) {
+    const list = memory.client.list;
+    memory.client.list = async () => [{ name }];
+    await assert.rejects(inventoryRemoval(memory.client, '/app/dev'), /nombre remoto/);
+    memory.client.list = list;
+  }
+  assert.deepEqual(memory.reads, []);
+});
+
+test('Desinstalación: cambios durante el borrado no siguen enlaces ni borran entradas añadidas sin confirmar', async () => {
+  for (const change of ['link', 'new-file']) {
+    const memory = memorySftp();
+    await memory.client.mkdir('/app/dev/data');
+    memory.files.set('/app/dev/a.txt', Buffer.from('fixture'));
+    memory.files.set('/app/dev/data/b.txt', Buffer.from('fixture'));
+    const reviewed = await inventoryRemoval(memory.client, '/app/dev');
+    const remove = memory.client.delete;
+    memory.client.delete = async (path) => {
+      await remove(path);
+      if (path.endsWith('/a.txt')) {
+        if (change === 'link') memory.links.add('/app/dev/data');
+        else memory.files.set('/app/dev/data/new.txt', Buffer.from('keep new file'));
+      }
+    };
+    await assert.rejects(
+      removeInventory(memory.client, '/app/dev', reviewed),
+      /enlace|contenido nuevo/,
+    );
+    assert.equal(
+      memory.removals.some((entry) => entry.path.endsWith('/new.txt')),
+      false,
+    );
+    if (change === 'link')
+      assert.equal(
+        memory.removals.some((entry) => entry.path.endsWith('/b.txt')),
+        false,
+      );
+    assert.deepEqual(memory.reads, []);
+  }
+});
+
+test('Desinstalación: inventario antiguo no sirve después de cambiar de proceso y una carpeta vacía no requiere build', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  const first = await uninstallInventory(controller);
+  assert.deepEqual(first.removal.entries, []);
+  controller.select({ process: 'update' });
+  assert.equal((await controller.snapshot()).removal, null);
+  const second = await uninstallInventory(controller);
+  controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
+  assert.equal((await settle(controller)).job.status, 'failed');
+  await run(controller, 'remove', { plan: second.removal.id, confirmation: 'confirmed' });
+  assert.deepEqual(memory.removals, []);
+});
+
+test('Desinstalación HTTP: Origin/CSRF, confirmación del inventario y rechazo de rutas o listas suministradas por el cliente', async (t) => {
+  const { controller, memory, root } = await controllerFixture(t);
+  memory.files.set('/app/dev/fixture.txt', Buffer.from('fixture'));
+  const inventory = await uninstallInventory(controller);
+  const assistant = createAssistantServer({
+    root,
+    remoteController: controller,
+    controller: { activity: () => ({}), close: async () => {} },
+    gitManager: { state: async () => ({ branch: 'dev', environment: 'dev' }), idle() {} },
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const state = await (await fetch(origin + '/api/dinahosting/state')).json();
+  const post = (body, token = state.csrf, requestOrigin = origin) =>
+    fetch(origin + '/api/dinahosting/run', {
+      method: 'POST',
+      headers: { Origin: requestOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify({
+        step: 'remove',
+        plan: inventory.removal.id,
+        confirmation: 'confirmed',
+        ...body,
+      }),
+    });
+  assert.equal((await post({}, 'wrong')).status, 403);
+  assert.equal((await post({}, state.csrf, 'https://other.example')).status, 403);
+  for (const extra of [{ root: '/app/other' }, { entries: [] }, { recursive: true }])
+    assert.equal((await post(extra)).status, 400);
+  assert.deepEqual(memory.removals, []);
+  assert.equal((await post({ plan: 'stale' })).status, 202);
+  assert.equal((await settle(controller)).job.status, 'failed');
+  assert.deepEqual(memory.removals, []);
+  assert.equal((await post({})).status, 202);
+  assert.equal((await settle(controller)).job.status, 'passed');
+  assert.deepEqual(
+    memory.removals.map((entry) => entry.path),
+    ['/app/dev/fixture.txt'],
+  );
+});
 
 for (const environment of ['dev', 'main'])
   test(`Dinahosting ${environment}: publica una generación privada y conserva la anterior; verifica vigencia antes de subir y activar`, async (t) => {
@@ -357,8 +780,8 @@ test('Dinahosting: instalar y actualizar exigen un runtime vigente; test conserv
   );
   controller.select({ process: 'update' });
   assert.deepEqual(
-    (await controller.snapshot()).steps.slice(0, 5).map((step) => step.id),
-    ['prepare', 'build', 'config', 'runtime', 'hosting'],
+    (await controller.snapshot()).steps.slice(0, 6).map((step) => step.id),
+    ['git-clean', 'prepare', 'build', 'config', 'runtime', 'hosting'],
   );
   controller.select({ process: 'test' });
   assert.ok(
@@ -622,6 +1045,35 @@ test('Dinahosting HTTP: un perfil incompleto retira credenciales sin borrar dest
   assert.deepEqual(restored.steps, before.steps);
 });
 
+test('UI Dinahosting: Saltar paso avanza sin acceso SFTP y muestra el borrado omitido', async (t) => {
+  const { controller } = await controllerFixture(t);
+  controller.select({ process: 'uninstall' });
+  const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  state.targets[0].hasCredentials = false;
+  const { ui, environment } = await dinahostingUI(state);
+  environment.unlocked = false;
+  environment.onPost = ({ url, body }) => {
+    assert.equal(url, '/api/dinahosting/skip');
+    environment.state.steps.find((step) => step.id === body.step).completed = {
+      manual: false,
+      skipped: true,
+    };
+    environment.state.job = { step: body.step, status: 'skipped' };
+  };
+  for (const step of state.steps) {
+    await ui.dinahostingClick({ dataset: { dinahostingStep: step.id } });
+    const button = ui
+      .renderDinahosting('process')
+      .match(/<button[^>]*data-dinahosting-action="skip"[^>]*>/)[0];
+    assert.ok(!button.includes('disabled'));
+    await ui.dinahostingClick({ dataset: { dinahostingAction: 'skip' } });
+  }
+  assert.match(ui.renderDinahosting('process'), /Omitido por el usuario/);
+  assert.equal(environment.renewals, 0);
+  assert.equal(environment.prepared.length, 0);
+  assert.equal(environment.calls.length, state.steps.length);
+});
+
 async function dinahostingUI(state) {
   const source = await readFile(
     new URL('../utils/deploy-assistant/dinahosting.ts', import.meta.url),
@@ -699,6 +1151,155 @@ async function dinahostingUI(state) {
   await ui.refreshDinahosting();
   return { ui, environment };
 }
+
+test('UI Dinahosting: Git con cambios pausa sin operar y Saltar paso exige el mismo aviso', async (t) => {
+  const { controller } = await controllerFixture(t, {
+    checkout: async () => ({ branch: 'dev', sha: revision, revision, dirty: true }),
+  });
+  const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  const { ui, environment } = await dinahostingUI(state);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
+  assert.deepEqual(environment.calls, []);
+  assert.match(environment.dialog.innerHTML, /podría no ser trazable/);
+  assert.match(environment.dialog.innerHTML, /Cancelar/);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'skip' } });
+  assert.deepEqual(environment.calls, []);
+  const review = state.steps[0].review;
+  environment.state.steps[0].review = 'changed-after-dialog';
+  await ui.dinahostingClick({
+    dataset: { dinahostingAction: 'confirm', dinahostingConfirmStep: 'git-clean' },
+  });
+  assert.equal(environment.calls[0].url, '/api/dinahosting/skip');
+  assert.deepEqual(environment.calls[0].body, {
+    step: 'git-clean',
+    confirmation: 'confirmed',
+    review,
+  });
+});
+
+test('UI Desinstalación: enumera, pausa antes de borrar y confirma solo el inventario que se mostró', async (t) => {
+  const { controller } = await controllerFixture(t);
+  const state = await uninstallInventory(controller);
+  state.targets[0].hasCredentials = false;
+  state.removal.entries = [
+    { path: '.local/secrets.enc.json', type: 'file', size: 123, deleted: false },
+    { path: '.local', type: 'directory', size: 0, deleted: false },
+  ];
+  const { ui, environment } = await dinahostingUI(state);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
+  assert.equal(environment.calls.length, 0, 'El plan pausa antes del borrado');
+  const html = ui.renderDinahosting('process');
+  assert.match(html, /Desinstalación/);
+  assert.match(html, /Inventario de borrado.*2 entradas/);
+  assert.match(html, /\.local\/secrets.enc.json/);
+  assert.match(html, /confirma.*Borrar el contenido SFTP/);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  assert.match(environment.dialog.innerHTML, /Confirmar y borrar todo el contenido SFTP/);
+  assert.match(environment.dialog.innerHTML, /\.local\/secrets.enc.json/);
+  assert.equal(environment.calls.length, 0, 'Abrir o cancelar el diálogo no borra');
+  const originalPlan = environment.state.removal.id;
+  environment.onRenew = () => {
+    environment.state.removal.id = 'new-inventory';
+  };
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'confirm' } });
+  assert.equal(environment.calls.length, 0);
+  assert.match(ui.renderDinahosting('process'), /Cambió el inventario de borrado/);
+  environment.onRenew = () => {};
+  environment.state.removal.id = originalPlan;
+  await ui.refreshDinahosting();
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  environment.onPost = ({ body }) => {
+    assert.equal(body.plan, originalPlan);
+    environment.state.removal.usable = false;
+    environment.state.steps.find((step) => step.id === 'remove').completed = { manual: false };
+    environment.state.job = { step: 'remove', status: 'passed' };
+  };
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'confirm' } });
+  assert.equal(environment.calls.length, 1);
+  assert.equal(environment.calls[0].body.step, 'remove');
+  assert.equal(environment.calls[0].body.confirmation, 'confirmed');
+  assert.match(ui.renderDinahosting('process'), /confirma.*Retirar los recursos del panel/);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'stop-plan' } });
+});
+
+test('UI Dinahosting: cambiar fuentes o revisión detiene el plan sin enviar operaciones', async (t) => {
+  for (const field of ['fingerprint', 'revision']) {
+    const { controller } = await controllerFixture(t);
+    const state = await controller.snapshot();
+    state.checkout.fingerprint = 'first';
+    const { ui, environment } = await dinahostingUI(state);
+    environment.state.checkout[field] = 'changed';
+    await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
+    assert.deepEqual(environment.calls, []);
+    assert.match(ui.renderDinahosting('process'), /Cambió el destino/);
+  }
+});
+
+for (const trigger of ['retry-removal', 'run-plan'])
+  test(`UI Desinstalación: ${trigger} recupera un borrado parcial con inventario nuevo y otra confirmación`, async (t) => {
+    const { controller, memory } = await controllerFixture(t);
+    for (const file of ['a.txt', 'b.txt']) memory.files.set('/app/dev/' + file, Buffer.from(file));
+    const first = await uninstallInventory(controller);
+    const remove = memory.client.delete;
+    memory.client.delete = async (path) => {
+      if (path.endsWith('/b.txt'))
+        throw Object.assign(Error('fixture-private-message'), { code: 3 });
+      return remove(path);
+    };
+    controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
+    const failed = await settle(controller);
+    assert.equal(failed.progress.done, 1);
+    const { ui, environment } = await dinahostingUI(failed);
+    await ui.dinahostingClick({ dataset: { dinahostingStep: 'remove' } });
+    const recoveryButtons = ui
+      .renderDinahosting('process')
+      .match(/<button[^>]*data-dinahosting-action="retry-removal"[^>]*>/g);
+    assert.ok(recoveryButtons?.length);
+    assert.ok(recoveryButtons.every((button) => !button.includes('disabled')));
+    assert.match(ui.renderDinahosting('process'), /Volver a enumerar para reintentar/);
+    await ui.dinahostingClick({ dataset: { dinahostingStep: 'inventory' } });
+    assert.match(ui.renderDinahosting('process'), /Repetir paso/);
+    await ui.dinahostingClick({ dataset: { dinahostingStep: 'remove' } });
+    environment.renewalError = 'fixture-runtime-already-removed';
+    environment.dirty = true;
+    await ui.dinahostingClick({ dataset: { dinahostingAction: trigger } });
+    assert.equal(environment.calls.length, 0, 'Los borradores no se ignoran al recuperar');
+    environment.dirty = false;
+    environment.onPost = ({ body }) => {
+      assert.equal(body.step, 'inventory', 'El reintento empieza enumerando, sin borrar');
+      environment.state.removal = {
+        ...failed.removal,
+        id: 'fixture-new-inventory',
+        usable: true,
+        entries: failed.removal.entries.filter((entry) => !entry.deleted),
+      };
+      environment.state.job = { step: 'inventory', status: 'passed' };
+    };
+    await ui.dinahostingClick({ dataset: { dinahostingAction: trigger } });
+    assert.equal(environment.calls.length, 1);
+    assert.equal(
+      environment.renewals,
+      0,
+      'La sesión vigente permite recuperar aunque falte el runtime',
+    );
+    assert.equal(environment.calls[0].body.confirmation, undefined);
+    await ui.dinahostingClick({ dataset: { dinahostingStep: 'remove' } });
+    await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+    assert.equal(environment.calls.length, 1, 'Se exige revisar y confirmar de nuevo');
+    assert.match(environment.dialog.innerHTML, /b.txt/);
+    assert.doesNotMatch(environment.dialog.innerHTML, /a.txt/);
+    environment.onPost = ({ body }) => {
+      assert.equal(body.step, 'remove');
+      assert.equal(body.plan, 'fixture-new-inventory');
+      assert.equal(body.confirmation, 'confirmed');
+      environment.state.steps.find((step) => step.id === 'remove').completed = { manual: false };
+      environment.state.removal.usable = false;
+      environment.state.job = { step: 'remove', status: 'passed' };
+    };
+    await ui.dinahostingClick({ dataset: { dinahostingAction: 'confirm' } });
+    assert.equal(environment.calls.length, 2);
+    assert.equal(environment.calls[1].body.step, 'remove');
+  });
 
 for (const mode of ['run', 'run-plan', 'confirm'])
   test(`UI Dinahosting: renueva SFTP antes de ${mode} y conserva el progreso; el maestro bloqueado detiene la renovación`, async () => {
@@ -1171,7 +1772,7 @@ test('UI Dinahosting: Ejecutar plan prepara runtime y se detiene ante la primera
   await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
   assert.deepEqual(
     environment.calls.map((call) => call.body.step),
-    ['prepare', 'dependencies', 'build', 'config', 'runtime'],
+    ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'runtime'],
   );
   assert.deepEqual(environment.prepared, ['dinahosting']);
   assert.match(ui.renderDinahosting('process'), /Continuar plan|confirma/);

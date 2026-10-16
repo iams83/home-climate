@@ -139,6 +139,50 @@ test('Git: entorno inferido, confirmación vigente, cambios locales y bloqueo po
   assert.equal(main.environment, 'main');
   assert.equal(git('status', '--porcelain').split('\n').length, 3);
 });
+
+test('Git HTTP: limpio continúa; staged, unstaged y untracked exigen consentimiento vigente con Origin/CSRF', async (t) => {
+  const { root, git } = await fixture(t);
+  const assistant = createAssistantServer({ root, env: publicEnvironment() });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const state = () => fetch(origin + '/api/deployment/state').then((r) => r.json());
+  const initial = await state();
+  const post = (body, headers = {}) =>
+    fetch(origin + '/api/deployment/git-check', {
+      method: 'POST',
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': initial.csrf,
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+  assert.equal(
+    (await post({ context: initial.context }, { Origin: 'https://other.example' })).status,
+    403,
+  );
+  assert.equal((await post({ context: initial.context }, { 'X-CSRF-Token': 'wrong' })).status, 403);
+  assert.equal((await post({ context: initial.context, command: 'arbitrary' })).status, 400);
+  assert.equal((await post({ context: initial.context })).status, 200);
+  await mkdir(resolve(root, '.local'));
+  await writeFile(resolve(root, '.local/ignored-fixture.txt'), 'synthetic ignored data');
+  assert.equal((await state()).context, initial.context);
+  await writeFile(resolve(root, 'tracked.txt'), 'staged');
+  git('add', 'tracked.txt');
+  await writeFile(resolve(root, 'other.txt'), 'unstaged');
+  await writeFile(resolve(root, 'new.txt'), 'untracked');
+  const dirty = await state();
+  assert.deepEqual(dirty.changes, { staged: 1, unstaged: 1, untracked: 1 });
+  assert.equal((await post({ context: initial.context, confirmation: 'confirmed' })).status, 409);
+  const warning = await post({ context: dirty.context });
+  assert.equal(warning.status, 409);
+  assert.match((await warning.json()).error, /podría no ser trazable/);
+  assert.equal((await post({ context: dirty.context, confirmation: 'confirmed' })).status, 200);
+  await writeFile(resolve(root, 'another.txt'), 'second untracked file');
+  assert.equal((await post({ context: dirty.context, confirmation: 'confirmed' })).status, 409);
+});
 test('despliegue: fichero fijo cifrado, CSRF, perfiles ligados a Git y ausencia de credenciales públicas', async (t) => {
   const { root } = await fixture(t);
   const profiles = [];

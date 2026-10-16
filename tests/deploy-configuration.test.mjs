@@ -23,6 +23,17 @@ const state = { environment: 'dev', branch: 'dev', context: 'fixture-context' };
 
 test('API exportación: referencias y subconjunto declarado, sin descifrar; rechaza sobres inválidos y cambios de acceso', async (t) => {
   const root = await fixture(t);
+  const mountFile = resolve(root, 'config/deployments/dev/dinahosting.yaml');
+  const mount = parse(await readFile(mountFile, 'utf8'));
+  mount.infrastructure = {
+    provider: 'sftp_copy',
+    sftp: {
+      url: 'sftp://${secret.publish.user}@example.invalid/app/dev',
+      password: '${secret.publish.password}',
+      fingerprint: '${secret.publish.fingerprint}',
+    },
+  };
+  await writeFile(mountFile, stringify(mount));
   const runtimeDestination = resolve(root, 'config/destinations/dinahosting.yaml');
   const runtimeSettings = parse(await readFile(runtimeDestination, 'utf8'));
   runtimeSettings.services.files.directory =
@@ -60,6 +71,9 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
       'sftp.uri': `sftp://fixture-user:fixture-password@example.invalid${folder}`,
     });
   assert.equal((await profile('/app/dev')).status, 200);
+  const connection = await post('configuration/connection');
+  assert.equal(connection.status, 200);
+  assert.deepEqual(await connection.json(), { connection: mount.infrastructure });
   let template = await (await post('configuration/runtime-template')).json();
   assert.deepEqual(template.names, ['demo.signingKey', 'google.clientSecret', 'mysql.connection']);
   assert.match(template.yaml, /\$\{secret.google.clientSecret\}/);
@@ -111,6 +125,13 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
     400,
   );
   assert.equal(staged.length, 0);
+  mount.infrastructure.sftp.fingerprint = '${secret.publish.changedFingerprint}';
+  await writeFile(mountFile, stringify(mount));
+  assert.equal(
+    (await post('configuration/runtime-stage', { reference: template.generation, encoded })).status,
+    409,
+    'Cambiar infrastructure.sftp invalida la generación pendiente de publicación',
+  );
   assert.equal((await profile('/other/dev')).status, 200);
   assert.equal(
     (await post('configuration/runtime-stage', { reference: template.generation, encoded })).status,

@@ -88,7 +88,7 @@ const auth = z.discriminatedUnion('provider', [
     .strict(),
   z.object({ provider: z.literal('cognito'), issuer: nonempty, clientId: nonempty }).strict(),
 ]);
-export const infrastructureSchema = z
+const awsInfrastructureSchema = z
   .object({
     aws: z
       .object({
@@ -104,6 +104,21 @@ export const infrastructureSchema = z
       .strict(),
   })
   .strict();
+export const infrastructureSchema = z.union([
+  awsInfrastructureSchema,
+  z
+    .object({
+      provider: z.literal('sftp_copy'),
+      sftp: z
+        .object({
+          url: nonempty,
+          password: nonempty.optional(),
+          fingerprint: z.string().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
 export const configSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -136,20 +151,8 @@ export const configSchema = z
         environment: environmentSchema,
         destination: z.enum(['local', 'dinahosting', 'aws']),
         id: z.union([z.string().uuid(), z.literal('${deployment.id}')]).optional(),
-        provider: z.literal('sftp_copy').optional(),
-        url: nonempty.optional(),
-        password: nonempty.optional(),
-        fingerprint: z.string().optional(),
       })
-      .strict()
-      .refine(
-        (value) =>
-          !['provider', 'url', 'password', 'fingerprint'].some((key) =>
-            Object.hasOwn(value, key),
-          ) ||
-          (value.provider === 'sftp_copy' && typeof value.url === 'string'),
-        'El acceso SFTP requiere provider y url',
-      ),
+      .strict(),
     infrastructure: infrastructureSchema.optional(),
   })
   .strict();
@@ -363,14 +366,17 @@ export function resolveReferences(
               !field.startsWith('services.secrets.') &&
               !field.endsWith('.provider')) ||
             field === 'demo.signingSecret' ||
-            field.startsWith('deployment.')
+            [
+              'infrastructure.sftp.url',
+              'infrastructure.sftp.password',
+              'infrastructure.sftp.fingerprint',
+            ].includes(field)
           )
         )
           throw new Error(`Referencia de secreto no admitida en ${field}`);
         if (
           validate &&
-          field.startsWith('deployment.') &&
-          field !== 'deployment.id' &&
+          field.startsWith('infrastructure.sftp.') &&
           resolved.includes('${deployment.id}')
         )
           throw new Error(
@@ -751,7 +757,7 @@ export function loadInfrastructure(options: LoadOptions = {}) {
   const loaded = loadLayers({ ...options, destination: 'aws' });
   return {
     ...loaded,
-    infrastructure: infrastructureSchema.parse(
+    infrastructure: awsInfrastructureSchema.parse(
       resolveReferences(loaded.raw.infrastructure, loaded.context, false, 'infrastructure'),
     ),
   };

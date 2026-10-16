@@ -21,6 +21,7 @@ import {
   setupDeployment,
   deploymentClick,
   deploymentContext,
+  refreshDeployment,
   renderDeploymentConfiguration,
 } from './deployment.js';
 import {
@@ -49,6 +50,7 @@ type Destination = 'local' | 'dinahosting' | 'aws';
 type View = 'process' | 'config' | 'secrets' | 'history';
 type Process = 'test' | 'install' | 'update';
 type Step = {
+  id?: string;
   title: string;
   description: string;
   command: string;
@@ -115,8 +117,11 @@ const state = {
   running: false,
 };
 const completed = new Map<string, Set<number>>();
+const skipped = new Map<string, Set<number>>();
 
-const history: { target: string; step: string; time: string }[] = [];
+const history: { target: string; step: string; time: string; skipped?: boolean; real?: boolean }[] =
+  [];
+let gitConfirmation: { context: string; csrf: string; key: string; skip: boolean } | undefined;
 const logs: Log[] = [
   {
     time: '10:42:01',
@@ -154,12 +159,17 @@ function tone(branch: string) {
   return branch === 'main' ? 'main' : branch === 'dev' ? 'dev' : 'preview';
 }
 function runKey() {
-  return `${state.destination}:${target().id}:${state.process}`;
+  return `${state.destination}:${target().id}:${state.process}:${deploymentContext()?.context || ''}`;
 }
 function done() {
   const key = runKey();
-  if (!completed.has(key)) completed.set(key, new Set(state.process === 'install' ? [0, 1] : []));
+  if (!completed.has(key)) completed.set(key, new Set());
   return completed.get(key)!;
+}
+function omitted() {
+  const key = runKey();
+  if (!skipped.has(key)) skipped.set(key, new Set());
+  return skipped.get(key)!;
 }
 function step(
   title: string,
@@ -202,6 +212,15 @@ function steps(): Step[] {
     ];
   if (state.destination === 'aws')
     return [
+      {
+        ...step(
+          'Comprobar que Git está limpio',
+          'Comprueba si hay cambios preparados, sin preparar o archivos no versionados. Si Git tiene cambios, la versión del programa que se va a desplegar podría no ser trazable. Confirma si quieres continuar.',
+          'git status --porcelain --untracked-files=normal',
+          ['Estado Git local actual', 'Confirmación si hay cambios'],
+        ),
+        id: 'git-clean',
+      },
       step(
         'Comprobar la cuenta',
         'Comprueba la identidad del perfil AWS, región, zona DNS y toolkit en las dos regiones necesarias.',
@@ -297,6 +316,8 @@ function renderProcess() {
   const completedSteps = done();
   const mismatch = state.destination === 'dinahosting' && t.branch !== state.branch;
   const earlierPending = plan.some((_, index) => index < state.step && !completedSteps.has(index));
+  const gitState = deploymentContext();
+  const gitCheck = current.id === 'git-clean';
   const branchBadge =
     state.destination === 'aws'
       ? `<span class="badge accent">Pipeline ${escapeHtml(t.branch)}</span>`
@@ -306,18 +327,18 @@ function renderProcess() {
   const checkRows = current.checks
     .map((c) => {
       const blocked = mismatch && c === 'Rama de origen coincide con el destino';
-      return `<div class="check-row ${blocked ? 'pending' : ''}">${icon(blocked ? 'info' : 'check')}${blocked ? 'La rama de origen no coincide con el destino' : escapeHtml(c)} <span class="badge">demo</span></div>`;
+      return `<div class="check-row ${blocked ? 'pending' : ''}">${icon(blocked ? 'info' : 'check')}${blocked ? 'La rama de origen no coincide con el destino' : escapeHtml(c)} <span class="badge">${gitCheck ? 'Git local' : 'demo'}</span></div>`;
     })
     .join('');
-  return `<div class="overview"><div class="overview-cell"><div class="meta-label">${icon('branch')}Origen local · ejemplo</div><div class="meta-value">${escapeHtml(state.branch)} ${branchBadge}</div></div><div class="overview-cell"><div class="meta-label">${icon('file')}${state.destination === 'aws' ? 'SHA previsto · ejemplo' : 'Revisión del paquete · ejemplo'}</div><div class="meta-value">a1b2c3d <span class="muted">sin cambios</span></div></div><div class="overview-cell"><div class="meta-label">${icon('clock')}Última publicación · ejemplo</div><div class="meta-value">9f8e7d6 <span class="muted">ayer, 18:24</span></div></div></div>
+  return `<div class="overview"><div class="overview-cell"><div class="meta-label">${icon('branch')}Origen local</div><div class="meta-value">${escapeHtml(gitState?.branch || state.branch)} ${branchBadge}</div></div><div class="overview-cell"><div class="meta-label">${icon('file')}${state.destination === 'aws' ? 'Estado del checkout local' : 'Revisión del paquete · ejemplo'}</div><div class="meta-value">${gitState ? (gitState.dirty ? 'Git con cambios' : 'Git limpio') : 'Git pendiente de comprobar'}</div></div><div class="overview-cell"><div class="meta-label">${icon('clock')}Última publicación · ejemplo</div><div class="meta-value">9f8e7d6 <span class="muted">ayer, 18:24</span></div></div></div>
     ${mismatch ? `<div class="notice production">La rama local <strong>${escapeHtml(state.branch)}</strong> no coincide con <strong>${escapeHtml(t.branch)}</strong>. <button class="button quiet" data-action="branch">Cambiar escenario de rama</button></div>` : ''}
     <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${plan.length} pasos</span></h2><div class="segmented" aria-label="Proceso">${(['test', 'install', 'update'] as Process[]).map((p) => `<button data-process="${p}" aria-pressed="${state.process === p}" class="${state.process === p ? 'active' : ''}">${processLabels[p]}</button>`).join('')}</div></div>
-    <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>ESCENARIO DEMO</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${s.title}</strong><small>${completedSteps.has(i) ? 'Completado · simulado' : s.manual ? 'Tarea manual guiada' : 'Ejecución asistida'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso simulado</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Progreso simulado"></progress><p><span>Se conserva durante esta sesión</span></p></div></section>
+    <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>ESCENARIO DEMO</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${omitted().has(i) ? 'skipped' : completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${omitted().has(i) ? icon('chevron') : completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${s.title}</strong><small>${omitted().has(i) ? (s.id === 'git-clean' ? 'Omitido · Git comprobado' : 'Omitido por el usuario · simulación') : completedSteps.has(i) ? (s.id === 'git-clean' ? 'Git comprobado' : 'Completado · simulado') : s.manual ? 'Tarea manual guiada' : 'Ejecución asistida'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso simulado</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Progreso simulado"></progress><p><span>Se conserva durante esta sesión</span></p></div></section>
     <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${current.manual ? 'warn' : 'accent'}">${current.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(state.step + 1).padStart(2, '0')} / ${String(plan.length).padStart(2, '0')}</div><h2>${current.title}</h2><p class="detail-description">${current.description}</p>${checkRows}
-    <div class="command-block"><div class="command-label"><span>${current.manual ? 'Acción del usuario' : 'Comando / operación prevista'}</span><span>NO SE EJECUTA</span></div><code><span class="prompt">${current.manual ? '↗' : '$'}</span>${escapeHtml(current.command)}</code></div>
+    <div class="command-block"><div class="command-label"><span>${current.manual ? 'Acción del usuario' : 'Comando / operación prevista'}</span><span>${current.id === 'git-clean' ? 'COMPROBACIÓN LOCAL REAL' : 'NO SE EJECUTA'}</span></div><code><span class="prompt">${current.manual ? '↗' : '$'}</span>${escapeHtml(current.command)}</code></div>
     ${t.branch === 'main' ? '<div class="notice production">Destino de producción. En la versión funcional se confirmará esta instalación antes de publicar.</div>' : ''}
-    ${earlierPending ? '<div class="notice">Completa los pasos anteriores del escenario para habilitar este paso.</div>' : current.manual ? '<div class="notice">En la versión funcional realizarás esta tarea en el panel o navegador y después confirmarás el resultado.</div>' : '<div class="notice">La maqueta muestra el recorrido. No inicia procesos, conexiones ni transferencias.</div>'}
-    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${state.running ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}<button class="button ${completedSteps.has(state.step) ? 'quiet' : 'primary'} ${state.running ? 'running' : ''}" data-action="run" ${state.running || earlierPending || mismatch ? 'disabled' : ''}>${icon(state.running ? 'refresh' : current.manual ? 'check' : 'play')}${state.running ? 'Simulando…' : completedSteps.has(state.step) ? 'Repetir simulación' : current.manual ? 'Simular confirmación' : 'Simular este paso'}</button><button class="button quiet" data-view="config">${icon('settings')}Configuración</button></div><div class="workflow-note">${icon('lock')}Datos ficticios. Ninguna acción accede a tu equipo o proveedor.</div></div></section></div>`;
+    ${gitCheck ? '<div class="notice">Comprueba Git en el checkout local. Si tiene cambios, tendrás que confirmar antes de continuar.</div>' : earlierPending ? '<div class="notice">Completa los pasos anteriores del escenario para habilitar este paso.</div>' : current.manual ? '<div class="notice">En la versión funcional realizarás esta tarea en el panel o navegador y después confirmarás el resultado.</div>' : '<div class="notice">La maqueta muestra el recorrido. No inicia procesos, conexiones ni transferencias.</div>'}
+    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${state.running ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}<button class="button ${completedSteps.has(state.step) ? 'quiet' : 'primary'} ${state.running ? 'running' : ''}" data-action="run" ${state.running || earlierPending || mismatch ? 'disabled' : ''}>${icon(state.running ? 'refresh' : current.manual ? 'check' : 'play')}${gitCheck ? (state.running ? 'Comprobando Git…' : completedSteps.has(state.step) ? 'Repetir comprobación' : 'Comprobar Git y continuar') : state.running ? 'Simulando…' : completedSteps.has(state.step) ? 'Repetir simulación' : current.manual ? 'Simular confirmación' : 'Simular este paso'}</button><button class="button quiet" data-action="skip" ${state.running || omitted().has(state.step) ? 'disabled' : ''}>${icon('chevron')}Saltar paso</button><button class="button quiet" data-view="config">${icon('settings')}Configuración</button></div><div class="workflow-note">${icon('lock')}La comprobación de Git es local y real. Los demás pasos simulan AWS y no conectan al proveedor.</div></div></section></div>`;
 }
 function renderConfig() {
   return (
@@ -334,7 +355,7 @@ function renderSecrets() {
   return `<h2 class="section-title">Referencias de secretos · ejemplo</h2><section class="panel"><div class="panel-heading"><span>Entradas ficticias del destino</span><span>MAQUETA</span></div>${names.map((name) => `<div class="secret-row">${icon('key')}<code>${name}</code><span class="badge">EJEMPLO</span></div>`).join('')}</section><div class="notice">Para abrir y editar un fichero local cifrado, utiliza el Gestor de secretos de la barra de actividad.</div>`;
 }
 function renderHistory() {
-  return `<div class="process-toolbar"><h2 class="section-title">${icon('clock')}Historial de esta sesión</h2><button class="button quiet" data-action="reset">${icon('refresh')}Reiniciar escenario</button></div><div class="panel">${history.length ? `<table class="history-table"><thead><tr><th>Hora</th><th>Destino / paso</th><th>Resultado</th></tr></thead><tbody>${history.map((h) => `<tr><td><code>${h.time}</code></td><td>${escapeHtml(h.target)}<br /><small>${escapeHtml(h.step)}</small></td><td><span class="badge ok">Simulado</span></td></tr>`).join('')}</tbody></table>` : '<div class="empty-state">Todavía no has simulado ningún paso.<br />Ejecuta un paso del proceso para ver aquí cómo se registraría su resultado.</div>'}</div>`;
+  return `<div class="process-toolbar"><h2 class="section-title">${icon('clock')}Historial de esta sesión</h2><button class="button quiet" data-action="reset">${icon('refresh')}Reiniciar escenario</button></div><div class="panel">${history.length ? `<table class="history-table"><thead><tr><th>Hora</th><th>Destino / paso</th><th>Resultado</th></tr></thead><tbody>${history.map((h) => `<tr><td><code>${h.time}</code></td><td>${escapeHtml(h.target)}<br /><small>${escapeHtml(h.step)}</small></td><td><span class="badge ${h.skipped ? 'warn' : 'ok'}">${h.real ? (h.skipped ? 'Omitido · Git comprobado' : 'Git comprobado') : h.skipped ? 'Omitido · simulación' : 'Simulado'}</span></td></tr>`).join('')}</tbody></table>` : '<div class="empty-state">Todavía no hay pasos registrados.<br />Comprueba Git o simula un paso para registrar su resultado.</div>'}</div>`;
 }
 function renderTerminal() {
   const real = state.destination !== 'aws';
@@ -521,13 +542,78 @@ function showDialog(
   modal.innerHTML = `<h2 id="modal-title">${title}</h2>${content}<div class="dialog-actions">${actions}</div>`;
   modal.showModal();
 }
-function simulate() {
+async function checkScenarioGit(skip = false, reviewed?: typeof gitConfirmation) {
+  if (state.running) return;
+  const id = ++executionId;
+  state.running = true;
+  render();
+  try {
+    await refreshDeployment();
+    if (id !== executionId) return;
+    const context = deploymentContext();
+    if (!context?.context || !context.csrf || typeof context.dirty !== 'boolean')
+      throw new Error('No se pudo comprobar Git. Refresca el launcher y reintenta.');
+    if (reviewed && (context.context !== reviewed.context || runKey() !== reviewed.key))
+      throw new Error('Git cambió. Vuelve a comprobar y confirmar el estado actual.');
+    if (context.dirty && !reviewed) {
+      gitConfirmation = { context: context.context, csrf: context.csrf, key: runKey(), skip };
+      showDialog(
+        'Git tiene cambios',
+        '<p>La versión del programa que se va a desplegar podría no ser trazable. ¿Quieres continuar?</p>',
+        '<button class="button quiet" data-close>Cancelar</button><button class="button primary" data-action="confirm-git">Continuar sabiendo que la versión podría no ser trazable</button>',
+      );
+      return;
+    }
+    const response = await fetch('/api/deployment/git-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
+      body: JSON.stringify({
+        context: context.context,
+        ...(reviewed ? { confirmation: 'confirmed' } : {}),
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo comprobar Git.');
+    if (
+      id !== executionId ||
+      runKey() !== `${state.destination}:${target().id}:${state.process}:${result.context}`
+    )
+      throw new Error('Git cambió. Repite la comprobación.');
+    done().add(0);
+    if (skip) omitted().add(0);
+    else omitted().delete(0);
+    history.unshift({
+      target: `AWS / ${target().name}`,
+      step: steps()[0]!.title,
+      time: new Date().toLocaleTimeString('es-ES'),
+      real: true,
+      skipped: skip,
+    });
+    state.step = 1;
+    toast(
+      result.dirty ? 'Continuación con cambios Git confirmada.' : 'Git limpio. Puedes continuar.',
+    );
+  } catch (cause) {
+    toast(cause instanceof Error ? cause.message : 'No se pudo comprobar Git.');
+  } finally {
+    if (id === executionId) {
+      state.running = false;
+      render();
+    }
+  }
+}
+async function simulate() {
   if (state.destination === 'local') return;
   const plan = steps();
   const current = plan[state.step];
   if (!current) return;
+  if (current.id === 'git-clean') {
+    await checkScenarioGit();
+    return;
+  }
   const index = state.step;
   const completedSteps = done();
+  const skippedSteps = omitted();
   if (
     state.running ||
     plan.some((_, i) => i < index && !completedSteps.has(i)) ||
@@ -542,6 +628,7 @@ function simulate() {
   setTimeout(() => {
     if (id !== executionId) return;
     completedSteps.add(index);
+    skippedSteps.delete(index);
     state.running = false;
     addLog(
       `«${current.title}» completado en el escenario. No se ejecutó ninguna operación real.`,
@@ -556,6 +643,28 @@ function simulate() {
     render();
     toast('Paso simulado. No se ha ejecutado ningún comando real.');
   }, 850);
+}
+async function skipScenarioStep() {
+  if (state.destination !== 'aws' || state.running) return;
+  const plan = steps(),
+    current = plan[state.step];
+  if (!current) return;
+  if (current.id === 'git-clean') {
+    await checkScenarioGit(true);
+    return;
+  }
+  done().add(state.step);
+  omitted().add(state.step);
+  const context = `${labels[state.destination]} / ${target().name}`;
+  history.unshift({
+    target: context,
+    step: current.title,
+    time: new Date().toLocaleTimeString('es-ES'),
+    skipped: true,
+  });
+  addLog(`«${current.title}»: omitido por el usuario en la simulación.`, 'warn');
+  if (state.step < plan.length - 1) state.step++;
+  render();
 }
 document.addEventListener('click', async (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
@@ -629,8 +738,18 @@ document.addEventListener('click', async (event) => {
   }
   switch (d.action) {
     case 'run':
-      simulate();
+      await simulate();
       break;
+    case 'skip':
+      await skipScenarioStep();
+      break;
+    case 'confirm-git': {
+      const reviewed = gitConfirmation;
+      gitConfirmation = undefined;
+      modal.close();
+      if (reviewed) await checkScenarioGit(reviewed.skip, reviewed);
+      break;
+    }
     case 'terminal-toggle':
       state.terminalOpen = !state.terminalOpen;
       render();
@@ -651,6 +770,7 @@ document.addEventListener('click', async (event) => {
       executionId++;
       state.running = false;
       completed.clear();
+      skipped.clear();
       history.length = 0;
       logs.length = 0;
       state.step = 0;

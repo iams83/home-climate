@@ -122,6 +122,11 @@ async function settle(controller) {
   assert.fail('El trabajo no terminó');
 }
 async function run(controller, step, body = {}, control = false) {
+  if (step === 'prepare') {
+    const gate = (await controller.snapshot()).steps.find((s) => s.id === 'git-clean');
+    if (gate && !gate.completed)
+      await run(controller, 'git-clean', { confirmation: 'confirmed', review: gate.review });
+  }
   controller.launch(step, body, control);
   const state = await settle(controller);
   assert.equal(state.job.status, 'passed', state.job.error || step);
@@ -131,6 +136,182 @@ async function prepared(controller) {
   controller.select('update');
   for (const step of ['prepare', 'build', 'config']) await run(controller, step);
 }
+
+test('local: Git es el primer paso de instalación y actualización; limpio continúa sin confirmación', async (t) => {
+  const { controller, commands } = await fixture(t);
+  for (const process of ['install', 'update']) {
+    controller.select(process);
+    const first = (await controller.snapshot()).steps[0];
+    assert.equal(first.id, 'git-clean');
+    assert.equal(first.manual, false);
+    assert.throws(() => controller.launch('prepare'), /pasos anteriores/);
+    const state = await run(controller, 'git-clean');
+    assert.equal(state.steps[0].completed.manual, false);
+    await run(controller, 'prepare');
+  }
+  controller.select('test');
+  assert.equal((await controller.snapshot()).steps[0].id, 'prepare');
+  assert.equal(commands.length, 0);
+});
+
+test('local: cambios Git exigen consentimiento vigente incluso al saltar; un cambio posterior lo invalida', async (t) => {
+  let statusFingerprint = 'staged';
+  const { controller, commands } = await fixture(t, {
+    checkout: async () => ({
+      branch: 'dev',
+      sha,
+      revision: sha + '-dirty',
+      dirty: true,
+      statusFingerprint,
+    }),
+  });
+  const first = (await controller.snapshot()).steps[0];
+  assert.equal(first.manual, true);
+  controller.launch('git-clean');
+  assert.match((await settle(controller)).job.error, /podría no ser trazable/);
+  await assert.rejects(controller.skip('git-clean'), /podría no ser trazable/);
+  await assert.rejects(
+    controller.skip('git-clean', { confirmation: 'confirmed', review: 'stale' }),
+    /podría no ser trazable/,
+  );
+  await run(controller, 'git-clean', { confirmation: 'confirmed', review: first.review });
+  assert.equal((await controller.snapshot()).steps[0].completed.manual, true);
+  statusFingerprint = 'unstaged';
+  assert.equal((await controller.snapshot()).steps[0].completed, null);
+  await assert.rejects(
+    controller.skip('git-clean', { confirmation: 'confirmed', review: first.review }),
+    /podría no ser trazable/,
+  );
+  const next = (await controller.snapshot()).steps[0];
+  await controller.skip('git-clean', { confirmation: 'confirmed', review: next.review });
+  const state = await controller.snapshot();
+  assert.equal(state.steps[0].completed.confirmation, 'confirmed');
+  assert.match(state.logs.at(-1).text, /podría no ser trazable/);
+  assert.equal(commands.length, 0);
+});
+
+test('local: otra edición dirty invalida preparación y exige un build de las fuentes vigentes', async (t) => {
+  let fingerprint = '1'.repeat(64);
+  const checkout = async () => ({
+    branch: 'dev',
+    sha,
+    dirty: true,
+    revision: sha + '-dirty',
+    fingerprint,
+  });
+  const { root, controller } = await fixture(t, { checkout });
+  await writeFile(resolve(root, '.generated/REVISION'), sha + '-dirty');
+  await writeFile(resolve(root, '.generated/SOURCE_FINGERPRINT'), fingerprint);
+  await prepared(controller);
+  assert.equal((await controller.snapshot()).preparation.status, 'armed');
+  fingerprint = '2'.repeat(64);
+  const changed = await controller.snapshot();
+  assert.equal(changed.preparation.status, 'pending');
+  assert.ok(changed.steps.every((step) => !step.completed));
+  await run(controller, 'prepare');
+  controller.launch('build');
+  const failed = await settle(controller);
+  assert.equal(failed.job.status, 'failed', 'No admite una huella anterior con el mismo SHA-dirty');
+  await writeFile(resolve(root, '.generated/SOURCE_FINGERPRINT'), fingerprint);
+  await run(controller, 'build');
+  await run(controller, 'config');
+  assert.equal((await controller.snapshot()).preparation.status, 'armed');
+});
+
+test('local: Saltar paso registra omisiones en todos los planes sin ejecutar ni armar el servidor', async (t) => {
+  const { controller, commands } = await fixture(t, { requireRuntimeGeneration: true });
+  for (const process of ['install', 'update', 'test']) {
+    controller.select(process);
+    const ids = [
+      ...new Set([
+        ...(await controller.snapshot()).steps.map((step) => step.id),
+        'smoke',
+        'accept',
+      ]),
+    ];
+    for (const id of ids) {
+      await controller.skip(id);
+      const state = await controller.snapshot();
+      const step = [...state.steps, ...state.verification].find((step) => step.id === id);
+      assert.equal(step.completed.skipped, true);
+      assert.equal(state.job.status, 'skipped');
+      assert.equal(state.history.at(-1).status, 'skipped');
+      assert.notEqual(state.preparation.status, 'armed');
+      assert.equal(state.application.running, false);
+    }
+    assert.equal(commands.length, 0);
+    assert.equal((await controller.snapshot()).built, null);
+  }
+  await assert.rejects(controller.skip('stop'), /Paso desconocido/);
+  controller.select('install');
+  for (const id of (await controller.snapshot()).steps.map((step) => step.id))
+    await controller.skip(id);
+  controller.launch('config');
+  const checked = await settle(controller);
+  assert.equal(checked.job.status, 'passed');
+  assert.equal(checked.steps.find((step) => step.id === 'build').completed.skipped, true);
+  assert.equal(checked.steps.find((step) => step.id === 'config').completed.skipped, undefined);
+  assert.notEqual(checked.preparation.status, 'armed', 'Omitir build no acredita preparación');
+});
+
+test('local: Saltar paso no interrumpe una operación en curso', async (t) => {
+  let release;
+  const gate = new Promise((done) => {
+    release = done;
+  });
+  const { controller } = await fixture(t, { runner: async () => gate });
+  await controller.skip('git-clean');
+  await controller.skip('prepare');
+  await controller.skip('dependencies');
+  controller.launch('build');
+  await assert.rejects(controller.skip('build'), /termine/);
+  release();
+  const state = await settle(controller);
+  assert.equal(state.job.status, 'passed');
+});
+
+test('asistente HTTP: Saltar paso exige Origin/CSRF y cuerpos cerrados en Local y Dinahosting', async (t) => {
+  const { root, controller, commands } = await fixture(t);
+  const skippedRemote = [];
+  const assistant = createAssistantServer({
+    root,
+    controller,
+    remoteController: {
+      activity: () => ({}),
+      close: async () => {},
+      skip: async (step) => {
+        skippedRemote.push(step);
+        return 'fixture-job';
+      },
+    },
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const { csrf } = await (await fetch(origin + '/api/local/state')).json();
+  for (const destination of ['local', 'dinahosting']) {
+    const post = (body, token = csrf, requestOrigin = origin) =>
+      fetch(origin + `/api/${destination}/skip`, {
+        method: 'POST',
+        headers: {
+          Origin: requestOrigin,
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': token,
+        },
+        body: JSON.stringify(body),
+      });
+    assert.equal((await post({ step: 'prepare' }, 'wrong')).status, 403);
+    assert.equal((await post({ step: 'prepare' }, csrf, 'https://other.example')).status, 403);
+    assert.equal((await post({ step: 'prepare', command: 'arbitrary' })).status, 400);
+    assert.equal((await post({ step: 'prepare' })).status, 200);
+  }
+  assert.equal(
+    (await controller.snapshot()).steps.find((s) => s.id === 'prepare').completed.skipped,
+    true,
+  );
+  assert.deepEqual(skippedRemote, ['prepare']);
+  assert.equal(commands.length, 0);
+});
 
 test('local: consultas simultáneas comparten un estado completo de dependencias', async (t) => {
   let reads = 0;
@@ -146,7 +327,7 @@ test('local: consultas simultáneas comparten un estado completo de dependencias
     },
   });
   controller.select('update');
-  controller.launch('prepare');
+  controller.launch('git-clean');
   const pending = controller.snapshot();
   const concurrentReads = reads;
   release();
@@ -154,6 +335,58 @@ test('local: consultas simultáneas comparten un estado completo de dependencias
   assert.equal(concurrentReads, 1);
   assert.equal(snapshot.checkout.dependencies, true);
   assert.equal((await settle(controller)).job.status, 'passed');
+});
+
+test('local: un fallo temporal de Git conserva identidad, pasos y preparación al recuperarse', async (t) => {
+  let failed = false;
+  const { controller } = await fixture(t, {
+    checkout: async () => {
+      if (failed) throw new Error('fixture-git-unavailable');
+      return { branch: 'dev', sha, dirty: true, revision: sha };
+    },
+  });
+  await prepared(controller);
+  const before = await controller.snapshot();
+  failed = true;
+  for (let i = 0; i < 2; i++) {
+    const state = await controller.snapshot();
+    assert.equal(state.checkout.branch, before.checkout.branch);
+    assert.equal(state.checkout.sha, before.checkout.sha);
+    assert.equal(state.checkout.revision, before.checkout.revision);
+    assert.equal(state.checkout.dirty, true);
+    assert.ok(state.checkout.error);
+    assert.equal(state.preparation.status, 'unknown');
+    assert.deepEqual(state.steps, before.steps);
+    assert.deepEqual(state.built, before.built);
+  }
+  failed = false;
+  const recovered = await controller.snapshot();
+  assert.equal(recovered.checkout.error, null);
+  assert.equal(recovered.preparation.status, 'armed');
+  assert.deepEqual(recovered.steps, before.steps);
+  assert.deepEqual(recovered.built, before.built);
+  assert.ok(!recovered.logs.some((entry) => entry.text.includes('El checkout ha cambiado')));
+});
+
+test('local: un cambio real de checkout durante un fallo Git invalida los pasos al recuperarse', async (t) => {
+  let failed = false,
+    branch = 'dev';
+  const { controller } = await fixture(t, {
+    checkout: async () => {
+      if (failed) throw new Error('fixture-git-unavailable');
+      return { branch, sha, dirty: false, revision: sha };
+    },
+  });
+  await prepared(controller);
+  failed = true;
+  assert.ok((await controller.snapshot()).checkout.error);
+  branch = 'main';
+  failed = false;
+  const state = await controller.snapshot();
+  assert.equal(state.checkout.branch, 'main');
+  assert.equal(state.preparation.status, 'pending');
+  assert.ok(state.steps.every((step) => step.completed === null));
+  assert.equal(state.built, null);
 });
 
 test('local: bloquea saltos y procesos desconocidos; ejecuta solo comandos fijados con entorno aislado', async (t) => {
@@ -229,7 +462,7 @@ test('local: rama auxiliar usa dev, selección heredada ignorada y cambios de bu
     env: { ...publicEnvironment(), WEB_TEMPLATE_ENVIRONMENT: 'main', APP_REVISION: 'override' },
     checkout: async () => ({ branch, sha, dirty: false, revision: sha }),
   });
-  controller.launch('prepare');
+  controller.launch('git-clean');
   let state = await settle(controller);
   assert.equal(state.job.status, 'passed');
   await prepared(controller);
@@ -369,8 +602,77 @@ test('asistente HTTP: Host, Origin y token, acciones cerradas, límite de JSON y
     assert.equal((await fetch(url + path)).status, 200);
   assert.equal((await fetch(url + '/.local/secrets.enc.json')).status, 404);
   assert.equal((await fetch(url + '/server.mjs')).status, 404);
-  assert.equal((await send({ step: 'prepare' })).status, 202);
+  assert.equal((await send({ step: 'git-clean' })).status, 202);
   assert.equal((await settle(controller)).job.status, 'passed');
+});
+
+test('asistente HTTP: conserva UTF-8 fragmentado y rechaza bytes inválidos sin aplicar el perfil', async (t) => {
+  const { root, controller } = await fixture(t);
+  const state = { branch: 'dev', environment: 'dev', context: 'fixture-context' };
+  let applied;
+  const assistant = createAssistantServer({
+    root,
+    controller: {
+      ...controller,
+      configure: (_environment, profile) => {
+        applied = profile;
+      },
+    },
+    gitManager: { state: async () => state, check: async () => state, idle() {} },
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const url = `http://127.0.0.1:${assistant.server.address().port}`;
+  const { csrf } = await (await fetch(url + '/api/deployment/state')).json();
+  const send = (chunks) =>
+    new Promise((done, reject) => {
+      const req = request(
+        url + '/api/deployment/profile',
+        {
+          method: 'POST',
+          headers: { Origin: url, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        },
+        (response) => {
+          response.resume();
+          response.on('end', () => done(response.statusCode));
+        },
+      );
+      req.on('error', reject);
+      void (async () => {
+        for (const chunk of chunks.slice(0, -1)) {
+          req.write(chunk);
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+        req.end(chunks.at(-1));
+      })().catch(reject);
+    });
+  for (const character of ['á', '雪', '🙂']) {
+    const path = `carpeta-${character}.yaml`;
+    const bytes = Buffer.from(
+      JSON.stringify({ destination: 'local', context: state.context, 'config.privatefile': path }),
+    );
+    const start = bytes.indexOf(Buffer.from(character));
+    const end = start + Buffer.byteLength(character);
+    const chunks = [
+      bytes.subarray(0, start),
+      ...Array.from(bytes.subarray(start, end), (byte) => Buffer.from([byte])),
+      bytes.subarray(end),
+    ];
+    assert.equal(await send(chunks), 200);
+    assert.equal(applied['config.privatefile'], path);
+  }
+  const before = applied;
+  assert.equal(
+    await send([
+      Buffer.from('{"destination":"local","config.privatefile":"'),
+      Buffer.from([0xc3]),
+      Buffer.from('"}'),
+    ]),
+    400,
+  );
+  assert.equal(applied, before);
+  assert.equal(await send([Buffer.from(' '.repeat(24 * 1024) + '雪')]), 413);
+  assert.equal(applied, before);
 });
 
 test('config worker: proyección explícita sin secretos ni mensajes de parser privados', async (t) => {
@@ -412,13 +714,13 @@ test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan 
   assert.equal(state.application.running, false);
   assert.deepEqual(
     state.steps.map((s) => s.id),
-    ['prepare', 'dependencies', 'build', 'config'],
+    ['git-clean', 'prepare', 'dependencies', 'build', 'config'],
   );
   assert.ok(state.logs.some((entry) => entry.text.includes('Sistema armado')));
   controller.select('update');
   assert.equal((await controller.snapshot()).preparation.status, 'armed');
   await run(controller, 'start', {}, true);
-  assert.throws(() => controller.launch('prepare'), /Apaga el servidor/);
+  assert.throws(() => controller.launch('prepare'), /pasos anteriores/);
   state = await run(controller, 'stop', {}, true);
   assert.equal(state.preparation.status, 'armed');
   await prepared(controller);
@@ -427,7 +729,7 @@ test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan 
   assert.equal(state.preparation.status, 'armed');
   assert.deepEqual(
     state.steps.map((s) => s.id),
-    ['prepare', 'build', 'config'],
+    ['git-clean', 'prepare', 'build', 'config'],
   );
 });
 
@@ -549,6 +851,40 @@ test('asistente HTTP: forzar arranque conserva Origin/CSRF y rechaza opciones ar
   assert.equal((await settle(controller)).application.running, false);
 });
 
+test('UI local: Saltar paso está disponible con requisitos pendientes y distingue omisiones en plan y verificación', async (t) => {
+  const { controller } = await fixture(t);
+  const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  const { ui, environment } = await localUI(state);
+  environment.onPost = ({ url, body }) => {
+    assert.equal(url, '/api/local/skip');
+    const step = [...environment.state.steps, ...environment.state.verification].find(
+      (step) => step.id === body.step,
+    );
+    step.completed = { time: 'fixture', manual: false, skipped: true };
+    environment.state.job = { step: body.step, status: 'skipped' };
+  };
+  for (const step of state.steps) {
+    await ui.localClick({ dataset: { localStep: step.id } });
+    const skipButton = ui
+      .renderLocal('process')
+      .match(new RegExp(`<button[^>]*data-local-skip="${step.id}"[^>]*>`))[0];
+    assert.ok(!skipButton.includes('disabled'));
+    await ui.localClick({ dataset: { localSkip: step.id } });
+  }
+  for (const step of ['smoke', 'accept']) {
+    const button = ui
+      .renderLocal('process')
+      .match(new RegExp(`<button[^>]*data-local-skip="${step}"[^>]*>`))[0];
+    assert.ok(!button.includes('disabled'), 'Se puede omitir aunque el servidor esté apagado');
+    await ui.localClick({ dataset: { localSkip: step } });
+  }
+  assert.match(ui.renderLocal('process'), /Omitido por el usuario/);
+  assert.match(ui.renderLocal('process'), /Omitido/);
+  assert.equal(environment.prepared, 0);
+  assert.equal(environment.activated, 0);
+  assert.equal(environment.calls.length, state.steps.length + 2);
+});
+
 async function localUI(state) {
   const source = await readFile(
     new URL('../utils/deploy-assistant/local.ts', import.meta.url),
@@ -569,6 +905,15 @@ async function localUI(state) {
     activated: 0,
     dirty: false,
     locked: false,
+    dialog: {
+      innerHTML: '',
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+      },
+    },
   };
   const exports = {};
   const dependency = {
@@ -596,13 +941,15 @@ async function localUI(state) {
       activeElement: null,
       addEventListener: () => {},
       querySelector: (selector) =>
-        selector === '[data-local-server-controls]'
-          ? controls
-          : selector === '[data-local-server-status]'
-            ? footer
-            : environment.editing && selector === '[data-deployment-form], [data-runtime-editor]'
-              ? {}
-              : null,
+        selector === '#modal'
+          ? environment.dialog
+          : selector === '[data-local-server-controls]'
+            ? controls
+            : selector === '[data-local-server-status]'
+              ? footer
+              : environment.editing && selector === '[data-deployment-form], [data-runtime-editor]'
+                ? {}
+                : null,
     },
     fetch: async (url, options) => {
       if (options?.body) {
@@ -625,6 +972,39 @@ async function localUI(state) {
   await exports.refreshLocal();
   return { ui: exports, controls, footer, environment };
 }
+
+test('UI local: Git con cambios pausa el plan antes de operar y conserva la revisión del aviso al confirmar', async (t) => {
+  const { controller } = await fixture(t, {
+    checkout: async () => ({ branch: 'dev', sha, revision: sha + '-dirty', dirty: true }),
+  });
+  const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  const { ui, environment } = await localUI(state);
+  await ui.localClick({ dataset: { localPlan: 'start' } });
+  assert.deepEqual(environment.calls, []);
+  assert.match(environment.dialog.innerHTML, /podría no ser trazable/);
+  assert.match(environment.dialog.innerHTML, /Cancelar/);
+  const review = state.steps[0].review;
+  environment.state.steps[0].review = 'changed-after-dialog';
+  await ui.localClick({ dataset: { localConfirm: 'confirmed', localConfirmStep: 'git-clean' } });
+  assert.deepEqual(environment.calls[0].body, {
+    step: 'git-clean',
+    confirmation: 'confirmed',
+    review,
+  });
+});
+
+test('UI local: cambiar fuentes o revisión detiene el plan antes de enviar otra operación', async (t) => {
+  for (const field of ['fingerprint', 'revision']) {
+    const { controller } = await fixture(t);
+    const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+    state.checkout.fingerprint = 'first';
+    const { ui, environment } = await localUI(state);
+    environment.state.checkout[field] = 'changed';
+    await ui.localClick({ dataset: { localPlan: 'start' } });
+    assert.deepEqual(environment.calls, []);
+    assert.match(ui.renderLocal('process'), /Cambió el destino/);
+  }
+});
 
 test('UI local: genera el runtime antes de completar el paso y abre la generación seleccionada al arrancar', async (t) => {
   const { controller } = await fixture(t);

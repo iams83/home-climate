@@ -29,6 +29,8 @@ La base se carga en memoria y persiste en disco. Está destinada a pequeños con
 
 Las operaciones condicionales y el consumo se serializan, incluyendo sesiones y estados OAuth. La caducidad se comprueba en cada lectura; la limpieza TTL no concede validez a un registro caducado. NeDB compacta al abrir/cerrar el repositorio; no garantiza guardar las últimas escrituras ante un corte eléctrico. Para una copia consistente, detén la aplicación y conserva el fichero de base y los datos privados por separado del artefacto.
 
+El launcher permite **Saltar paso**, con omisión registrada y sin acreditar preparación/verificación. La comprobación inicial de Git siempre se realiza: con cambios exige consentimiento también al saltarla. Las acciones posteriores conservan sus requisitos. Consulta [los controles del plan](../utils/deploy-assistant/README.md#procesos-y-consola).
+
 ## Configurar servicios
 
 El launcher es el flujo recomendado: genera el snapshot y el sobre selectivo y arranca con ambos. Como alternativa manual sin snapshot, crea el YAML privado, selecciona sus rutas, crea el sobre cifrado en la ubicación calculada y arranca desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado para configuración/datos, por ejemplo `.local/dev/local/manual/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
@@ -75,7 +77,7 @@ El JSON de entrada tiene claves lógicas planas:
 ```json
 {
   "local.google.clientSecret": "SECRETO_PRIVADO_DEL_CLIENTE",
-  "local.demo.signingKey": "CLAVE_PRIVADA_DE_LA_DEMOSTRACION"
+  "demo.signingKey": "CLAVE_PRIVADA_DE_LA_DEMOSTRACION"
 }
 ```
 
@@ -86,7 +88,7 @@ Para crear el primer sobre con entrada oculta en PowerShell 7, después de selec
 ```powershell
 $entradas = @{
   'local.google.clientSecret' = Read-Host 'Secreto del cliente Google' -MaskInput
-  'local.demo.signingKey' = Read-Host 'Clave HMAC de la demo' -MaskInput
+  'demo.signingKey' = Read-Host 'Clave HMAC de la demo' -MaskInput
 }
 try {
   $entradas | ConvertTo-Json -Compress | npm.cmd run secrets -- create $sobreLocal

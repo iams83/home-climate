@@ -24,6 +24,8 @@ export class FoundationStack extends Stack {
       versioned: true,
       removalPolicy: RemovalPolicy.RETAIN,
     });
+    // Retained data must keep its HTTPS policy when the stack is removed/replaced.
+    files.policy!.applyRemovalPolicy(RemovalPolicy.RETAIN);
     const table = new dynamodb.Table(this, 'Records', {
       tableName: c.names.table,
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },

@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { sourceFingerprint } from './source-fingerprint.mjs';
 
 export function buildEnvironment(root, env = process.env) {
   let environment = env.WEB_TEMPLATE_ENVIRONMENT;
@@ -49,6 +50,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const root = resolve(import.meta.dirname, '..');
   const environment = buildEnvironment(root);
   const revision = buildRevision(root);
+  const fingerprint = sourceFingerprint(root);
+  // A failed/partial build must not leave a certificate for the previous outputs.
+  rmSync(resolve(root, '.generated/SOURCE_FINGERPRINT'), { force: true });
   console.log(`Identidad del build: ${environment}, ${revision}`);
   const result = spawnSync(
     process.execPath,
@@ -61,9 +65,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   );
   if (result.error) throw result.error;
   if (result.status === 0) {
+    if (sourceFingerprint(root) !== fingerprint)
+      throw new Error('Las fuentes cambiaron durante el build. Vuelve a construir.');
     mkdirSync(resolve(root, '.generated'), { recursive: true });
     writeFileSync(resolve(root, '.generated/REVISION'), revision);
     writeFileSync(resolve(root, '.generated/ENVIRONMENT'), environment);
+    writeFileSync(resolve(root, '.generated/SOURCE_FINGERPRINT'), fingerprint);
   }
   process.exitCode = result.status ?? 1;
 }

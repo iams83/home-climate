@@ -2,6 +2,8 @@
 
 La plantilla debe permitir iniciar cualquier proyecto web mediante un fork y llegar a una demostración funcional en local, Dinahosting y AWS. Su alcance termina al demostrar comunicación frontend/backend, login, almacenamiento NoSQL, ficheros y acceso a secretos. A partir de ese punto cada fork añade su negocio.
 
+Consulta solo el contrato que vayas a cambiar: [entornos](#identidad-de-proyecto-y-entornos), [proveedores](#componentes-y-proveedores), [configuración/secretos](#configuración-y-secretos), [sesión/datos](#identidad-sesión-y-datos), [API/UI](#hello-world-y-contrato-http) o [empaquetado/despliegue](#empaquetado-y-despliegue). La evidencia y las prioridades están en [estado](estado.md).
+
 ## Identidad de proyecto y entornos
 
 El nombre Unix del proyecto es el prefijo de recursos. El fork comienza sustituyendo `web-template-project` con [scripts/fork-name.mjs](../scripts/fork-name.mjs), antes de instalar o desplegar. No hay un generador adicional de proyectos.
@@ -41,7 +43,7 @@ Local y Dinahosting pueden tener todas las funciones de la demo sin cuenta AWS u
 
 En local la raíz privada predeterminada es `.local/local/`: almacén unificado y ficheros compartidos entre ramas, con NeDB por proyecto/entorno. El sobre del servidor es selectivo y pertenece a una generación por entorno, separado del unificado; su ruta se calcula y no se puede declarar en las capas editables de Local. Las rutas de datos privadas explícitas prevalecen; Dinahosting define `app.homeDir` absoluto por instalación, solo en despliegue; el almacenamiento relativo parte de él, aunque su ruta difiera de SFTP. Sus datos y generaciones quedan bajo `.local/`. AWS conserva la raíz por entorno/destino.
 
-El launcher utiliza `.local/local/secrets.enc.json` como fuente única de secretos locales para todos los destinos. El usuario nombra las entradas y las referencia con `${secret.nombre}`; el acceso SFTP pertenece a `deployment`. El servidor local arranca con una generación derivada y exige desbloquear el almacén central, también al forzarlo. La capa de montaje solo participa en el despliegue; la compilación no la lee ni la incorpora al paquete.
+El launcher utiliza `.local/local/secrets.enc.json` como fuente única de secretos locales para todos los destinos. El usuario nombra las entradas y las referencia con `${secret.nombre}`; el acceso SFTP pertenece a `infrastructure.sftp`, con `infrastructure.provider: sftp_copy`. El servidor local arranca con una generación derivada y exige desbloquear el almacén central, también al forzarlo. La capa de montaje solo participa en el despliegue; la compilación no la lee ni la incorpora al paquete.
 
 Local/Dinahosting exportan la configuración con referencias y solo las entradas usadas por el runtime. Cada generación tiene una contraseña independiente guardada cifrada en el almacén central; no reemplaza generaciones anteriores. La clave maestra permanece en el navegador. Rutas, activación, recuperación y sesiones de otros sobres se describen en [la guía del launcher](../utils/deploy-assistant/README.md#secretos-del-runtime).
 
@@ -58,6 +60,8 @@ Google directo y Cognito utilizan OIDC con código de autorización y PKCE. El b
 El backend actúa como BFF: el navegador conserva una cookie de sesión HttpOnly, SameSite=Lax, Secure bajo HTTPS y sin Domain. La sesión persistente se consulta en cada acceso, incluido su vencimiento. La duración predeterminada es ocho horas; no hay renovación automática con refresh tokens. Logout elimina la sesión de la aplicación, sin cerrar la sesión del proveedor.
 
 Las escrituras autenticadas requieren Origin permitido y cabecera `X-CSRF-Token`. La identidad estable es `issuer + sub`, no el email. Cambiar de proveedor no fusiona usuarios ni migra sus datos.
+
+Cuando la API devuelve 401, la UI limpia sesión, nota, fichero y prueba HMAC, y vuelve a ofrecer login. Las respuestas pendientes de la sesión anterior no restauran datos. Ante un conflicto de revisión de la nota, conserva el borrador, bloquea nuevos guardados y permite consultar la versión actual; el usuario elige cargarla o conservar su texto con la revisión actual antes de volver a guardar. Esa elección no escribe automáticamente.
 
 El puerto de documentos almacena valores por clave y ofrece revisión, caducidad, actualización condicional, consumo atómico y borrado. `expectedRevision: 0` exige que no exista el registro físico, incluso si está caducado; una revisión incompatible provoca conflicto. Las sesiones y la demo comparten este contrato en NeDB, DynamoDB y MySQL/MariaDB. La limpieza física elimina registros, pero la comprobación de caducidad pertenece también a la aplicación.
 
@@ -90,6 +94,8 @@ Los errores API son JSON con código. Swagger y sus assets son rutas HTML/estát
 
 JSON malformado devuelve 400 y un cuerpo demasiado grande devuelve 413. Hello, config, OpenAPI y Swagger no consultan la sesión ni sus proveedores aunque llegue una cookie; la sesión se carga en las rutas de autenticación que la necesitan y en la demo. Health consulta los recursos de forma independiente, sin sesión ni inicio de login.
 
+La UI carga nota y fichero de forma independiente y conserva cada respuesta correcta aunque falle la otra. Cada recurso mantiene su edición, guardado y borrado bloqueados hasta completar una lectura válida, y ofrece reintentar si falla. Un fichero vacío recibido correctamente sí se puede editar; una lectura fallida no se interpreta como contenido vacío. Las respuestas pendientes no restauran datos privados después del logout.
+
 El contrato de `GET <apiBase>/health` está en [health.ts](../apps/backend/src/health.ts) y el esquema compartido. Devuelve 200 si todos los recursos responden `OK`, o 503 con el mismo JSON si alguno devuelve `ERROR`:
 
 ```json
@@ -104,13 +110,19 @@ Cada comprobación tiene un límite de 12 segundos; las peticiones concurrentes 
 
 ## Empaquetado y despliegue
 
+Todos los pasos del launcher admiten **Saltar paso**, registrado como resultado distinto de ejecución/aceptación. La omisión no crea recursos ni acredita la tarea; las acciones posteriores conservan sus requisitos. La comprobación inicial de Git siempre se realiza, también al saltarla, y exige consentimiento si hay cambios. En AWS este paso es real y los posteriores siguen simulados. El [flujo del launcher](../utils/deploy-assistant/README.md#procesos-y-consola) detalla continuación y recuperación.
+
 `npm run release` genera un bundle Node/Passenger autocontenido con backend, frontend, configuración y Swagger, y un bundle Lambda con API, configuración y Swagger. No llevan datos privados ni requieren instalar dependencias en Dinahosting. Los Dockerfiles declaran las bases usadas en construcción y Lambda; fijarlas por digest sigue pendiente.
 
 El HTML compilado incluye una base de assets y metadatos públicos de proyecto, entorno y revisión. Node adapta la base al montaje; CloudFront utiliza la base de raíz compilada. Así las rutas anidadas del fallback SPA resuelven los mismos assets que la página principal. El smoke comprueba esa identidad frente al backend y descarga los scripts y hojas de estilo enlazados.
 
 El build captura SHA Git y sufijo `-dirty` si hay cambios no ignorados, salvo revisión explícita de CI/pruebas. Persiste en `.generated/REVISION` y en `REVISION` de los paquetes; hello/health devuelven esa revisión al arrancar, sin consultar Git en runtime. Una variable `APP_REVISION` incompatible se rechaza. El [contrato operativo](deployment/README.md#revisión-que-se-publica) precisa límites y comandos.
 
+Instalación/actualización empiezan comprobando Git: limpio continúa; con cambios exige aceptar que la versión podría no ser trazable. Cancelar detiene el avance y el consentimiento se liga al estado revisado. El [contrato operativo](deployment/README.md#revisión-que-se-publica) define cambios contemplados y límites de identidad.
+
 El proveedor de ficheros `local` admite `services.files.directory` absoluto o relativo a la raíz de la aplicación (`rootDir` en Local, `app.homeDir` en Dinahosting), independientemente del cwd de Passenger. Las claves de objetos siguen rechazando traversal y enlaces. Dos instalaciones requieren directorios privados y bases propios: copiar un paquete a otra ruta no convierte dev en main ni separa rutas absolutas compartidas.
+
+El plan **Desinstalación** de Dinahosting vacía únicamente la carpeta SFTP seleccionada, conservando su raíz. Primero exige detener Passenger y revisar copias, enumera todo el contenido por nombres/metadatos y solicita confirmar ese inventario. Borra entradas secuencialmente, sin seguir enlaces ni usar borrado recursivo del servidor; un cambio observado o un fallo exige enumerar y confirmar los restos. Incluye archivos ocultos, datos y generaciones remotas. La aplicación del panel, SQL, OAuth y otros recursos o rutas externos se retiran manualmente según [la guía de retirada](dinahosting.md#desinstalación).
 
 En AWS CloudFront sirve el frontend S3 privado y enruta `/api` y `/api/*` a HTTP API → Lambda Docker. Esos comportamientos API no tienen caché y conservan cookies, consultas y cabeceras necesarias para la sesión. El backend Lambda no sirve el frontend.
 

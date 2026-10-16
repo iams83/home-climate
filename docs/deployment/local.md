@@ -6,6 +6,8 @@ Por defecto: destino **local**, entorno inferido de Git (**main → main; otras 
 
 Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor-local): instalar/actualizar genera `runtime.yaml` y un subconjunto cifrado en `.local/<entorno>/local/deployments/<UUID>/` y deja el sistema apagado. La cabecera reutiliza esa generación al arrancar; cada arranque, incluido el forzado, exige estos archivos y el almacén unificado desbloqueado. El checklist siguiente utiliza terminal. En ambos casos, smoke y aceptación se realizan con el servidor encendido.
 
+El primer paso del asistente comprueba si Git está limpio: continúa automáticamente si lo está y, si hay cambios, solicita confirmar que se acepta desplegar una versión que podría no ser trazable. Cancelar conserva el plan sin avanzar. Antes de usar los comandos de terminal, revisa también `git status --short`.
+
 Para ejecutar desde terminal una generación preparada por el launcher, selecciona `WEB_TEMPLATE_RUNTIME_CONFIG` con su ruta `runtime.yaml` y proporciona privadamente la contraseña de esa generación mediante la variable `keyEnv` indicada. La contraseña está en `launcher.runtime.local.<entorno>.<UUID>.password` del almacén unificado. No utilices la contraseña maestra para abrir el sobre del servidor. Conserva el entorno y la revisión del build.
 
 ## Primera instalación
@@ -30,7 +32,7 @@ Para ejecutar desde terminal una generación preparada por el launcher, seleccio
 
   La rama main selecciona producción; cualquier otra rama selecciona desarrollo. Tras cambiar de rama, recompila. No hay carga automática de `.env`. Los valores base están en [config](../../config/base.yaml) y [destino local](../../config/destinations/local.yaml).
 
-- [ ] Para la demo completa, preparar el YAML privado y el sobre mediante [Configurar servicios](../desarrollo-local.md#configurar-servicios) y [Gestionar el sobre cifrado](../desarrollo-local.md#gestionar-el-sobre-cifrado). Necesita cliente Google, retorno `http://localhost:3000/api/auth/callback` y entradas `local.google.clientSecret` y `local.demo.signingKey`.
+- [ ] Para la demo completa, preparar el YAML privado y el sobre mediante [Configurar servicios](../desarrollo-local.md#configurar-servicios) y [Gestionar el sobre cifrado](../desarrollo-local.md#gestionar-el-sobre-cifrado). Necesita cliente Google, retorno `http://localhost:3000/api/auth/callback` y entradas `local.google.clientSecret` y `demo.signingKey`.
 - [ ] Seleccionar rutas/clave desde tu terminal privada; recompilar si cambia proyecto/entorno. El montaje se compone al arrancar y no participa en la compilación. Arrancar desde esa misma terminal.
 
   ```powershell

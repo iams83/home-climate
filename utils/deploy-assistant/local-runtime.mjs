@@ -3,8 +3,15 @@ import { promisify } from 'node:util';
 import { readFile, access, realpath } from 'node:fs/promises';
 import { resolve, dirname, delimiter } from 'node:path';
 import { createServer } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
+import {
+  gitCleanStep,
+  gitCleanReview,
+  needsGitConfirmation,
+  dirtyGitWarning,
+} from './git-clean-check.mjs';
 import { smoke } from '../../scripts/smoke.mjs';
+import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
 import { createTerminalJournal, terminalDimensions, runPtyCommand } from './terminal-runtime.mjs';
 import { deploymentEnvironment, localProfileEnvironment } from './deployment-runtime.mjs';
 import {
@@ -68,19 +75,23 @@ export async function gitCheckout(root, env) {
   try {
     const branch = await git('branch', '--show-current');
     const sha = await git('rev-parse', '--verify', 'HEAD');
-    const dirty = Boolean(await git('status', '--porcelain', '--untracked-files=normal'));
+    const status = await git('status', '--porcelain', '--untracked-files=normal');
+    const dirty = Boolean(status);
     if (!/^[a-f0-9]{40,64}$/.test(sha)) throw new Error();
     return {
       branch: branch || '(HEAD separado)',
       sha,
       dirty,
       revision: sha + (dirty ? '-dirty' : ''),
+      fingerprint: sourceFingerprint(root),
+      statusFingerprint: createHash('sha256').update(status).digest('hex'),
     };
   } catch {
     throw new LocalError('No se pudo consultar Git. Usa un checkout con commits y Git en PATH.');
   }
 }
 const definitions = {
+  'git-clean': gitCleanStep,
   prepare: {
     id: 'prepare',
     title: 'Comprobar el checkout',
@@ -170,8 +181,8 @@ const definitions = {
   },
 };
 const plans = {
-  install: ['prepare', 'dependencies', 'build', 'config', 'runtime'],
-  update: ['prepare', 'build', 'config', 'runtime'],
+  install: ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'runtime'],
+  update: ['git-clean', 'prepare', 'build', 'config', 'runtime'],
   test: ['prepare', 'build', 'config', 'tests', 'runtime', 'smoke', 'accept'],
 };
 
@@ -357,7 +368,13 @@ export function createLocalController({
       (verifyRevision && !/^[a-f0-9]{40,64}(-dirty)?$/.test(revision.trim()))
     )
       throw new LocalError('Identidad compilada inválida. Recompila.');
-    return { environment: environment.trim(), revision: revision.trim() };
+    const fingerprint = await readFile(resolve(root, '.generated/SOURCE_FINGERPRINT'), 'utf8')
+      .then((value) => value.trim())
+      .catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+    return { environment: environment.trim(), revision: revision.trim(), fingerprint };
   }
   async function readCheckout() {
     let next;
@@ -365,17 +382,19 @@ export function createLocalController({
       next = { ...(await checkout(root, safeEnv)), error: null };
     } catch (error) {
       next = {
-        branch: 'desconocida',
-        sha: '',
-        dirty: false,
-        revision: '',
+        branch: info?.branch ?? 'desconocida',
+        sha: info?.sha ?? '',
+        dirty: info?.dirty ?? false,
+        revision: info?.revision ?? '',
+        fingerprint: info?.fingerprint,
+        statusFingerprint: info?.statusFingerprint,
         error: error instanceof LocalError ? error.message : 'No se pudo consultar el checkout.',
       };
     }
     next.node = process.versions.node;
     next.dependencies = await exists(resolve(root, 'node_modules/typescript/bin/tsc'));
     next.root = root;
-    if (!next.error && info && (next.branch !== info.branch || next.revision !== info.revision)) {
+    if (!next.error && info && gitCleanReview(next) !== gitCleanReview(info)) {
       completed.clear();
       armed = null;
       built = null;
@@ -412,7 +431,8 @@ export function createLocalController({
     const artifact = await identity();
     if (
       artifact.environment !== deploymentEnvironment(info.branch) ||
-      artifact.revision !== info.revision
+      artifact.revision !== info.revision ||
+      (info.fingerprint !== undefined && artifact.fingerprint !== info.fingerprint)
     )
       throw new LocalError('El build no corresponde al checkout. Vuelve a construir.');
     const publicConfig = configReader
@@ -647,6 +667,22 @@ export function createLocalController({
     await refresh();
     if (closing) throw new LocalError('El asistente se está deteniendo.');
     if (!(id === 'start' && body.force === 'true')) requireBranch();
+    if (
+      controllerPlans[processKind].includes('git-clean') &&
+      !['git-clean', 'start'].includes(id) &&
+      !completed.has('git-clean')
+    )
+      throw new LocalError('Completa primero la comprobación de Git.');
+    if (id === 'git-clean') {
+      if (needsGitConfirmation(info, body)) throw new LocalError(dirtyGitWarning);
+      log(
+        info.dirty
+          ? 'Usuario: continuar con cambios Git; la versión podría no ser trazable.'
+          : 'Git limpio. Se puede continuar.',
+        'success',
+      );
+      return;
+    }
     if (['dependencies', 'build', 'tests'].includes(id) && application)
       throw new LocalError('Detén la aplicación propia antes de instalar, compilar o probar.');
     if (id === 'prepare') {
@@ -678,7 +714,8 @@ export function createLocalController({
         const artifact = await identity();
         if (
           artifact.environment !== deploymentEnvironment(info.branch) ||
-          artifact.revision !== info.revision
+          artifact.revision !== info.revision ||
+          (info.fingerprint !== undefined && artifact.fingerprint !== info.fingerprint)
         )
           throw new LocalError('El checkout cambió durante el build. Vuelve a construir.');
         built = artifact;
@@ -734,7 +771,7 @@ export function createLocalController({
         'success',
       );
     } else if (id === 'accept') {
-      if (!applicationReady || !completed.has('smoke'))
+      if (!applicationReady || !completed.has('smoke') || completed.get('smoke').skipped)
         throw new LocalError('Arranca el servidor y completa el smoke antes de aceptar el flujo.');
       if (
         !config?.authConfigured ||
@@ -793,12 +830,12 @@ export function createLocalController({
           active.status = 'passed';
           completed.set(id, {
             time: new Date().toLocaleTimeString('es-ES'),
-            manual: Boolean(definitions[id].manual),
+            manual: Boolean(definitions[id].manual || (id === 'git-clean' && info.dirty)),
             ...(body.confirmation ? { confirmation: body.confirmation } : {}),
           });
           if (
             id === (requireRuntimeGeneration ? 'runtime' : 'config') &&
-            ['build', 'config'].every((step) => completed.has(step))
+            ['build', 'config'].every((step) => completed.has(step) && !completed.get(step).skipped)
           ) {
             armed = { branch: info.branch, revision: info.revision };
             log(
@@ -844,6 +881,9 @@ export function createLocalController({
       process: processKind,
       steps: controllerPlans[processKind].map((id) => ({
         ...definitions[id],
+        ...(id === 'git-clean'
+          ? { manual: Boolean(info?.dirty), review: gitCleanReview(info) }
+          : {}),
         completed: completed.get(id) || null,
       })),
       job: job && { ...job },
@@ -874,6 +914,48 @@ export function createLocalController({
         keyReady: runtimePasswords.has(generation.generation),
       },
     };
+  }
+  async function skip(id, body = {}) {
+    const idle = () => {
+      if (closing || job?.status === 'running')
+        throw new LocalError('Espera a que termine la operación.');
+    };
+    idle();
+    await refresh();
+    idle();
+    if (![...controllerPlans[processKind], 'smoke', 'accept'].includes(id))
+      throw new LocalError('Paso desconocido.', 400);
+    if (id === 'git-clean') {
+      requireBranch();
+      if (needsGitConfirmation(info, body)) throw new LocalError(dirtyGitWarning);
+    }
+    completed.set(id, {
+      time: new Date().toLocaleTimeString('es-ES'),
+      manual: id === 'git-clean' && info.dirty,
+      skipped: true,
+      ...(id === 'git-clean' && body.confirmation ? { confirmation: body.confirmation } : {}),
+    });
+    const now = new Date().toISOString();
+    job = {
+      id: randomUUID(),
+      step: id,
+      status: 'skipped',
+      error: null,
+      startedAt: now,
+      finishedAt: now,
+    };
+    if (['build', 'config', 'runtime'].includes(id)) armed = null;
+    records.push({ ...job, process: processKind });
+    if (records.length > 100) records.shift();
+    log(
+      id === 'git-clean'
+        ? info.dirty
+          ? 'Git comprobado: el usuario confirma continuar con una versión que podría no ser trazable.'
+          : 'Git comprobado: limpio.'
+        : `${definitions[id].title}: omitido por el usuario, sin ejecutar ni verificar.`,
+      'warn',
+    );
+    return job.id;
   }
   function select(process) {
     if (!Object.hasOwn(plans, process)) throw new LocalError('Proceso desconocido.', 400);
@@ -985,6 +1067,7 @@ export function createLocalController({
     snapshot,
     select,
     launch,
+    skip,
     resize,
     close,
     activity,

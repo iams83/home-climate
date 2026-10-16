@@ -1,6 +1,8 @@
 # Asistente de despliegue
 
-Web Node local para editar configuración, gestionar secretos y ejecutar Local/Dinahosting. AWS comparte el editor, pero su proceso y publicación de secretos están [diseñados, pendientes](../../docs/aws.md#diseño-del-proceso-aws-del-launcher). La evidencia está en [estado](../../docs/estado.md).
+Web Node local para editar configuración, gestionar secretos y ejecutar Local/Dinahosting. En AWS el editor y la comprobación de Git son reales; los pasos restantes del proceso y la publicación de secretos están [diseñados, pendientes](../../docs/aws.md#diseño-del-proceso-aws-del-launcher). Consulta [estado](../../docs/estado.md) antes de retomar una instalación.
+
+Para operar, sigue Arranque y el recorrido mínimo. Consulta después solo el apartado necesario: [YAML/acceso](#configuración-yaml), [generaciones de runtime](#secretos-del-runtime), [controles y recuperación del plan](#procesos-y-consola) o [gestor de secretos](#gestor-de-secretos-independiente).
 
 ## Arranque
 
@@ -15,11 +17,26 @@ Abrir <http://127.0.0.1:4317>. Reiniciar el launcher y recargar tras cambiar fue
 
 El almacén maestro es `.local/local/secrets.enc.json`, compartido entre ramas/destinos. Crearlo/desbloquearlo desde **Secretos**. Si se pierde la contraseña, el usuario puede borrar manualmente ese fichero y pulsar **Recargar fichero**; solo cuando falta se ofrece empezar de cero. Se pierden entradas y claves de generaciones anteriores, que deben volver a prepararse.
 
+Recorrido mínimo:
+
+1. **Secretos:** crear/desbloquear el maestro e introducir y guardar las referencias pendientes.
+2. **Destino → Configuración:** guardar las capas y aplicar la selección/acceso. Dinahosting necesita la huella SSH contrastada.
+3. **Proceso → Primera instalación/Actualización → Ejecutar plan:** comprobar Git y confirmar las intervenciones que solicite.
+4. **Local:** encender Servidor local y aceptar la demo. **Dinahosting:** reiniciar Passenger y completar el [checklist](../../docs/deployment/dinahosting.md). **AWS:** continuar por su [checklist CLI/pipeline](../../docs/deployment/aws.md); el launcher todavía no publica.
+
 ## Rama y entorno
 
 `main` → main; otras ramas con nombre → dev. HEAD separado bloquea el despliegue. El selector cambia a una rama local con `git switch`, confirmación y aviso de cambios, sin forzar, descartar ni hacer stash. Terminar operaciones/ediciones antes de cambiar.
 
+El acento de la rama main es amarillo; el de dev es azul. Las alertas de error se muestran en rojo, independientemente del acento.
+
 Cambiar de rama invalida proceso, paquete y comparación; conserva las sesiones de secretos. La [identidad compilada](../../docs/deployment/README.md#revisión-que-se-publica) se mantiene al arrancar/publicar.
+
+Editar las fuentes públicas también invalida la preparación y el paquete, incluso si la revisión continúa siendo `SHA-dirty`. El build guarda una huella adicional local y rechaza cambios durante la compilación; después de un fallo o de actualizar un build antiguo hay que reconstruir. Los datos privados, montajes y salidas generadas quedan fuera de esa huella.
+
+### Comprobación inicial de Git
+
+**Primera instalación** y **Actualización** empiezan por **Comprobar que Git está limpio** en Local, Dinahosting y AWS. Consulta cambios preparados, sin preparar y archivos no versionados que Git no ignore. Si está limpio, el plan continúa sin pedir confirmación. Si hay cambios, se detiene con el aviso «La versión del programa que se va a desplegar podría no ser trazable» y permite **Cancelar** o **Continuar**. La confirmación corresponde al estado revisado: un cambio posterior obliga a comprobarlo de nuevo. **Saltar paso** también realiza esta comprobación y exige el mismo consentimiento. Test y Desinstalación conservan sus pasos. En AWS la comprobación de Git es real y local; los pasos posteriores siguen simulados, sin conexión al proveedor.
 
 ## Configuración YAML
 
@@ -43,18 +60,19 @@ AWS sin catálogo muestra identificadores `tentative-*` solo en memoria. No acre
 
 ### Selección de archivos y acceso
 
-YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `deployment`. La selección explícita de YAML privado/catálogo utiliza los metadatos `deployment.<destino>.<entorno>.config.privatefile` y `deployment.<destino>.<entorno>.config.resourcesfile` del almacén. **Guardar y aplicar selección** los persiste cifrados si está desbloqueado; en otro caso duran la sesión.
+YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `infrastructure.sftp`, con `infrastructure.provider: sftp_copy`. La selección explícita de YAML privado/catálogo utiliza los metadatos `deployment.<destino>.<entorno>.config.privatefile` y `deployment.<destino>.<entorno>.config.resourcesfile` del almacén. **Guardar y aplicar selección** los persiste cifrados si está desbloqueado; en otro caso duran la sesión.
 
 Cada destino se aplica independientemente. Un fallo de Local no bloquea Dinahosting/AWS; los reintentos afectan a destinos pendientes. **Proceso** Dinahosting permite explorar sin conexión y muestra el error concreto y **Aplicar acceso SFTP**; hasta aplicarlo, deshabilita ejecución. Tener YAML válido no implica que el acceso esté aplicado en la sesión. Tras reiniciar el launcher, el navegador detecta la nueva sesión y reaplica los destinos usando el almacén desbloqueado; los sondeos normales conservan el progreso. Si falta el bloque SFTP, indica los campos necesarios. Bloquear el almacén no reaplica perfiles vacíos ni elimina la sesión SFTP ya preparada. Al desbloquearlo, reaplicar un acceso vigente idéntico conserva pasos, paquete y generación; cambiar el destino invalida el plan. Los pasos que necesitan leer el maestro siguen exigiendo su desbloqueo. Un perfil SFTP incompleto retira las credenciales y la comparación, sin eliminar el destino, el paquete ni los pasos anteriores a la conexión; un perfil válido permite retomarlos.
 
 ## SFTP por URI
 
 ```yaml
-deployment:
+infrastructure:
   provider: sftp_copy
-  url: sftp://${secret.deployment.sftp.user}@example.invalid:22/home/usuario/app
-  password: ${secret.deployment.sftp.password}
-  fingerprint: SHA256:HUELLA_VERIFICADA
+  sftp:
+    url: sftp://${secret.deployment.sftp.user}@example.invalid:22/home/usuario/app
+    password: ${secret.deployment.sftp.password}
+    fingerprint: SHA256:HUELLA_VERIFICADA
 ```
 
 La contraseña separada se codifica como componente URL. Credenciales interpoladas dentro de url deben estar ya codificadas. Puerto inicial 22; IPv6 entre corchetes; carpeta absoluta específica, sin raíz genérica, segmentos relativos, consulta ni fragmento.
@@ -85,9 +103,7 @@ Después de preparar una generación vigente, Resultado efectivo muestra ID/ruta
 
 ## Servidor local
 
-1. Validar/aplicar **Local → Configuración** y guardar entradas pendientes desde **Secretos**.
-2. Ejecutar **Primera instalación** o **Actualización**; terminan armado y apagado.
-3. Encender **Servidor local**, ejecutar smoke y aceptar la demo. **Test** también espera el encendido desde la cabecera.
+Tras el recorrido mínimo, instalar/actualizar deja Local **armado y apagado**. La cabecera enciende el servidor; después se ejecutan smoke y aceptación. **Test** también espera el encendido desde la cabecera.
 
 Todos los arranques requieren maestro desbloqueado y generación válida, incluido **Forzar arranque**, que usa el build disponible sin instalar/compilar ni acreditar preparación. No hay modo de saludo público.
 
@@ -95,13 +111,23 @@ La cabecera muestra el estado del proceso propio sin reemplazar borradores. Cerr
 
 ## Procesos y consola
 
-**Ejecutar plan** encadena pasos pendientes Local/Dinahosting y espera cada resultado; omite completados y se detiene ante fallo, desconexión o cambio de contexto. Solo una secuencia entre ambos destinos. Las lecturas de estado simultáneas comparten una solicitud; tras cambiar de plan se exige una lectura posterior a ese cambio. Un fallo temporal al consultar Git conserva la última rama/revisión y el progreso, mostrando el error de consulta. Guardar borradores antes de iniciarla.
+En Dinahosting, **Abrir aplicación** aparece en la cabecera de Configuración, Proceso e Historial cuando hay una instalación seleccionada. Abre su URL pública configurada, incluida la subcarpeta, en otra pestaña.
+
+**Ejecutar plan** encadena pasos pendientes Local/Dinahosting y espera cada resultado; omite completados y se detiene ante fallo, desconexión o cambio de contexto. Solo una secuencia entre ambos destinos. Guardar borradores antes de iniciarla.
+
+Las lecturas simultáneas comparten una solicitud; cambiar de plan exige una lectura posterior. Un fallo temporal de Git conserva identidad/progreso y bloquea operaciones que lo requieren. Al recuperarse se comparan rama, revisión, estado Git y huella de fuentes: un cambio real invalida la preparación.
 
 Tareas manuales y subida SFTP pausan para revisión/confirmación y luego continúan. **Continuar plan** retoma pendientes; **Detener secuencia** deja terminar el trabajo activo sin lanzar otro. Cerrar/recargar interrumpe el encadenamiento, pero no cancela trabajos enviados.
 
 **Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. Historial hasta reiniciar el launcher; consola ANSI/TTY redimensionable. Aceptación funcional manual.
 
+**Saltar paso** está disponible en todos los pasos de Local y Dinahosting, incluidas las comprobaciones de Smoke/aceptación y la Desinstalación, y en los tres planes simulados de AWS. Marca **Omitido por el usuario**, avanza al siguiente paso y permite continuar el plan; registra la omisión en el historial. Puede usarse con requisitos anteriores pendientes o después de un fallo. Se deshabilita mientras haya una operación en curso: no cancela trabajos ya enviados. Al terminar, el resumen distingue los pasos omitidos.
+
+Omitir no prepara recursos ni acredita la ejecución de la tarea. **La comprobación inicial de Git sí se realiza al saltarla y exige consentimiento si hay cambios.** Las acciones posteriores conservan sus requisitos: build/runtime, desbloqueo, conexión y confirmación del inventario. Local no se arma con un build omitido ni acepta un smoke omitido como correcto; omitir el borrado SFTP deja un aviso de retirada manual. **Repetir paso** ejecuta la tarea omitida; en AWS se simula salvo Git. El progreso Local/Dinahosting dura hasta reiniciar el launcher; el progreso AWS, en la pestaña.
+
 Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales y la copia del paquete no es atómica. El plan automatiza configuración Passenger, pero mantenimiento, reinicio y aceptación requieren intervención. **Comprobar la publicación** verifica también todos los recursos sin iniciar sesión; [diagnóstico y límites](../../docs/dinahosting.md#recursos-sin-iniciar-sesión). **Test** no genera runtime, publica ni reinicia. Seguir el [checklist](../../docs/deployment/dinahosting.md).
+
+**Desinstalación** detiene el plan para confirmar Passenger apagado y copias; enumera todo el contenido de la carpeta SFTP seleccionada sin leer archivos; y pausa para revisar y confirmar el inventario antes de borrarlo, entrada a entrada. Incluye ocultos, datos y generaciones remotas, conservando la raíz vacía. Muestra progreso y ofrece **Volver a enumerar para reintentar** si falla; también **Ejecutar plan** recupera el inventario antes de pedir otra confirmación. Reutiliza el acceso SFTP vigente aunque ya falte el runtime. El diagnóstico del borrado identifica ruta/código sin mensajes privados del servidor. Termina con indicaciones manuales para retirar Passenger, base de datos, OAuth y demás recursos exclusivos. No requiere build ni runtime preparado. [Alcance, recuperación y límites](../../docs/dinahosting.md#desinstalación).
 
 ## Gestor de secretos independiente
 
@@ -117,10 +143,10 @@ Formato v1 AES-256-GCM/scrypt compatible con la [CLI](../../scripts/secrets.mjs)
 
 No hay migración automática de secretos reales. Abrir antiguos `.local/deployment.enc.json` y sobres por destino como archivos adicionales, copiar entradas necesarias al maestro, revisar conflictos/nombres y actualizar referencias YAML. Conservar originales/copias hasta aceptar la instalación.
 
-**Preparar traslado al YAML privado** produce un borrador revisable y puede perder comentarios. El formulario SFTP antiguo `sftp.uri/fingerprint` se conserva para migración; preferir `deployment.url/password/fingerprint` en YAML. Los campos AWS CLI/SSO son todavía tentativos.
+**Preparar traslado al YAML privado** produce un borrador revisable y puede perder comentarios. El formulario SFTP antiguo `sftp.uri/fingerprint` se conserva para migración; preferir `infrastructure.sftp.url/password/fingerprint` en YAML. Los campos AWS CLI/SSO son todavía tentativos.
 
 ## Protección y pruebas
 
-Servidor en loopback con Host/Origin/CSRF, cuerpos acotados y acciones/assets enumerados. Ejecuta scripts de un checkout de confianza, sin shell/PIDs arbitrarios; suprime salida de procesos privados. Gestionar archivos privados desde la sesión del usuario.
+Servidor en loopback con Host/Origin/CSRF, cuerpos acotados y acciones/assets enumerados. Los cuerpos JSON se limitan por bytes y se decodifican completos como UTF-8; admiten caracteres repartidos entre fragmentos HTTP y rechazan codificaciones inválidas con 400. Ejecuta scripts de un checkout de confianza, sin shell/PIDs arbitrarios; suprime salida de procesos privados. Gestionar archivos privados desde la sesión del usuario.
 
 `npm test` usa datos ficticios y SFTP en loopback; `npm run typecheck:assistant` forma parte de `check`. Smoke valida identidad/assets públicos. Las simulaciones no acreditan Passenger, Google, AWS ni despliegues reales.

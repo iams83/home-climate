@@ -88,6 +88,12 @@ textarea {
   font: inherit;
   margin-bottom: 14px;
 }
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16rem;
+  overflow: auto;
+}
 button,
 .button {
   display: inline-block;

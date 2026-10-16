@@ -2,7 +2,23 @@
 
 Plantilla full stack Node/TypeScript para iniciar proyectos mediante un fork: backend Hono, frontend Lit/Vite y proveedores configurables para identidad, ficheros, documentos y secretos. El repositorio admite NeDB, DynamoDB y MySQL/MariaDB. Permite trabajar sin cuenta AWS en local y Dinahosting; incorpora infraestructura CDK y publicación por capas para AWS.
 
-**Trabajo aún a medias.** Local está validado por el usuario. Dinahosting main sirve la web con MariaDB y login Google confirmados por el usuario; falta completar su aceptación y verificar dev. AWS tiene CDK/pipelines; el proceso del launcher y su desmantelamiento solo están diseñados. Consulta [estado y siguiente trabajo](docs/estado.md).
+**Estado:** Local validado por el usuario; Dinahosting pendiente de recuperar una actuación fallida; AWS con CDK/pipelines, sin publicación real aceptada y con proceso del launcher simulado salvo Git local. Consulta [evidencia y siguiente acción por destino](docs/estado.md).
+
+## Documentación
+
+Para ponerte al día: **README → [estado](docs/estado.md) → guía de tu tarea**. Para modificar código, continúa con [AGENTS.md](AGENTS.md) y solo el contrato afectado. Para publicar, entra por el [checklist del destino](docs/deployment/README.md).
+
+| Documento                                             | Cuándo leerlo                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------- |
+| [Estado](docs/estado.md)                              | Qué funciona, qué se ha probado y cuál es el siguiente trabajo      |
+| [AGENTS.md](AGENTS.md)                                | Continuar el trabajo: invariantes, mapa de código y verificaciones  |
+| [Arquitectura](docs/arquitectura.md)                  | Objetivo, decisiones aceptadas, contratos y alcance del hello world |
+| [Configuración](docs/configuracion.md)                | YAML, variables de entorno, proveedores y catálogo de recursos      |
+| [Asistente](utils/deploy-assistant/README.md)         | Configuración visual, servidor local, secretos y publicación SFTP   |
+| [Checklists de despliegue](docs/deployment/README.md) | Instalación, actualización y aceptación en local, Dinahosting y AWS |
+| [Desarrollo local](docs/desarrollo-local.md)          | Login, CLI de secretos, NeDB y pruebas MySQL/MariaDB                |
+| [Dinahosting](docs/dinahosting.md)                    | Bundle Node/Passenger, configuración y comprobación del hosting     |
+| [AWS](docs/aws.md)                                    | CDK, ECR, pipelines, requisitos de cuenta y recuperación            |
 
 ## Inicio local
 
@@ -22,23 +38,7 @@ Con el servidor encendido: [web](http://localhost:3000), [Swagger UI](http://loc
 
 ## Asistente de despliegue
 
-La [guía del launcher](utils/deploy-assistant/README.md) describe el editor YAML, el almacén unificado `.local/local/secrets.enc.json`, las generaciones de runtime y la publicación SFTP. Instalar/actualizar Local deja el servidor **armado y apagado**; el switch reutiliza la generación preparada. En Local/Dinahosting, main → main y otras ramas → dev; AWS sigue las ramas remotas dev/main.
-
-## Documentación
-
-Para ponerte al día, lee este README y [estado](docs/estado.md). Para probar la demo completa, sigue [desarrollo local](docs/desarrollo-local.md#configurar-servicios); para publicar, elige la guía del destino. Si vas a modificar código, lee [AGENTS.md](AGENTS.md) y consulta el contrato afectado en arquitectura/configuración. Cada guía mantiene su función; no es necesario leerlas todas para arrancar.
-
-| Documento                                             | Cuándo leerlo                                                       |
-| ----------------------------------------------------- | ------------------------------------------------------------------- |
-| [Estado](docs/estado.md)                              | Qué funciona, qué se ha probado y cuál es el siguiente trabajo      |
-| [AGENTS.md](AGENTS.md)                                | Continuar el trabajo: invariantes, mapa de código y verificaciones  |
-| [Arquitectura](docs/arquitectura.md)                  | Objetivo, decisiones aceptadas, contratos y alcance del hello world |
-| [Configuración](docs/configuracion.md)                | YAML, variables de entorno, proveedores y catálogo de recursos      |
-| [Asistente](utils/deploy-assistant/README.md)         | Configuración visual, servidor local, secretos y publicación SFTP   |
-| [Checklists de despliegue](docs/deployment/README.md) | Instalación, actualización y aceptación en local, Dinahosting y AWS |
-| [Desarrollo local](docs/desarrollo-local.md)          | Login, CLI de secretos, NeDB y pruebas MySQL/MariaDB                |
-| [Dinahosting](docs/dinahosting.md)                    | Bundle Node/Passenger, configuración y comprobación del hosting     |
-| [AWS](docs/aws.md)                                    | CDK, ECR, pipelines, requisitos de cuenta y recuperación            |
+La [guía del launcher](utils/deploy-assistant/README.md) describe el editor YAML, el almacén unificado `.local/local/secrets.enc.json`, las generaciones de runtime y la publicación SFTP. Instalación/actualización comprueban primero Git: limpio continúa; con cambios piden aceptar que la versión podría no ser trazable. Local queda **armado y apagado**; el switch reutiliza la generación preparada. En Local/Dinahosting, main → main y otras ramas → dev; AWS sigue las ramas remotas dev/main.
 
 ## Crear un proyecto desde un fork
 

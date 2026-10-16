@@ -3,7 +3,7 @@
 # Ejemplo para local; cambia publicUrl y añade app.homeDir según docs/dinahosting.md al publicar.
 # app.basePath se calcula desde publicUrl y no se puede declarar.
 # Esta capa solo concreta los valores particulares de una instalación.
-# El snapshot del servidor excluye infraestructura y acceso SFTP de deployment.
+# El snapshot del servidor excluye infraestructura y acceso SFTP de infrastructure.sftp.
 app:
   publicUrl: http://localhost:3000
 services:

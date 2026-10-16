@@ -23,6 +23,7 @@ import { validateEnvelope } from './local-secrets.mjs';
 import { bundleConfigurationPreview } from './browser-assets.mjs';
 import { generationPaths } from './local-runtime-generation.mjs';
 import { digest } from './yaml-files.mjs';
+import { dirtyGitWarning } from './git-clean-check.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -57,14 +58,18 @@ const equals = (a, b) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 async function readBody(request, limit = 4096) {
-  let text = '';
+  const chunks = [];
+  let size = 0;
   for await (const chunk of request) {
-    text += chunk;
-    if (Buffer.byteLength(text) > limit) throw new LocalError('Solicitud demasiado grande.', 413);
+    size += chunk.length;
+    if (size > limit) throw new LocalError('Solicitud demasiado grande.', 413);
+    chunks.push(chunk);
   }
   let body;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)),
+    );
   } catch {
     throw new LocalError('JSON inválido.', 400);
   }
@@ -128,6 +133,10 @@ export function createAssistantServer(options = {}) {
     createDinahostingController({
       root,
       branchManaged: true,
+      onRemoval: () => {
+        stagedRuntime = undefined;
+        runtimeExports.clear();
+      },
       verifyRuntime: async (generation) => {
         const state = await git.state();
         const effective = await runtimeConfiguration.effective('dinahosting', state);
@@ -217,6 +226,7 @@ export function createAssistantServer(options = {}) {
       context: state.context,
       configuration: snapshotFor(config),
       deployment: config.deployment || null,
+      ...(config.infrastructure ? { infrastructure: config.infrastructure } : {}),
       profile: profileIdentity(runtimeConfiguration.profile(destination, state.environment)),
     });
   async function adoptRuntime(destination, state, result) {
@@ -330,6 +340,16 @@ export function createAssistantServer(options = {}) {
         git.idle();
         if (runtimeConfiguration.activity().busy)
           throw new LocalError('Espera a que termine el guardado de configuración.');
+        if (path === '/api/deployment/git-check') {
+          fields(body, ['context', 'confirmation']);
+          if (body.confirmation !== undefined && body.confirmation !== 'confirmed')
+            throw new LocalError('Confirmación inválida.', 400);
+          const state = await git.check(body.context);
+          if (state.dirty && body.confirmation !== 'confirmed')
+            throw new LocalError(dirtyGitWarning);
+          json(200, { ok: true, dirty: state.dirty, context: state.context });
+          return;
+        }
         if (path.startsWith('/api/configuration/')) {
           fields(body, [
             'destination',
@@ -503,7 +523,7 @@ export function createAssistantServer(options = {}) {
           } else if (path === '/api/configuration/connection') {
             const effective = await runtimeConfiguration.publicEffective(body.destination, state);
             if (!effective.valid) throw new LocalError(effective.errors.join(' '), 409);
-            result = { connection: effective.config?.deployment || null };
+            result = { connection: effective.config?.infrastructure || null };
           } else if (path === '/api/configuration/secrets') {
             if (body.destination === 'local') {
               json(200, {
@@ -712,10 +732,13 @@ export function createAssistantServer(options = {}) {
           remote.forget();
           json(200, { ok: true });
         } else if (path === '/api/dinahosting/run') {
-          fields(body, ['step', 'confirmation', 'plan', 'generation', 'password']);
+          fields(body, ['step', 'confirmation', 'plan', 'generation', 'password', 'review']);
           if (body.confirmation !== undefined && body.confirmation !== 'confirmed')
             throw new LocalError('Confirmación inválida.', 400);
           json(202, { job: remote.launch(body.step, body) });
+        } else if (path === '/api/dinahosting/skip') {
+          fields(body, ['step', 'confirmation', 'review']);
+          json(200, { job: await remote.skip(body.step, body) });
         } else if (path === '/api/dinahosting/resize') {
           fields(body, ['cols', 'rows']);
           remote.resize(body.cols, body.rows);
@@ -727,13 +750,18 @@ export function createAssistantServer(options = {}) {
           json(200, { ok: true });
         } else if (path === '/api/local/run') {
           localGuard();
-          fields(body, ['step', 'confirmation']);
+          fields(body, ['step', 'confirmation', 'review']);
           if (
             body.confirmation !== undefined &&
-            !(body.step === 'accept' && body.confirmation === 'verified')
+            !(body.step === 'accept' && body.confirmation === 'verified') &&
+            !(body.step === 'git-clean' && body.confirmation === 'confirmed')
           )
             throw new LocalError('Confirmación inválida.', 400);
           json(202, { job: controller.launch(body.step, body) });
+        } else if (path === '/api/local/skip') {
+          localGuard();
+          fields(body, ['step', 'confirmation', 'review']);
+          json(200, { job: await controller.skip(body.step, body) });
         } else if (path === '/api/local/resize') {
           fields(body, ['cols', 'rows']);
           controller.resize(body.cols, body.rows);

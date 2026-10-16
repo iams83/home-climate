@@ -2,6 +2,8 @@
 
 El contrato ejecutable está en [packages/config/src/index.ts](../packages/config/src/index.ts). Los perfiles iniciales están en [config](../config/base.yaml).
 
+Lee [selección y precedencia](#selección-y-precedencia) para elegir capas; [variables de proceso](#variables-de-proceso) para arrancar; [proveedores](#proveedores) para cambiar servicios; [referencias y catálogo](#referencias-y-catálogo) para resolver valores. Para configurar desde la UI, sigue la [guía del launcher](../utils/deploy-assistant/README.md#configuración-yaml).
+
 ## Selección y precedencia
 
 El destino predeterminado es `local`; selecciona `WEB_TEMPLATE_DESTINATION=local|dinahosting|aws` cuando corresponda. En local/Dinahosting el build infiere `main` de la rama `main` y `dev` de cualquier otra rama con nombre. HEAD separado requiere seleccionar una rama. Guarda el entorno en `.generated/ENVIRONMENT` y `ENVIRONMENT` del paquete; Passenger lo carga sin Git. Si el entorno del checkout contradice el del build, recompila. La selección explícita sigue disponible para CI/pruebas.
@@ -50,12 +52,12 @@ CDK entrega a Lambda la configuración compuesta con referencias mediante `WEB_T
 
 Ubicación y consumidores:
 
-| Datos                                 | Ubicación                                                         | Consumidor                                            |
-| ------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------- |
-| Proveedores, URLs y rutas del runtime | YAML con referencias y catálogo                                   | Composición de despliegue y aplicación.               |
-| Todos los secretos locales            | `.local/local/secrets.enc.json`, nombres elegidos por el usuario  | Fuente única del launcher para preparar generaciones. |
-| Acceso de publicación                 | Bloque YAML `deployment`, con `${secret.*}` para sus credenciales | Launcher; se excluye del snapshot del servidor.       |
-| Secretos publicados                   | Subconjunto cifrado por generación, o Secrets Manager             | Servidor en ejecución.                                |
+| Datos                                 | Ubicación                                                                  | Consumidor                                            |
+| ------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Proveedores, URLs y rutas del runtime | YAML con referencias y catálogo                                            | Composición de despliegue y aplicación.               |
+| Todos los secretos locales            | `.local/local/secrets.enc.json`, nombres elegidos por el usuario           | Fuente única del launcher para preparar generaciones. |
+| Acceso de publicación                 | Bloque YAML `infrastructure.sftp`, con `${secret.*}` para sus credenciales | Launcher; se excluye del snapshot del servidor.       |
+| Secretos publicados                   | Subconjunto cifrado por generación, o Secrets Manager                      | Servidor en ejecución.                                |
 
 El desbloqueo y la migración de perfiles anteriores están en la [guía del asistente](../utils/deploy-assistant/README.md#secretos-del-runtime). Las claves de apertura de generaciones se guardan cifradas en el almacén unificado; la contraseña de ese mismo almacén permanece en memoria, fuera de su contenido.
 
@@ -84,7 +86,7 @@ No hay carga automática de `.env`. Define las variables en la terminal, Passeng
 
 Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas de directorio privado, YAML privado y catálogo seleccionadas en variables se resuelven desde el cwd; el snapshot relativo parte de `WEB_TEMPLATE_ROOT`. Se recomienda seleccionar todas estas rutas como absolutas. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`. En local la raíz privada y `files/` se comparten entre ramas; las bases NeDB y los sobres de runtime se distinguen por entorno. Una ruta explícita para los datos sigue prevaleciendo sobre su valor por defecto.
 
-En Dinahosting, `app.homeDir` es obligatorio y absoluto: el directorio que ve el proceso Node/Passenger, equivalente a la carpeta de `deployment.url` vista por SFTP. Pueden tener nombres distintos si SFTP restringe su raíz. Se declara solo en Montaje o YAML privado; no se lee al compilar. Las rutas relativas de almacenamiento (`services.files.directory`, NeDB y el sobre cifrado) se resuelven desde `app.homeDir`, independientemente del cwd o de dónde esté el paquete. En Local parten de `rootDir` (`WEB_TEMPLATE_ROOT`). Las rutas de las capas YAML siguen partiendo de la raíz del proyecto.
+En Dinahosting, `app.homeDir` es obligatorio y absoluto: el directorio que ve el proceso Node/Passenger, equivalente a la carpeta de `infrastructure.sftp.url` vista por SFTP. Pueden tener nombres distintos si SFTP restringe su raíz. Se declara solo en Montaje o YAML privado; no se lee al compilar. Las rutas relativas de almacenamiento (`services.files.directory`, NeDB y el sobre cifrado) se resuelven desde `app.homeDir`, independientemente del cwd o de dónde esté el paquete. En Local parten de `rootDir` (`WEB_TEMPLATE_ROOT`). Las rutas de las capas YAML siguen partiendo de la raíz del proyecto.
 
 Los directorios de ficheros y NeDB admiten rutas absolutas para datos externos. El valor inicial Dinahosting para ficheros es `.local/files`; `${paths.privateDir}` equivale por defecto a `<app.homeDir>/.local`. Una ruta absoluta idéntica en dos instalaciones comparte datos: utiliza otra por entorno.
 
@@ -147,12 +149,15 @@ services:
 El acceso SFTP se configura en montaje u otra capa de despliegue:
 
 ```yaml
-deployment:
+infrastructure:
   provider: sftp_copy
-  url: sftp://${secret.deployment.sftp.user}@example.invalid:22/home/usuario/app
-  password: ${secret.deployment.sftp.password}
-  fingerprint: SHA256:HUELLA_VERIFICADA
+  sftp:
+    url: sftp://${secret.deployment.sftp.user}@example.invalid:22/home/usuario/app
+    password: ${secret.deployment.sftp.password}
+    fingerprint: SHA256:HUELLA_VERIFICADA
 ```
+
+El bloque `deployment` contiene únicamente los metadatos calculados `environment`, `destination` e `id`. En configuraciones anteriores, mueve `deployment.provider` a `infrastructure.provider` y `deployment.url/password/fingerprint` a `infrastructure.sftp.url/password/fingerprint`; las claves antiguas se rechazan. Conserva los nombres de las referencias `${secret.*}` y realiza el mismo cambio en cualquier YAML privado seleccionado.
 
 La contraseña separada se codifica como componente URL antes de conectar. Si interpolas credenciales dentro de `url`, guarda sus componentes con percent-encoding. Estos secretos se usan para publicar y no se incluyen en el sobre remoto salvo que un campo del runtime también los referencie.
 

@@ -50,12 +50,15 @@ test('ambos entornos: recursos persistentes retenidos e identidad separada', () 
       if (
         [
           'AWS::S3::Bucket',
+          'AWS::S3::BucketPolicy',
           'AWS::DynamoDB::Table',
           'AWS::Cognito::UserPool',
           'AWS::SecretsManager::Secret',
         ].includes(resource.Type)
-      )
+      ) {
         assert.equal(resource.DeletionPolicy, 'Retain');
+        assert.equal(resource.UpdateReplacePolicy, 'Retain');
+      }
   }
 });
 test('CloudFront /api y /api/* separados de SPA, sin caché, Lambda imagen y zona importada', () => {

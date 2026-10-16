@@ -158,6 +158,11 @@ async function fixture(t) {
       });
     const snapshot = async () => (await fetch(origin + '/api/local/state')).json();
     const run = async (step, body = {}, control = false, expected = 'passed') => {
+      if (step === 'prepare') {
+        const gate = (await snapshot()).steps.find((s) => s.id === 'git-clean');
+        if (gate && !gate.completed)
+          await run('git-clean', { confirmation: 'confirmed', review: gate.review });
+      }
       const response = await post('/api/local/' + (control ? 'control' : 'run'), {
         [control ? 'action' : 'step']: step,
         ...body,
@@ -198,7 +203,7 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await api.run(step);
   assert.deepEqual(
     (await api.snapshot()).steps.map((step) => step.id),
-    ['prepare', 'dependencies', 'build', 'config', 'runtime'],
+    ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'runtime'],
   );
   assert.equal((await api.snapshot()).preparation.status, 'pending');
   const { template, values } = await stage(api);

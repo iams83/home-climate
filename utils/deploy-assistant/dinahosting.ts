@@ -39,7 +39,8 @@ type Step = {
   checks: string[];
   command: string;
   manual?: boolean;
-  completed: null | { time: string; manual: boolean };
+  review?: string;
+  completed: null | { time: string; manual: boolean; skipped?: boolean };
 };
 type State = {
   runtimeGeneration?: {
@@ -50,7 +51,7 @@ type State = {
     passengerConfigured?: boolean;
   } | null;
   csrf: string;
-  checkout: { branch: string; revision: string; error: string | null };
+  checkout: { branch: string; revision: string; fingerprint?: string; error: string | null };
   process: string;
   targets: Target[];
   selected: string;
@@ -64,13 +65,19 @@ type State = {
     paths?: ConfigurationPaths;
   };
   comparison: null | { id: string; entries: { path: string; size: number; action: string }[] };
+  removal?: null | {
+    id: string;
+    root: string;
+    usable: boolean;
+    entries: { path: string; type: string; size: number; deleted: boolean }[];
+  };
   progress: null | { done: number; total: number };
   logs: { time: string; text: string; kind: string }[];
   history: Job[];
   terminal: TerminalStream;
 };
 let data: State | null = null;
-let selectedStep = 'prepare',
+let selectedStep = 'git-clean',
   pending = false,
   error = '',
   view = 'process';
@@ -81,6 +88,16 @@ let redraw: () => void,
 let changeView: (view: 'config' | 'process') => void;
 let poll: ReturnType<typeof setTimeout>;
 let refreshInFlight: Promise<void> | undefined;
+let removalConfirmation: { plan: string; target: string; root: string } | undefined;
+let gitConfirmation: { review: string; skip: boolean } | undefined;
+function confirmDirtyGit(skip = false) {
+  const step = data?.steps.find((step) => step.id === 'git-clean');
+  if (!step?.review) throw new Error('Refresca la comprobación de Git.');
+  gitConfirmation = { review: step.review, skip };
+  const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
+  dialog.innerHTML = `<h2 id="modal-title">Git tiene cambios</h2><p>${escape(step.description)}</p><div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm" data-dinahosting-confirm-step="git-clean">Continuar sabiendo que la versión podría no ser trazable</button></div>`;
+  dialog.showModal();
+}
 const target = () => data?.targets.find((t) => t.id === data?.selected);
 const busy = () =>
   pending || data?.secretsBusy || data?.job?.status === 'running' || isPlanRunning();
@@ -88,6 +105,7 @@ const labels: Record<string, string> = {
   test: 'Test',
   install: 'Primera instalación',
   update: 'Actualización',
+  uninstall: 'Desinstalación',
 };
 export function dinahostingContext() {
   return {
@@ -161,7 +179,13 @@ const sequence = createPlanRunner({
   snapshot: () =>
     data
       ? {
-          key: `${data.checkout.branch}/${data.process}/${data.selected}`,
+          key: JSON.stringify([
+            data.checkout.branch,
+            data.process,
+            data.selected,
+            data.checkout.revision,
+            data.checkout.fingerprint,
+          ]),
           steps: data.steps,
           job: data.job,
           error: error || data.checkout.error || undefined,
@@ -169,10 +193,16 @@ const sequence = createPlanRunner({
       : undefined,
   refresh: refreshDinahosting,
   execute: (step) => executeStep(step.id),
-  pauseReason: (step) =>
-    data?.steps.find((s) => s.id === step.id)?.manual || step.id === 'upload'
+  pauseReason: (step) => {
+    if (step.id === 'git-clean' && data?.steps.find((s) => s.id === step.id)?.manual) {
+      confirmDirtyGit();
+      return 'Git tiene cambios. Confirma si quieres continuar con una versión que podría no ser trazable.';
+    }
+    return data?.steps.find((s) => s.id === step.id)?.manual ||
+      ['upload', 'remove'].includes(step.id)
       ? `Revisa y confirma «${step.title}» para continuar el plan.`
-      : undefined,
+      : undefined;
+  },
   select: (step) => {
     selectedStep = step.id;
   },
@@ -181,7 +211,12 @@ const sequence = createPlanRunner({
   },
 });
 async function renewSftpAccess(id: string) {
-  if (!['connect', 'compare', 'upload', 'passenger'].includes(id)) return;
+  if (!['connect', 'compare', 'upload', 'passenger', 'inventory', 'remove'].includes(id)) return;
+  if (hasUnsavedConfiguration())
+    throw new Error('Guarda los borradores antes de renovar el acceso SFTP.');
+  // Uninstall may already have removed private runtime YAML. A live SFTP session
+  // is enough to enumerate the remaining entries; do not revalidate that runtime.
+  if (data?.process === 'uninstall' && target()?.hasCredentials) return;
   if (!unifiedSource().unlocked()) {
     if (!target()?.hasCredentials)
       throw new Error(
@@ -189,8 +224,6 @@ async function renewSftpAccess(id: string) {
       );
     return;
   }
-  if (hasUnsavedConfiguration())
-    throw new Error('Guarda los borradores antes de renovar el acceso SFTP.');
   pending = true;
   error = '';
   try {
@@ -229,6 +262,26 @@ async function executeStep(id: string) {
   }
   return post('run', { step: id });
 }
+const needsRemovalInventory = () =>
+  data?.process === 'uninstall' &&
+  !data.removal?.usable &&
+  Boolean(data.steps.find((step) => step.id === 'inventory')?.completed) &&
+  !data.steps.find((step) => step.id === 'remove')?.completed;
+async function retryRemoval() {
+  if (data?.process !== 'uninstall' || !target()) return;
+  sequence.reset();
+  removalConfirmation = undefined;
+  selectedStep = 'inventory';
+  error = '';
+  redraw();
+  try {
+    await executeStep('inventory');
+  } catch (cause) {
+    error =
+      cause instanceof Error ? cause.message : 'No se pudo volver a enumerar el contenido SFTP.';
+    redraw();
+  }
+}
 const action = (mode: string, label: string, glyph: string, disabled = false, primary = false) =>
   `<button type="button" class="button ${primary ? 'primary' : 'quiet'}" data-dinahosting-action="${mode}" ${busy() || disabled ? 'disabled' : ''}>${icon(glyph)}${label}</button>`;
 function configView() {
@@ -244,6 +297,12 @@ function comparisonView() {
   const count = (action: string) => rows.filter((e) => e.action === action).length;
   return `<section class="panel dh-comparison"><div class="panel-heading"><span>Plan de subida</span><span>${count('create')} nuevos · ${count('replace')} reemplazos · ${count('same')} iguales</span></div><div class="dh-file-list"><table class="history-table"><thead><tr><th>Archivo</th><th>Acción</th><th>Bytes</th></tr></thead><tbody>${rows.map((e) => `<tr><td><code>${escape(e.path)}</code></td><td><span class="badge ${e.action === 'same' ? 'ok' : 'warn'}">${{ create: 'Crear', replace: 'Reemplazar', same: 'Conservar' }[e.action] || ''}</span></td><td>${e.size}</td></tr>`).join('')}</tbody></table></div><p class="workflow-note">No se borran archivos remotos. Los datos, secretos, .htaccess y tmp/ de Passenger permanecen fuera de la subida.</p></section>`;
 }
+function removalView() {
+  const plan = data?.removal;
+  if (!plan)
+    return '<div class="notice">Ejecuta «Enumerar todo el contenido SFTP» para revisar la lista antes de borrar.</div>';
+  return `<section class="panel dh-comparison"><div class="panel-heading"><span>Inventario de borrado · ${plan.entries.length} entradas</span><span>${plan.entries.filter((entry) => entry.deleted).length} eliminadas</span></div><p class="workflow-note">${escape(target()?.host || '')}:${escape(target()?.port || '')} · ${escape(target()?.environment || '')} · <code>${escape(plan.root)}</code></p><div class="dh-file-list"><table class="history-table"><thead><tr><th>Ruta relativa</th><th>Tipo</th><th>Bytes</th><th>Estado</th></tr></thead><tbody>${plan.entries.map((entry) => `<tr><td><code>${escape(entry.path)}${entry.type === 'directory' ? '/' : ''}</code></td><td>${{ directory: 'Carpeta', file: 'Fichero', link: 'Enlace' }[entry.type] || ''}</td><td>${entry.size}</td><td>${entry.deleted ? 'Eliminado' : 'Pendiente'}</td></tr>`).join('')}</tbody></table></div><p class="workflow-note">${plan.entries.length ? 'Se eliminará todo este contenido de forma irreversible, incluidos datos, archivos ocultos y secretos remotos. Los enlaces se eliminan sin seguirlos.' : 'La carpeta ya está vacía.'} La carpeta raíz se conserva. La base de datos y la aplicación del panel se retiran manualmente.</p>${needsRemovalInventory() ? `<div class="notice production"><p>El inventario anterior ya no permite borrar. Vuelve a enumerar los restos y revisa una lista nueva antes de confirmar.</p>${action('retry-removal', 'Volver a enumerar para reintentar', 'refresh')}</div>` : ''}</section>`;
+}
 function processView() {
   if (!data) return '';
   const index = Math.max(
@@ -255,7 +314,7 @@ function processView() {
   const next = step.completed ? data.steps[index + 1] : undefined;
   const blocked = data.steps.slice(0, index).some((s) => !s.completed),
     count = data.steps.filter((s) => s.completed).length;
-  return `<div class="overview"><div class="overview-cell"><div class="meta-label">Origen local</div><div class="meta-value">${escape(data.checkout.branch)}</div></div><div class="overview-cell"><div class="meta-label">Revisión actual</div><code>${escape(data.checkout.revision)}</code></div><div class="overview-cell"><div class="meta-label">Paquete verificado</div><code>${escape(data.built?.revision || 'Pendiente')}</code></div></div>
+  return `<div class="overview"><div class="overview-cell"><div class="meta-label">Origen local</div><div class="meta-value">${escape(data.checkout.branch)}</div></div><div class="overview-cell"><div class="meta-label">Revisión actual</div><code>${escape(data.checkout.revision)}</code></div><div class="overview-cell"><div class="meta-label">${data.process === 'uninstall' ? 'Carpeta a vaciar' : 'Paquete verificado'}</div><code>${escape(data.process === 'uninstall' ? target()?.remoteDir || 'Pendiente' : data.built?.revision || 'Pendiente')}</code></div></div>
   <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${data.steps.length} pasos</span></h2><div class="segmented" aria-label="Proceso Dinahosting">${Object.entries(
     labels,
   )
@@ -267,15 +326,15 @@ function processView() {
       '',
     )}</div><button type="button" class="button primary" data-dinahosting-action="${sequence.state().running ? 'stop-plan' : 'run-plan'}" ${!sequence.state().running && (busy() || !target() || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment || hasUnsavedConfiguration()) ? 'disabled' : ''}>${icon(sequence.state().running ? 'stop' : 'play')}${sequence.state().running ? 'Detener secuencia' : sequence.state().status === 'waiting' ? 'Continuar plan' : 'Ejecutar plan'}</button></div>
   ${sequence.state().message ? `<p class="notice ${sequence.state().status === 'failed' ? 'production' : ''}" role="${sequence.state().status === 'failed' ? 'alert' : 'status'}">${escape(sequence.state().message)}</p>` : ''}
-  <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${labels[data.process]}</span><span>${target() ? 'SFTP' : 'ACCESO SFTP PENDIENTE'}</span></div><div class="step-list">${data.steps.map((s, i) => `<button class="step ${i === index ? 'selected' : ''} ${s.completed ? 'done' : ''}" data-dinahosting-step="${s.id}"><span class="step-number">${s.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(s.title)}</strong><small>${s.completed ? (s.completed.manual ? 'Confirmado por el usuario' : 'Completado') : s.manual ? 'Confirmación del usuario' : 'Comando / comprobación'}</small></span>${icon(s.manual ? 'external' : 'chevron')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso Dinahosting"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
-  <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge">${step.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${data.steps.length}</div><h2>${escape(step.title)}</h2><p class="detail-description">${escape(step.description)}</p>${step.checks.map((check) => `<div class="check-row">${icon(step.completed ? 'check' : 'info')}${escape(check)}<span class="badge">${step.completed ? (step.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}<div class="command-block"><div class="command-label">OPERACIÓN DEL ASISTENTE · REAL</div><code>${escape(step.command)}</code></div>${blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}${data.progress && busy() ? `<p role="status">Archivos: ${data.progress.done} / ${data.progress.total}</p>` : ''}<div class="detail-actions">${next ? `<button class="button primary" data-dinahosting-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}${action('run', busy() ? 'Operación en curso…' : step.completed ? 'Repetir paso' : step.manual ? 'Revisar y confirmar' : 'Ejecutar este paso', step.manual ? 'check' : 'play', blocked || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment, !step.completed)}${target() ? `<a class="button quiet" href="${escape(target()!.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>` : ''}</div></div></section></div>${['compare', 'maintenance', 'upload'].includes(selectedStep) ? comparisonView() : ''}`;
+  <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${labels[data.process]}</span><span>${target() ? 'SFTP' : 'ACCESO SFTP PENDIENTE'}</span></div><div class="step-list">${data.steps.map((s, i) => `<button class="step ${i === index ? 'selected' : ''} ${s.completed?.skipped ? 'skipped' : s.completed ? 'done' : ''}" data-dinahosting-step="${s.id}"><span class="step-number">${s.completed?.skipped ? icon('chevron') : s.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(s.title)}</strong><small>${s.completed ? (s.completed.skipped ? 'Omitido por el usuario' : s.completed.manual ? 'Confirmado por el usuario' : 'Completado') : s.manual ? 'Confirmación del usuario' : 'Comando / comprobación'}</small></span>${icon(s.manual ? 'external' : 'chevron')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso Dinahosting"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
+  <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge">${step.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${data.steps.length}</div><h2>${escape(step.title)}</h2><p class="detail-description">${escape(step.description)}</p>${step.checks.map((check) => `<div class="check-row">${icon(step.completed && !step.completed.skipped ? 'check' : 'info')}${escape(check)}<span class="badge">${step.completed ? (step.completed.skipped ? 'omitido' : step.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}<div class="command-block"><div class="command-label">OPERACIÓN DEL ASISTENTE · REAL</div><code>${escape(step.command)}</code></div>${blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}${data.progress && busy() ? `<p role="status">${data.process === 'uninstall' ? 'Entradas eliminadas' : 'Archivos'}: ${data.progress.done} / ${data.progress.total}</p>` : ''}<div class="detail-actions">${next ? `<button class="button primary" data-dinahosting-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}${action(step.id === 'remove' && !data.removal?.usable ? 'retry-removal' : 'run', busy() ? 'Operación en curso…' : step.id === 'remove' && !data.removal?.usable ? 'Volver a enumerar para reintentar' : step.completed ? 'Repetir paso' : step.manual ? 'Revisar y confirmar' : 'Ejecutar este paso', step.manual ? 'check' : 'play', blocked || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment, !step.completed)}${action('skip', 'Saltar paso', 'chevron', Boolean(step.completed?.skipped))}</div></div></section></div>${data.process === 'uninstall' ? removalView() : ['compare', 'maintenance', 'upload'].includes(selectedStep) ? comparisonView() : ''}`;
 }
 export function renderDinahosting(nextView: string) {
   view = nextView;
   if (!data) return '<div class="notice">Consultando Dinahosting…</div>' + configView();
   const current = target();
   const profileError = deploymentError('dinahosting');
-  const heading = `<header class="workspace-heading"><span class="field-label">DINAHOSTING · ENTORNO ${data.checkout.branch === 'main' ? 'MAIN' : 'DEV'}</span><div class="local-controls">${action('config', 'Configuración', 'settings')}</div></header>${current ? `<div class="target-strip"><div class="target-identity">${icon('server')}<div><strong>${escape(current.name)} <span class="badge accent">${escape(current.environment)}</span></strong><code>${escape(current.host)}:${escape(current.port)}${escape(current.remoteDir)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(data.checkout.branch)}</button></div>` : '<div class="notice" role="status">El acceso SFTP de este entorno aún no está aplicado en esta sesión. Pulsa «Aplicar acceso SFTP» para usar la configuración guardada.</div>'}`;
+  const heading = `<header class="workspace-heading"><span class="field-label">DINAHOSTING · ENTORNO ${data.checkout.branch === 'main' ? 'MAIN' : 'DEV'}</span><div class="local-controls">${action('config', 'Configuración', 'settings')}${current ? `<a class="button quiet" href="${escape(current.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>` : ''}</div></header>${current ? `<div class="target-strip"><div class="target-identity">${icon('server')}<div><strong>${escape(current.name)} <span class="badge accent">${escape(current.environment)}</span></strong><code>${escape(current.host)}:${escape(current.port)}${escape(current.remoteDir)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(data.checkout.branch)}</button></div>` : '<div class="notice" role="status">El acceso SFTP de este entorno aún no está aplicado en esta sesión. Pulsa «Aplicar acceso SFTP» para usar la configuración guardada.</div>'}`;
   let content = '';
   if (view === 'config' || view === 'secrets') content = configView();
   else if (view === 'history')
@@ -287,7 +346,7 @@ export function renderDinahosting(nextView: string) {
             .reverse()
             .map(
               (j) =>
-                `<tr><td>${escape(new Date(j.startedAt).toLocaleTimeString('es-ES'))}</td><td>${escape(j.target || '')} / ${escape(j.step)}</td><td>${escape(j.status)}${j.error ? `<small>${escape(j.error)}</small>` : ''}</td></tr>`,
+                `<tr><td>${escape(new Date(j.startedAt).toLocaleTimeString('es-ES'))}</td><td>${escape(j.target || '')} / ${escape(j.step)}</td><td>${j.status === 'skipped' ? 'Omitido' : escape(j.status)}${j.error ? `<small>${escape(j.error)}</small>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table>`
         : '<div class="empty-state">Todavía no has ejecutado pasos.</div>'
@@ -313,7 +372,7 @@ export function dinahostingConsole(tab: string) {
     tab === 'checks'
       ? data?.steps.map(
           (s) =>
-            `${s.completed ? '✓' : '·'} ${s.title}: ${s.completed ? (s.completed.manual ? 'manual' : 'completado') : 'pendiente'}`,
+            `${s.completed?.skipped ? '↷' : s.completed ? '✓' : '·'} ${s.title}: ${s.completed ? (s.completed.skipped ? 'omitido por el usuario' : s.completed.manual ? 'manual' : 'completado') : 'pendiente'}`,
         )
       : data?.history.map((j) => `${j.step}: ${j.status}`);
   return (
@@ -338,7 +397,8 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   if (d.dinahostingProcess) {
     if (busy()) return true;
     sequence.reset();
-    selectedStep = 'prepare';
+    removalConfirmation = undefined;
+    selectedStep = ['install', 'update'].includes(d.dinahostingProcess) ? 'git-clean' : 'prepare';
     await post('select', { process: d.dinahostingProcess });
     return true;
   }
@@ -349,6 +409,10 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   }
   if (mode === 'run-plan') {
     if (!busy() && target() && !hasUnsavedConfiguration()) {
+      if (needsRemovalInventory()) {
+        await retryRemoval();
+        return true;
+      }
       if (sequence.state().status === 'waiting') await sequence.resume();
       else await sequence.start();
     }
@@ -369,6 +433,26 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   }
   if (!mode) return false;
   if (busy()) return true;
+  if (mode === 'retry-removal') {
+    await retryRemoval();
+    return true;
+  }
+  if (mode === 'skip') {
+    const id = selectedStep;
+    if (id === 'git-clean' && data?.steps.find((s) => s.id === id)?.manual) {
+      confirmDirtyGit(true);
+      return true;
+    }
+    removalConfirmation = undefined;
+    if (await post('skip', { step: id })) {
+      const index = data!.steps.findIndex((step) => step.id === id);
+      selectedStep = data!.steps[index + 1]?.id || id;
+      redraw();
+      if (sequence.state().status === 'waiting') await sequence.resume();
+      else sequence.reset();
+    }
+    return true;
+  }
   if (mode === 'apply-profile') {
     if (hasUnsavedConfiguration()) {
       error = 'Guarda los borradores antes de aplicar la configuración de Dinahosting.';
@@ -406,6 +490,10 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   }
   if (mode === 'run') {
     const step = data!.steps.find((s) => s.id === selectedStep)!;
+    if (step.id === 'git-clean' && step.manual) {
+      confirmDirtyGit();
+      return true;
+    }
     if (!target()) {
       error =
         'Guarda los secretos necesarios y aplica la selección en Configuración antes de ejecutar el proceso.';
@@ -422,9 +510,22 @@ export async function dinahostingClick(button: HTMLButtonElement) {
       }
       return true;
     }
-    if (step.manual || step.id === 'upload') {
+    if (step.manual || ['upload', 'remove'].includes(step.id)) {
+      removalConfirmation = undefined;
+      if (step.id === 'remove') {
+        if (!data?.removal?.usable) {
+          error = 'Vuelve a enumerar el contenido SFTP antes de confirmar el borrado.';
+          redraw();
+          return true;
+        }
+        removalConfirmation = {
+          plan: data.removal.id,
+          target: target()!.id,
+          root: data.removal.root,
+        };
+      }
       const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
-      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p>El paso anterior ha actualizado y verificado .htaccess para esta generación. Reinicia la aplicación desde el panel de Dinahosting.</p><p>Runtime: <code>${escape(data!.runtimeGeneration.runtimeFile)}</code>. Conserva el paquete y la generación anteriores para recuperación.</p>` : ''}${step.id === 'upload' ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built!.revision)}</p>` : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'upload' ? 'Confirmar y subir por SFTP' : step.id === 'restart' ? 'He reiniciado la aplicación' : 'He realizado estas tareas'}</button></div>`;
+      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p>El paso anterior ha actualizado y verificado .htaccess para esta generación. Reinicia la aplicación desde el panel de Dinahosting.</p><p>Runtime: <code>${escape(data!.runtimeGeneration.runtimeFile)}</code>. Conserva el paquete y la generación anteriores para recuperación.</p>` : ''}${step.id === 'upload' ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built!.revision)}</p>` : ''}${step.id === 'remove' ? removalView() : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'remove' ? 'Confirmar y borrar todo el contenido SFTP' : step.id === 'upload' ? 'Confirmar y subir por SFTP' : step.id === 'restart' ? 'He reiniciado la aplicación' : 'He realizado estas tareas'}</button></div>`;
       dialog.showModal();
     } else {
       try {
@@ -438,9 +539,48 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   }
   if (mode === 'confirm') {
     document.querySelector<HTMLDialogElement>('#modal')!.close();
-    const plan = selectedStep === 'upload' ? data!.comparison?.id : undefined;
+    if (d.dinahostingConfirmStep === 'git-clean') {
+      const reviewed = gitConfirmation;
+      gitConfirmation = undefined;
+      if (!reviewed) {
+        error = 'Vuelve a revisar el estado de Git.';
+        redraw();
+        return true;
+      }
+      if (
+        await post(reviewed.skip ? 'skip' : 'run', {
+          step: 'git-clean',
+          confirmation: 'confirmed',
+          review: reviewed.review,
+        })
+      ) {
+        if (reviewed.skip) selectedStep = data?.steps[1]?.id || 'git-clean';
+        await sequence.resume();
+      }
+      return true;
+    }
+    const deletion = selectedStep === 'remove';
+    const reviewed = removalConfirmation;
+    const plan = deletion
+      ? reviewed?.plan
+      : selectedStep === 'upload'
+        ? data!.comparison?.id
+        : undefined;
+    removalConfirmation = undefined;
     try {
       await renewSftpAccess(selectedStep);
+      if (
+        deletion &&
+        (!reviewed ||
+          data?.process !== 'uninstall' ||
+          target()?.id !== reviewed.target ||
+          data.removal?.root !== reviewed.root ||
+          data.removal?.id !== plan ||
+          !data.removal.usable)
+      )
+        throw new Error(
+          'Cambió el inventario de borrado. Vuelve a enumerar y revisar antes de confirmar.',
+        );
       if (selectedStep === 'upload' && (!plan || data!.comparison?.id !== plan))
         throw new Error('Cambió el plan de subida. Compara el paquete y confirma de nuevo.');
       const confirmed = await post('run', {

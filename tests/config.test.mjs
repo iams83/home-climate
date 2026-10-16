@@ -16,6 +16,65 @@ import { resolve } from 'node:path';
 import { configurationFixture } from './config-fixture.mjs';
 const root = await configurationFixture({ after });
 
+test('SFTP: infraestructura anidada, referencias privadas y contexto deployment sin acceso de publicación', () => {
+  const mount = resolve(root, 'config/deployments/dev/dinahosting.yaml');
+  const infrastructure = {
+    provider: 'sftp_copy',
+    sftp: {
+      url: 'sftp://${secret.publish.user}@example.invalid/${config.project.name}',
+      password: '${secret.publish.password}',
+      fingerprint: '${secret.publish.fingerprint}',
+    },
+  };
+  const options = { rootDir: root, environment: 'dev', destination: 'dinahosting', env: {} };
+  const load = (patch) =>
+    loadConfig({
+      ...options,
+      layerContents: {
+        [mount]: JSON.stringify({
+          app: { publicUrl: 'https://example.invalid/demo', homeDir: '/srv/demo' },
+          ...patch,
+        }),
+      },
+    });
+  const config = load({ infrastructure });
+  assert.deepEqual(config.infrastructure, {
+    ...infrastructure,
+    sftp: {
+      ...infrastructure.sftp,
+      url: 'sftp://${secret.publish.user}@example.invalid/web-template-project',
+    },
+  });
+  assert.deepEqual(config.deployment, { environment: 'dev', destination: 'dinahosting' });
+  assert.equal(runtimeSnapshot(config).configuration.infrastructure, undefined);
+  assert.doesNotMatch(JSON.stringify(publicConfig(config)), /publish\.|sftp_copy|infrastructure/);
+  for (const patch of [
+    {
+      deployment: {
+        provider: 'sftp_copy',
+        url: 'sftp://fixture@example.invalid/app',
+        password: 'fixture-password',
+        fingerprint: 'fixture-fingerprint',
+      },
+    },
+    { infrastructure: { provider: 'sftp_copy' } },
+    { infrastructure: { sftp: infrastructure.sftp } },
+    { infrastructure: { provider: 'sftp_copy', sftp: { password: '${secret.publish.password}' } } },
+    { infrastructure: { ...infrastructure, password: 'fixture-password' } },
+  ])
+    assert.throws(() => load(patch), /Configuración inválida/);
+  for (const field of [
+    'infrastructure.provider',
+    'infrastructure.aws.region',
+    'deployment.environment',
+  ])
+    assert.throws(
+      () => resolveReferences('${secret.publish.password}', {}, false, field),
+      /Referencia de secreto no admitida/,
+    );
+  assert.deepEqual(mergeLayers({ provider: 'other', aws: {} }, infrastructure), infrastructure);
+});
+
 test('contexto y URLs calculadas: una ubicación canónica, referencias y snapshots antiguos compatibles', () => {
   const privateFile = resolve(root, 'fixture-context-tree.yaml');
   const options = { rootDir: root, environment: 'dev', destination: 'local', env: {} };
@@ -245,7 +304,7 @@ test('deployment.id: pendiente solo en editor, UUID fijado en snapshot y ausente
         'sftp://fixture.example/${deployment.id}',
         { pendingDeployment: true },
         false,
-        'deployment.url',
+        'infrastructure.sftp.url',
       ),
     /acceso de publicación/,
   );

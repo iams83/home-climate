@@ -60,7 +60,16 @@ export function createPlanRunner(options: {
         const step = state.steps.find((step) => !step.completed);
         if (!step) {
           status = 'done';
-          message = 'Plan completado.';
+          const skipped = state.steps.filter(
+            (step) =>
+              step.completed &&
+              typeof step.completed === 'object' &&
+              'skipped' in step.completed &&
+              step.completed.skipped,
+          ).length;
+          message = skipped
+            ? `Plan finalizado con ${skipped} ${skipped === 1 ? 'paso omitido' : 'pasos omitidos'}.`
+            : 'Plan completado.';
           break;
         }
         options.select(step);

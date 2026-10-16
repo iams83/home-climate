@@ -39,6 +39,19 @@ test('plan: espera cada resultado, omite completados y genera runtime mediante l
   assert.deepEqual(f.calls, ['build', 'runtime']);
   assert.equal(runner.state().status, 'done');
 });
+test('plan: continuar tras Saltar paso no ejecuta la tarea omitida y conserva ese resultado', async () => {
+  const f = fixture(['manual', 'build']);
+  f.options.pauseReason = (step) => (step.id === 'manual' ? 'Confirmación requerida' : undefined);
+  const runner = createPlanRunner(f.options);
+  await runner.start();
+  assert.equal(runner.state().status, 'waiting');
+  f.state.steps[0].completed = { skipped: true };
+  f.state.job = { step: 'manual', status: 'skipped' };
+  await runner.resume();
+  assert.deepEqual(f.calls, ['build']);
+  assert.equal(runner.state().status, 'done');
+  assert.match(runner.state().message, /1 paso omitido/);
+});
 test('plan: tareas manuales y subida esperan confirmación, después continúan automáticamente', async () => {
   const f = fixture(['hosting', 'upload', 'smoke']);
   f.options.pauseReason = (step) => (step.id !== 'smoke' ? 'Confirmación requerida' : undefined);

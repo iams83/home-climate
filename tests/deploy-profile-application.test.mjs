@@ -65,12 +65,12 @@ test('destinos: Local ocupado no bloquea Dinahosting main; reintentos conservan 
                   ? {
                       connection: connectionConfigured
                         ? {
-                            environment: 'main',
-                            destination: 'dinahosting',
                             provider: 'sftp_copy',
-                            url: 'sftp://fixture-user@example.invalid/app-main',
-                            password: 'fixture-password',
-                            fingerprint: 'fixture-fingerprint',
+                            sftp: {
+                              url: 'sftp://fixture-user@example.invalid/app-main',
+                              password: 'fixture-password',
+                              fingerprint: 'fixture-fingerprint',
+                            },
                           }
                         : null,
                     }
@@ -173,6 +173,6 @@ test('destinos: Local ocupado no bloquea Dinahosting main; reintentos conservan 
   );
   missing = false;
   connectionConfigured = false;
-  await assert.rejects(ui.reapplyDeployment('dinahosting'), /deployment.provider: sftp_copy/);
-  assert.match(ui.deploymentError('dinahosting'), /deployment.url/);
+  await assert.rejects(ui.reapplyDeployment('dinahosting'), /infrastructure.provider: sftp_copy/);
+  assert.match(ui.deploymentError('dinahosting'), /infrastructure.sftp.url/);
 });

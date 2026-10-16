@@ -12,10 +12,10 @@
   --mono: 'Cascadia Code', Consolas, monospace;
 }
 body[data-tone='main'] {
-  --accent: #f18d87;
-  --accent-solid: #934a45;
-  --accent-dim: #432929;
-  --accent-wash: #2b2022;
+  --accent: #f2cd60;
+  --accent-solid: #74601f;
+  --accent-dim: #42391f;
+  --accent-wash: #2b281d;
 }
 body[data-tone='preview'] {
   --accent: #bd9af7;
@@ -449,6 +449,10 @@ select {
   color: #9aa7ba;
   border-radius: 3px;
 }
+.segmented[aria-label='Proceso Dinahosting'] {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
 .segmented button.active {
   background: #343d49;
   color: #edf3fb;
@@ -653,6 +657,11 @@ h2 {
   border-color: var(--accent);
   background: var(--accent-wash);
   color: var(--accent);
+}
+.notice[role='alert'] {
+  border-color: #934a45;
+  background: #2b2022;
+  color: #f18d87;
 }
 .detail-actions {
   margin-top: 21px;

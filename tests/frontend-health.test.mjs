@@ -96,3 +96,259 @@ test('frontend: errores de red, JSON inválido o estado incoherente muestran fal
     assert.ok(!JSON.stringify(view).includes('fictional-private'));
   }
 });
+
+async function signedInComponent(handler) {
+  return component(async (url, options) => {
+    if (url.endsWith('/hello'))
+      return Response.json({
+        message: 'Hola',
+        project: 'fixture',
+        environment: 'dev',
+        destination: 'local',
+        revision: 'fixture',
+      });
+    if (url.endsWith('/auth/session'))
+      return Response.json({
+        authenticated: true,
+        identity: { issuer: 'https://identity.example.test', subject: 'alice' },
+        csrfToken: 'fixture-csrf',
+      });
+    return handler(url, options);
+  });
+}
+
+const nextTurn = () => new Promise((done) => setImmediate(done));
+
+test('frontend: un conflicto conserva el borrador y solo guarda sobre la nueva revisión tras elegir', async () => {
+  for (const useRemote of [false, true]) {
+    let reads = 0;
+    const writes = [];
+    const app = await signedInComponent(async (url, options) => {
+      if (options.method !== 'GET') {
+        writes.push(JSON.parse(options.body));
+        return writes.length === 1
+          ? Response.json({ error: { code: 'REVISION_CONFLICT' } }, { status: 409 })
+          : Response.json({ revision: 6 });
+      }
+      if (url.endsWith('/file')) return Response.json({ text: '' });
+      return Response.json(
+        ++reads === 1 ? { text: 'original', revision: 3 } : { text: 'remota', revision: 5 },
+      );
+    });
+    await app.loadApplication();
+    app.render().noteInput({ target: { value: 'mi borrador' } });
+    app.render().saveNote();
+    await nextTurn();
+    let view = app.render();
+    assert.equal(view.note, 'mi borrador');
+    assert.equal(view.noteDisabled, true);
+    assert.equal(view.noteConflictHidden, false);
+    view.saveNote();
+    await nextTurn();
+    assert.equal(writes.length, 1);
+    view.reloadNoteConflict();
+    await nextTurn();
+    view = app.render();
+    assert.equal(view.note, 'mi borrador');
+    assert.equal(view.noteRemote, 'remota');
+    (useRemote ? view.useRemoteNote : view.keepNoteDraft)();
+    view = app.render();
+    assert.equal(view.note, useRemote ? 'remota' : 'mi borrador');
+    assert.equal(view.noteDisabled, false);
+    assert.equal(writes.length, 1, 'Elegir no escribe automáticamente');
+    view.saveNote();
+    await nextTurn();
+    assert.deepEqual(writes[1], {
+      text: useRemote ? 'remota' : 'mi borrador',
+      expectedRevision: 5,
+    });
+  }
+});
+
+test('frontend: un 401 en logout o una escritura limpia todos los datos y permite login', async () => {
+  for (const operation of ['logout', 'saveNote', 'saveFile', 'proveSecret']) {
+    const app = await signedInComponent(async (url, options) => {
+      if (options.method !== 'GET')
+        return Response.json({ error: { code: 'AUTH_REQUIRED' } }, { status: 401 });
+      return Response.json({ text: 'dato privado ficticio', revision: 3 });
+    });
+    await app.loadApplication();
+    app.proof = 'prueba anterior';
+    app.render()[operation]();
+    await nextTurn();
+    const view = app.render();
+    assert.equal(view.authenticated, false);
+    assert.equal(view.anonymous, true);
+    assert.equal(view.note, '');
+    assert.equal(view.file, '');
+    assert.equal(view.proof, '');
+    assert.equal(view.noteDisabled, true);
+    assert.equal(view.fileDisabled, true);
+    assert.match(view.notice, /sesión ha caducado/);
+    assert.equal(app.revision, 0);
+  }
+});
+
+test('frontend: un 401 durante las lecturas no permite que otra respuesta restaure datos', async () => {
+  let release;
+  const pending = new Promise((done) => {
+    release = done;
+  });
+  const app = await signedInComponent(async (url) =>
+    url.endsWith('/note')
+      ? Response.json({ error: { code: 'AUTH_REQUIRED' } }, { status: 401 })
+      : pending,
+  );
+  const loading = app.loadApplication();
+  await nextTurn();
+  release(Response.json({ text: 'respuesta anterior' }));
+  await loading;
+  assert.equal(app.render().authenticated, false);
+  assert.equal(app.render().file, '');
+  assert.equal(app.render().note, '');
+});
+
+test('frontend: una carga parcial conserva el recurso disponible y bloquea el fallido hasta reintentar', async () => {
+  for (const failedResource of ['note', 'file']) {
+    let failed = true;
+    const writes = [];
+    const app = await signedInComponent(async (url, options) => {
+      const resource = url.split('/').at(-1);
+      if (options.method !== 'GET') {
+        writes.push({ resource, method: options.method, body: JSON.parse(options.body || '{}') });
+        return Response.json(resource === 'note' ? { revision: 8 } : { ok: true });
+      }
+      if (resource === failedResource && failed)
+        return Response.json({ error: { code: 'PROVIDER_UNAVAILABLE' } }, { status: 503 });
+      return Response.json(
+        resource === 'note'
+          ? { text: 'nota existente', revision: 7 }
+          : { text: 'fichero existente' },
+      );
+    });
+    await app.loadApplication();
+    let view = app.render();
+    assert.equal(view.authenticated, true);
+    assert.equal(view[failedResource + 'Disabled'], true);
+    assert.equal(view[failedResource + 'RetryHidden'], false);
+    const available = failedResource === 'note' ? 'file' : 'note';
+    assert.equal(view[available + 'Disabled'], false);
+    assert.equal(view[available], available === 'note' ? 'nota existente' : 'fichero existente');
+    (failedResource === 'note' ? view.saveNote : view.saveFile)();
+    if (failedResource === 'file') view.deleteFile();
+    await nextTurn();
+    assert.deepEqual(writes, [], 'No se escribe ni borra un recurso sin cargar');
+    (available === 'note' ? view.saveNote : view.saveFile)();
+    await nextTurn();
+    assert.equal(
+      writes[0].body.text,
+      available === 'note' ? 'nota existente' : 'fichero existente',
+    );
+    failed = false;
+    (failedResource === 'note' ? view.retryNote : view.retryFile)();
+    await nextTurn();
+    view = app.render();
+    assert.equal(view[failedResource + 'Disabled'], false);
+    assert.equal(view[failedResource + 'RetryHidden'], true);
+    assert.equal(
+      view[failedResource],
+      failedResource === 'note' ? 'nota existente' : 'fichero existente',
+    );
+    assert.equal(view.notice, 'Comunicación lista.');
+    (failedResource === 'note' ? view.saveNote : view.saveFile)();
+    await nextTurn();
+    const saved = writes.at(-1);
+    assert.equal(saved.resource, failedResource);
+    assert.equal(
+      saved.body.text,
+      failedResource === 'note' ? 'nota existente' : 'fichero existente',
+    );
+    if (failedResource === 'note') assert.equal(saved.body.expectedRevision, 7);
+  }
+});
+
+test('frontend: no permite escribir durante la lectura inicial y habilita cada recurso al terminar', async () => {
+  let releaseNote, releaseFile;
+  const note = new Promise((done) => {
+    releaseNote = done;
+  });
+  const file = new Promise((done) => {
+    releaseFile = done;
+  });
+  const writes = [];
+  const app = await signedInComponent(async (url, options) => {
+    if (options.method !== 'GET') {
+      writes.push(url);
+      return Response.json({ ok: true });
+    }
+    return url.endsWith('/note') ? note : file;
+  });
+  const loading = app.loadApplication();
+  try {
+    await nextTurn();
+    let view = app.render();
+    assert.equal(view.authenticated, true);
+    assert.equal(view.noteDisabled, true);
+    assert.equal(view.fileDisabled, true);
+    view.saveNote();
+    view.saveFile();
+    view.deleteFile();
+    await nextTurn();
+    assert.deepEqual(writes, []);
+    releaseFile(Response.json({ text: 'contenido recibido' }));
+    await nextTurn();
+    view = app.render();
+    assert.equal(view.file, 'contenido recibido');
+    assert.equal(view.fileDisabled, false);
+    assert.equal(view.noteDisabled, true);
+  } finally {
+    releaseFile(Response.json({ text: 'contenido recibido' }));
+    releaseNote(Response.json({ text: 'nota recibida', revision: 3 }));
+    await loading;
+  }
+  assert.equal(app.render().noteDisabled, false);
+});
+
+test('frontend: una respuesta inválida no habilita escrituras; un fichero vacío válido sí', async () => {
+  for (const value of [{}, { text: null }, { text: 123 }, { text: '' }]) {
+    const writes = [];
+    const app = await signedInComponent(async (url, options) => {
+      if (options.method !== 'GET') {
+        writes.push(JSON.parse(options.body));
+        return Response.json({ ok: true });
+      }
+      return Response.json(url.endsWith('/file') ? value : { text: 'nota', revision: 1 });
+    });
+    await app.loadApplication();
+    const view = app.render();
+    assert.equal(view.fileDisabled, value.text !== '');
+    view.saveFile();
+    await nextTurn();
+    assert.deepEqual(writes, value.text === '' ? [{ text: '' }] : []);
+  }
+});
+
+test('frontend: una lectura pendiente no restaura datos privados después de cerrar sesión', async () => {
+  let release;
+  const pending = new Promise((done) => {
+    release = done;
+  });
+  const app = await signedInComponent(async (url) => {
+    if (url.endsWith('/auth/logout')) return Response.json({ ok: true });
+    return pending;
+  });
+  const loading = app.loadApplication();
+  try {
+    await nextTurn();
+    app.render().logout();
+    await nextTurn();
+    assert.equal(app.render().authenticated, false);
+  } finally {
+    release(Response.json({ text: 'respuesta tardía', revision: 1 }));
+    await loading;
+  }
+  assert.equal(app.render().note, '');
+  assert.equal(app.render().file, '');
+  assert.equal(app.render().noteDisabled, true);
+  assert.equal(app.render().fileDisabled, true);
+});
