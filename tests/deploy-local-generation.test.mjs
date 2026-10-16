@@ -203,13 +203,28 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await api.run(step);
   assert.deepEqual(
     (await api.snapshot()).steps.map((step) => step.id),
-    ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'runtime'],
+    [
+      'git-clean',
+      'prepare',
+      'dependencies',
+      'build',
+      'config',
+      'runtime',
+      'start',
+      'smoke',
+      'accept',
+    ],
   );
   assert.equal((await api.snapshot()).preparation.status, 'pending');
   const { template, values } = await stage(api);
   assert.deepEqual(template.names, ['local.demo.signingKey', 'local.google.clientSecret']);
   await api.run('runtime');
   assert.equal((await api.snapshot()).preparation.status, 'armed');
+  const directStart = await api.post('/api/local/run', { step: 'start' });
+  assert.equal(directStart.status, 409);
+  assert.match((await directStart.json()).error, /switch/);
+  assert.equal((await api.snapshot()).application.running, false);
+  assert.equal((await api.snapshot()).steps.find((step) => step.id === 'start').completed, null);
   const yaml = await readFile(template.runtimeFile, 'utf8');
   assert.match(yaml, /\$\{secret.local.google.clientSecret\}/);
   assert.notEqual(template.secretFile, resolve(f.root, '.local/local/secrets.enc.json'));
@@ -239,6 +254,10 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
     200,
   );
   await api.run('start', {}, true);
+  const started = await api.snapshot();
+  assert.equal(started.steps.find((step) => step.id === 'start').completed.manual, true);
+  assert.equal(started.steps.find((step) => step.id === 'smoke').completed, null);
+  assert.equal(started.steps.find((step) => step.id === 'accept').completed, null);
   const server = await (await fetch(`http://localhost:${f.port}/fixture-secret`)).json();
   assert.equal(server.runtimeFile, template.runtimeFile);
   assert.equal(server.secretFile, template.secretFile);

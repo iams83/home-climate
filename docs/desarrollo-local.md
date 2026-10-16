@@ -12,7 +12,7 @@ El entorno se infiere de Git al compilar: `main` utiliza main y cualquier otra r
 
 Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ignorados. El backend lee `.generated/REVISION` al arrancar y el frontend incorpora la misma revisión. Si defines `APP_REVISION`, debe coincidir con el valor compilado. `npm run smoke -- http://localhost:3000` contrasta esa identidad con la API, comprueba los recursos sin iniciar sesión y descarga los assets. Los estados individuales también se consultan en `<apiBase>/health`; no acreditan CRUD completo ni login real. Puedes exigir valores concretos con `npm run smoke -- URL proyecto entorno revisión`. El [checklist local](deployment/local.md) reúne los pasos de instalación y aceptación.
 
-El [asistente](../utils/deploy-assistant/README.md#servidor-local) separa preparación y ejecución: instalar/actualizar deja el sistema armado y apagado; la cabecera permite encender, apagar o forzar un arranque sin preparación verificada.
+El [asistente](../utils/deploy-assistant/README.md#servidor-local) separa preparación y ejecución: prepara el sistema y espera el encendido manual desde el switch de la cabecera. Al confirmar el arranque, el plan continúa con **Comprobar la publicación** y **Aceptar el flujo funcional**. La cabecera también permite apagar o forzar un arranque sin preparación verificada.
 
 ## Base propia por proyecto y entorno
 

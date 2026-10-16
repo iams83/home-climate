@@ -519,6 +519,7 @@ test('local: puerto ajeno ocupado se conserva y no se adopta como proceso propio
   assert.equal(state.job.status, 'failed');
   assert.match(state.job.error, /ocupado/);
   assert.equal(state.application.running, false);
+  assert.equal(state.steps.find((step) => step.id === 'start').completed, null);
   await run(controller, 'stop', {}, true);
   assert.equal(await (await fetch(config.url)).text(), 'otro proceso');
 });
@@ -706,7 +707,7 @@ test('config worker: proyección explícita sin secretos ni mensajes de parser p
   );
 });
 
-test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan conservan preparación', async (t) => {
+test('local: los planes esperan el switch tras preparar y terminan con publicación y aceptación', async (t) => {
   const { controller } = await fixture(t);
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
   let state = await controller.snapshot();
@@ -714,12 +715,17 @@ test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan 
   assert.equal(state.application.running, false);
   assert.deepEqual(
     state.steps.map((s) => s.id),
-    ['git-clean', 'prepare', 'dependencies', 'build', 'config'],
+    ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'start', 'smoke', 'accept'],
   );
+  assert.throws(() => controller.launch('start'), /switch/);
+  assert.equal(state.steps.find((step) => step.id === 'start').completed, null);
   assert.ok(state.logs.some((entry) => entry.text.includes('Sistema armado')));
   controller.select('update');
   assert.equal((await controller.snapshot()).preparation.status, 'armed');
   await run(controller, 'start', {}, true);
+  state = await controller.snapshot();
+  assert.equal(state.steps.find((step) => step.id === 'start').completed.manual, true);
+  assert.equal(state.steps.find((step) => step.id === 'smoke').title, 'Comprobar la publicación');
   assert.throws(() => controller.launch('prepare'), /pasos anteriores/);
   state = await run(controller, 'stop', {}, true);
   assert.equal(state.preparation.status, 'armed');
@@ -729,7 +735,7 @@ test('local: instalar y actualizar arman sin arrancar; apagar y cambiar de plan 
   assert.equal(state.preparation.status, 'armed');
   assert.deepEqual(
     state.steps.map((s) => s.id),
-    ['git-clean', 'prepare', 'build', 'config'],
+    ['git-clean', 'prepare', 'build', 'config', 'start', 'smoke', 'accept'],
   );
 });
 
@@ -871,18 +877,11 @@ test('UI local: Saltar paso está disponible con requisitos pendientes y disting
     assert.ok(!skipButton.includes('disabled'));
     await ui.localClick({ dataset: { localSkip: step.id } });
   }
-  for (const step of ['smoke', 'accept']) {
-    const button = ui
-      .renderLocal('process')
-      .match(new RegExp(`<button[^>]*data-local-skip="${step}"[^>]*>`))[0];
-    assert.ok(!button.includes('disabled'), 'Se puede omitir aunque el servidor esté apagado');
-    await ui.localClick({ dataset: { localSkip: step } });
-  }
   assert.match(ui.renderLocal('process'), /Omitido por el usuario/);
   assert.match(ui.renderLocal('process'), /Omitido/);
   assert.equal(environment.prepared, 0);
   assert.equal(environment.activated, 0);
-  assert.equal(environment.calls.length, state.steps.length + 2);
+  assert.equal(environment.calls.length, state.steps.length);
 });
 
 async function localUI(state) {
@@ -1049,12 +1048,18 @@ test('UI local: genera el runtime antes de completar el paso y abre la generaci�
   assert.equal(environment.calls.length, length);
 });
 
-test('UI local: Ejecutar plan encadena operaciones y preparación del runtime, sin encender el servidor', async (t) => {
+test('UI local: el plan espera el switch, comprueba la publicación y pausa para aceptación manual', async (t) => {
   const { controller } = await fixture(t, { requireRuntimeGeneration: true });
   const state = { ...(await controller.snapshot()), csrf: 'fixture' };
   const { ui, environment } = await localUI(state);
   assert.match(ui.renderLocal('process'), /data-local-plan="start".*Ejecutar plan/);
-  environment.onPost = ({ body }) => {
+  environment.onPost = ({ url, body }) => {
+    if (url === '/api/local/control') {
+      environment.state.application.running = true;
+      environment.state.steps.find((step) => step.id === 'start').completed = { manual: true };
+      environment.state.job = { step: 'start', status: 'passed' };
+      return;
+    }
     if (!body.step) return;
     environment.state.steps.find((step) => step.id === body.step).completed = { manual: false };
     environment.state.job = { step: body.step, status: 'passed' };
@@ -1062,12 +1067,68 @@ test('UI local: Ejecutar plan encadena operaciones y preparación del runtime, s
   await ui.localClick({ dataset: { localPlan: 'start' } });
   assert.deepEqual(
     environment.calls.map((call) => call.body.step),
-    state.steps.map((step) => step.id),
+    state.steps
+      .slice(
+        0,
+        state.steps.findIndex((step) => step.id === 'start'),
+      )
+      .map((step) => step.id),
   );
   assert.equal(environment.prepared, 1);
   assert.equal(environment.activated, 0);
-  assert.match(ui.renderLocal('process'), /Plan completado/);
+  assert.match(ui.renderLocal('process'), /El plan continuará cuando el servidor esté listo/);
+  assert.match(ui.renderLocal('process'), /<h2>Arrancar el servidor manualmente<\/h2>/);
+  assert.doesNotMatch(ui.renderLocal('process'), /data-local-run="start"/);
   assert.equal(ui.localContext().busy, false);
+  environment.state.config = { authConfigured: true };
+  environment.state.preparation.status = 'armed';
+  await ui.refreshLocal();
+  assert.doesNotMatch(
+    ui.renderLocal('process').match(/<button[^>]*role="switch"[^>]*>/)[0],
+    /disabled/,
+  );
+  await ui.localClick({ dataset: { localControl: 'start' } });
+  assert.equal(environment.activated, 1);
+  assert.deepEqual(
+    environment.calls.slice(-2).map((call) => call.url),
+    ['/api/local/control', '/api/local/run'],
+  );
+  assert.equal(environment.calls.at(-1).body.step, 'smoke');
+  assert.match(ui.renderLocal('process'), /Confirma «Aceptar el flujo funcional»/);
+  assert.match(ui.renderLocal('process'), /<h2>Aceptar el flujo funcional<\/h2>/);
+  await ui.localClick({ dataset: { localRun: 'accept' } });
+  assert.match(environment.dialog.innerHTML, /Aceptación funcional/);
+  await ui.localClick({ dataset: { localConfirm: 'verified', localConfirmStep: 'accept' } });
+  assert.match(ui.renderLocal('process'), /Plan completado/);
+});
+
+test('UI local: espera el arranque confirmado, conserva los fallos y avanza al observar el switch', async (t) => {
+  const { controller } = await fixture(t);
+  await prepared(controller);
+  const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  const { ui, environment } = await localUI(state);
+  await ui.localClick({ dataset: { localStep: 'start' } });
+  environment.state.application.starting = true;
+  environment.state.job = { step: 'start', status: 'running' };
+  await ui.refreshLocal();
+  assert.match(ui.renderLocal('process'), /<h2>Arrancar el servidor manualmente<\/h2>/);
+  assert.match(ui.renderLocal('process').match(/<button[^>]*role="switch"[^>]*>/)[0], /disabled/);
+  environment.state.application.starting = false;
+  environment.state.application.error = 'fixture: puerto ocupado';
+  environment.state.job = { step: 'start', status: 'failed', error: 'fixture: puerto ocupado' };
+  await ui.refreshLocal();
+  assert.match(ui.renderLocal('process'), /<h2>Arrancar el servidor manualmente<\/h2>/);
+  assert.match(ui.renderLocal('process'), /fixture: puerto ocupado/);
+  environment.state.application.running = true;
+  environment.state.application.error = null;
+  environment.state.job = { step: 'start', status: 'running' };
+  await ui.refreshLocal();
+  assert.match(ui.renderLocal('process'), /<h2>Arrancar el servidor manualmente<\/h2>/);
+  environment.state.steps.find((step) => step.id === 'start').completed = { manual: true };
+  environment.state.job = { step: 'start', status: 'passed' };
+  await ui.refreshLocal();
+  assert.match(ui.renderLocal('process'), /<h2>Comprobar la publicación<\/h2>/);
+  assert.deepEqual(environment.calls, [], 'El sondeo observa el arranque sin solicitarlo');
 });
 
 test('UI local: switch y arranque forzado aparecen en todas las pestañas con preparación separada', async (t) => {
@@ -1081,7 +1142,8 @@ test('UI local: switch y arranque forzado aparecen en todas las pestañas con pr
     assert.match(html, /Forzar arranque/);
     assert.match(html, /Apagado/);
   }
-  assert.match(ui.renderLocal('process'), /Comprobar la aplicación encendida/);
+  assert.match(ui.renderLocal('process'), /Comprobar la publicación/);
+  assert.doesNotMatch(ui.renderLocal('process'), /Comprobar la aplicación encendida/);
   await prepared(controller);
   environment.state = { ...(await controller.snapshot()), csrf: 'fixture' };
   await ui.refreshLocal();

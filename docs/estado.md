@@ -1,6 +1,6 @@
 # Estado y próximos pasos
 
-Actualizado el **17 de octubre de 2026**; última ejecución de suites: **16 de octubre**. Para retomar el trabajo, empieza por la fila del destino y su siguiente acción. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); el historial está en Git.
+Actualizado el **17 de octubre de 2026**; última suite de aplicación en main: **17 de octubre**. Para retomar el trabajo, empieza por la fila del destino y su siguiente acción. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); el historial está en Git.
 
 | Destino     | Estado real                                                                                                                                  | Siguiente acción                                                                                                    |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -12,7 +12,7 @@ Actualizado el **17 de octubre de 2026**; última ejecución de suites: **16 de 
 
 - Demo Hono/Lit: OIDC Google/Cognito, sesión, nota con revisiones, fichero y HMAC. Documentos NeDB/MySQL/DynamoDB; ficheros disco/S3; secretos file/Secrets Manager. Health por recurso, sin login, integrado en web y smoke.
 - YAML por capas, referencias `config`/`secret` y metadatos calculados. Compilación pública separada del runtime privado.
-- Launcher Local/Dinahosting: almacén unificado, generaciones cifradas, planes secuenciales, recuperación de acceso y omisiones registradas. Local queda armado y apagado; Dinahosting publica por SFTP, configura Passenger y permite desinstalar su carpeta. Reinicio/aceptación y retirada de recursos externos son manuales.
+- Launcher Local/Dinahosting: almacén unificado, generaciones cifradas, planes secuenciales, recuperación de acceso y omisiones registradas. Local prepara el runtime, espera el encendido manual desde el switch y avanza al confirmar el arranque; sigue con Comprobar la publicación y Aceptar el flujo funcional dentro del plan. Dinahosting publica por SFTP, configura Passenger y permite desinstalar su carpeta. Reinicio/aceptación y retirada de recursos externos son manuales.
 - Instalación/actualización de los tres destinos empiezan comprobando Git: limpio continúa; con cambios exige aceptar que la versión podría no ser trazable. Cancelar no avanza, una confirmación antigua no sirve y Saltar paso exige el mismo aviso. En AWS solo esta comprobación del proceso es real.
 - Catálogo exclusivo de AWS; Local/Dinahosting configuran sus recursos en YAML. Los pasos del launcher muestran operaciones previstas y trazas de archivos, copias, verificaciones y confirmaciones manuales; AWS conserva la etiqueta de simulación.
 - Consola con una única vista Salida y controles de tamaño, plegado y limpieza. Local/Dinahosting concentran la configuración en el editor YAML y generan runtime desde Proceso. [Recorrido y resultados de cada plan](../utils/deploy-assistant/README.md#procesos-y-consola).
@@ -23,17 +23,17 @@ Actualizado el **17 de octubre de 2026**; última ejecución de suites: **16 de 
 
 Node **24.19.0**, npm **11.17.0**. TypeScript y suites de aplicación, infraestructura y empaquetado completadas en dev/main con revisión fija por ejecución, sin perfiles privados y con SQL externo desactivado. Las pruebas que necesitan sockets/procesos se ejecutaron fuera del aislamiento. Los protocolos usan perfiles ficticios; también se validan las seis composiciones públicas. Simulación OIDC/AWS/Passenger y síntesis no acreditan servicios remotos.
 
-| Comprobación          | Resultado por entorno                                                                                                                                                 |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Aplicación y launcher | **271 correctas y 1 integración SQL real omitida por entorno**. Tras la simplificación final de UI, TypeScript y `npm test` repetidos en main con el mismo resultado. |
-| Infraestructura       | **8 correctas**; `aws:synth` genera los cuatro stacks en dev y main. Sin IAM efectivo ni despliegue verificados.                                                      |
-| Empaquetado           | **7 correctas**: Node/Passenger simulado y Lambda; identidad, health, HMAC, OIDC y diagnósticos sin exposición HTTP.                                                  |
-| Dependencias          | Último `npm audit --package-lock-only --ignore-scripts`: **0 vulnerabilidades conocidas** en raíz y launcher. Sin reinstalación.                                      |
-| Documentación         | Guías contrastadas con código, comandos y pruebas; enlaces locales/anclajes y formato comprobados.                                                                    |
+| Comprobación          | Resultado por entorno                                                                                                                         |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Aplicación y launcher | **Main: 272 correctas y 1 integración SQL real omitida**; TypeScript del asistente correcto. Última evidencia dev: 271 correctas y 1 omitida. |
+| Infraestructura       | **8 correctas**; `aws:synth` genera los cuatro stacks en dev y main. Sin IAM efectivo ni despliegue verificados.                              |
+| Empaquetado           | **7 correctas**: Node/Passenger simulado y Lambda; identidad, health, HMAC, OIDC y diagnósticos sin exposición HTTP.                          |
+| Dependencias          | Último `npm audit --package-lock-only --ignore-scripts`: **0 vulnerabilidades conocidas** en raíz y launcher. Sin reinstalación.              |
+| Documentación         | Guías contrastadas con código, comandos y pruebas; enlaces locales/anclajes y formato comprobados.                                            |
 
 Las regresiones cubren consentimiento Git y huella de fuentes; sesión/CSRF, conflictos y respuestas tardías; generaciones, recuperación y renovación SFTP; omisiones sin acreditar recursos; catálogo exclusivo de AWS; y retención del bucket junto con su política HTTPS. Los detalles ejecutables están en las pruebas enlazadas desde [AGENTS.md](../AGENTS.md).
 
-Launcher con DOM simulado: generación desde los pasos, conservación de borradores y scroll del panel principal, barra lateral y lista de secretos; el scroll se reinicia al cambiar de vista. Las trazas con fixtures comprueban rutas, escape HTML y ausencia de valores secretos. Pendiente de revisión visual en navegador.
+Launcher con DOM simulado: generación desde los pasos, espera al switch sin arranque automático, avance solo con proceso listo y pausa para aceptación; arranque fallido conserva el error. API con runtime de prueba: rechazo del arranque desde Ejecutar paso y confirmación al usar el control del servidor. También conservación de borradores y scroll del panel principal, barra lateral y lista de secretos; el scroll se reinicia al cambiar de vista. Las trazas con fixtures comprueban rutas, escape HTML y ausencia de valores secretos. Pendiente de revisión visual en navegador.
 
 SFTP con fixtures: bloqueo raíz antes del inventario y rechazo del borrado si cambia; continuación tras fallos por entrada y conservación de `.htaccess` con restos; resumen final verificado o marcado como no verificable; reintento con inventario/confirmación nuevos. La limpieza de Actualización conserva la generación seleccionada, acepta carpetas cortas/UUID y registra fallos parciales sin leer sobres/claves. API/snapshots conservan los IDs cortos. No acredita el efecto HTTP en Apache ni la recuperación del hosting real.
 

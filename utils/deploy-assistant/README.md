@@ -105,7 +105,9 @@ Después de preparar una generación vigente, Resultado efectivo muestra ID/ruta
 
 ## Servidor local
 
-Tras el recorrido mínimo, instalar/actualizar deja Local **armado y apagado**. La cabecera enciende el servidor; después se ejecutan smoke y aceptación. **Test** también espera el encendido desde la cabecera.
+Instalación, Actualización y Test preparan el runtime y llegan a **Arrancar el servidor manualmente**, con el sistema armado y apagado. Enciende **Servidor local** con el switch de la cabecera: el plan no inicia Node por sí solo. El paso espera la confirmación de que el proceso está listo, se completa automáticamente y selecciona **Comprobar la publicación**; si estabas ejecutando el plan, esa comprobación se ejecuta sin pulsar Continuar. Después, **Aceptar el flujo funcional** exige revisar y confirmar login, nota, fichero, HMAC y persistencia. Estos pasos pertenecen a la lista del plan, sin un bloque de verificaciones separado.
+
+Durante el arranque, el switch indica **Arrancando…** y permanece deshabilitado. Un clic no acredita el paso: si falla el puerto, la configuración o el proceso, se conserva el error y no se ejecuta smoke. Corregir la causa y volver a encender; si la secuencia quedó fallida, **Ejecutar plan** retoma los pasos pendientes. Detener el servidor invalida arranque, smoke y aceptación, pero conserva la generación preparada.
 
 Todos los arranques requieren maestro desbloqueado y generación válida, incluido **Forzar arranque**, que usa el build disponible sin instalar/compilar ni acreditar preparación. No hay modo de saludo público.
 
@@ -117,8 +119,8 @@ El resultado de cada proceso determina qué queda preparado o publicado:
 
 | Destino / proceso                 | Resultado al terminar                                                                                                                                                               |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local · Instalación/Actualización | Build y generación listos, servidor apagado. Encender desde la cabecera y completar smoke/aceptación.                                                                               |
-| Local · Test                      | Reconstruye, valida, ejecuta pruebas y genera runtime; espera el encendido desde la cabecera para smoke/aceptación.                                                                 |
+| Local · Instalación/Actualización | Prepara build/runtime, espera el switch y continúa con comprobación pública y aceptación manual.                                                                                    |
+| Local · Test                      | Reconstruye, valida, ejecuta pruebas y genera runtime; después sigue la misma espera al switch, comprobación pública y aceptación.                                                  |
 | Dinahosting · Primera instalación | Paquete/runtime publicados y Passenger configurado; reinicio y aceptación manuales dentro del plan.                                                                                 |
 | Dinahosting · Actualización       | Lo anterior y [limpieza final de runtimes obsoletos](../../docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar). Guardar las copias de recuperación fuera de `.local/runtime`. |
 | Dinahosting · Test                | Construye/valida y comprueba lo publicado; no genera, sube, configura Passenger ni reinicia.                                                                                        |

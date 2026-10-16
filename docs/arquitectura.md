@@ -14,7 +14,7 @@ Varios proyectos y ambos entornos conviven en la misma cuenta/región AWS. Cada 
 
 El esquema general acepta nombres de hasta 32 caracteres; AWS limita el prefijo `<proyecto>-<entorno>` a 32, por lo que un proyecto que utilice también `main` debe tener **hasta 27 caracteres**.
 
-Local separa preparación y ejecución: instalar/actualizar termina apagado; la cabecera controla un único proceso propio en loopback. Arrancar requiere una generación válida y el almacén desbloqueado, también al forzar el build disponible. Smoke y aceptación se realizan tras encender. El [flujo operativo](../utils/deploy-assistant/README.md#servidor-local) detalla reutilización e invalidación.
+Local separa preparación y ejecución dentro del plan: Instalación, Actualización y Test preparan el runtime y esperan el arranque manual desde el switch de la cabecera, que controla un único proceso propio en loopback. El paso se completa al confirmar el proceso que está listo; el plan continúa con comprobación pública y aceptación funcional manual. Arrancar requiere una generación válida y el almacén desbloqueado, también al forzar el build disponible. El [flujo operativo](../utils/deploy-assistant/README.md#servidor-local) detalla reutilización e invalidación.
 
 ## Componentes y proveedores
 

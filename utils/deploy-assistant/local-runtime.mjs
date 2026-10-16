@@ -149,15 +149,19 @@ const definitions = {
   },
   start: {
     id: 'start',
-    title: 'Arrancar la aplicación',
+    title: 'Arrancar el servidor manualmente',
     description:
-      'Inicia Node con el perfil local. Se comprueba el puerto antes de arrancar; solo se controla el proceso creado por este asistente.',
-    command: 'startServer · runtime Node',
-    checks: ['Puerto libre', 'Identidad del build vigente'],
+      'Enciende Servidor local con el switch de la cabecera de esta página. El plan espera a que el proceso confirme el arranque y avanza automáticamente; no necesitas confirmar este paso. Si falla, revisa el error y vuelve a utilizar el switch.',
+    command: 'Switch Servidor local → esperar confirmación de arranque',
+    manual: true,
+    checks: [
+      'Encendido solicitado por el usuario',
+      'Proceso propio listo con el runtime preparado',
+    ],
   },
   smoke: {
     id: 'smoke',
-    title: 'Comprobar frontend y API',
+    title: 'Comprobar la publicación',
     description:
       'Comprueba hello, health, recursos sin login, sesión pública, errores, identidad de frontend/backend y assets. No valida login, escrituras ni persistencia.',
     command: 'smoke(URL, proyecto, entorno, revisión)',
@@ -182,9 +186,19 @@ const definitions = {
   },
 };
 const plans = {
-  install: ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'runtime'],
-  update: ['git-clean', 'prepare', 'build', 'config', 'runtime'],
-  test: ['prepare', 'build', 'config', 'tests', 'runtime', 'smoke', 'accept'],
+  install: [
+    'git-clean',
+    'prepare',
+    'dependencies',
+    'build',
+    'config',
+    'runtime',
+    'start',
+    'smoke',
+    'accept',
+  ],
+  update: ['git-clean', 'prepare', 'build', 'config', 'runtime', 'start', 'smoke', 'accept'],
+  test: ['prepare', 'build', 'config', 'tests', 'runtime', 'start', 'smoke', 'accept'],
 };
 
 export function createLocalController({
@@ -826,6 +840,8 @@ export function createLocalController({
       throw new LocalError('Completa los pasos anteriores del proceso.');
     if (control && !['stop', 'start'].includes(id))
       throw new LocalError('Control desconocido.', 400);
+    if (!control && id === 'start')
+      throw new LocalError('Enciende el servidor manualmente con el switch de la cabecera.');
     if (body.force !== undefined && (id !== 'start' || !control || body.force !== 'true'))
       throw new LocalError('Arranque forzado inválido.', 400);
     if (

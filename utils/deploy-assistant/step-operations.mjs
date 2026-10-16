@@ -45,9 +45,10 @@ const local = {
     'Usar fixtures y directorios temporales de pruebas, sin credenciales heredadas ni integración SQL externa. Comprobar el código de salida y mostrar resultados.',
   ],
   start: [
+    'Esperar a que el usuario encienda Servidor local desde el switch de la cabecera; el plan no inicia el proceso automáticamente.',
     'Comprobar preparación e identidad y, en arranque normal, probar que el puerto de loopback esté libre.',
     'Verificar runtime.yaml y secrets.enc.json de la generación seleccionada; entregar su clave al proceso en memoria y lanzar application-worker.mjs, que importa apps/backend/dist/server.js y llama a startServer.',
-    'Esperar la confirmación de arranque del proceso antes de anunciar la URL. Los proveedores pueden crear datos NeDB y directorios de ficheros en sus rutas configuradas.',
+    'Esperar la confirmación de arranque del proceso antes de completar el paso y avanzar a Comprobar la publicación. Los proveedores pueden crear datos NeDB y directorios de ficheros en sus rutas configuradas.',
   ],
   stop: [
     'Enviar la parada al proceso propio y esperar su salida; liberar el control del proceso y registrar la parada. Los procesos ajenos no se adoptan.',
