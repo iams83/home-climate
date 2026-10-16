@@ -543,6 +543,11 @@ export function loadLayers(options: LoadOptions = {}) {
   if (raw.deployment !== undefined && !isMap(raw.deployment))
     throw new Error('Configuración inválida: deployment: invalid_type');
   let catalog = options.catalog;
+  if (
+    destination !== 'aws' &&
+    (catalog || env.WEB_TEMPLATE_RESOURCES || env.WEB_TEMPLATE_RESOURCES_FILE)
+  )
+    throw new Error('El catálogo de recursos solo está disponible para AWS');
   if (!catalog && env.WEB_TEMPLATE_RESOURCES)
     catalog = JSON.parse(env.WEB_TEMPLATE_RESOURCES) as Map;
   if (!catalog && env.WEB_TEMPLATE_RESOURCES_FILE)

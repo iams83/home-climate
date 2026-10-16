@@ -40,7 +40,7 @@ Editar las fuentes públicas también invalida la preparación y el paquete, inc
 
 ## Configuración YAML
 
-El editor presenta base → entorno → destino → montaje → YAML privado; catálogo aparte. Las capas versionadas son locales. Dinahosting lee/escribe por SFTP solo las capas privadas seleccionadas; Local/AWS usan archivos locales. El [contrato YAML](../../docs/configuracion.md) define mezcla, referencias, campos calculados y validación.
+El editor presenta base → entorno → destino → montaje → YAML privado; AWS ofrece además el catálogo. Local y Dinahosting no tienen selector ni capa de catálogo. Las selecciones antiguas de esos destinos guardadas en el almacén se ignoran sin abrir sus archivos; no se eliminan entradas privadas automáticamente. Las capas versionadas son locales. Dinahosting lee/escribe por SFTP solo el YAML privado seleccionado; Local/AWS usan archivos locales. El [contrato YAML](../../docs/configuracion.md) define mezcla, referencias, campos calculados y validación.
 
 Se mantienen borradores por capa con mezcla/orígenes. **Guardar borradores** valida todas las capas y exige contexto vigente, Local detenido y ausencia de cambios externos. El guardado es por fichero, sin transacción: un fallo parcial conserva los borradores restantes. Rechaza enlaces y ficheros de secretos; límite 128 KiB por YAML.
 
@@ -60,7 +60,7 @@ AWS sin catálogo muestra identificadores `tentative-*` solo en memoria. No acre
 
 ### Selección de archivos y acceso
 
-YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `infrastructure.sftp`, con `infrastructure.provider: sftp_copy`. La selección explícita de YAML privado/catálogo utiliza los metadatos `deployment.<destino>.<entorno>.config.privatefile` y `deployment.<destino>.<entorno>.config.resourcesfile` del almacén. **Guardar y aplicar selección** los persiste cifrados si está desbloqueado; en otro caso duran la sesión.
+YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `infrastructure.sftp`, con `infrastructure.provider: sftp_copy`. La selección explícita de YAML privado utiliza `deployment.<destino>.<entorno>.config.privatefile` del almacén; el catálogo utiliza exclusivamente `deployment.aws.<entorno>.config.resourcesfile`. **Guardar y aplicar selección** los persiste cifrados si está desbloqueado; en otro caso duran la sesión.
 
 Cada destino se aplica independientemente. Un fallo de Local no bloquea Dinahosting/AWS; los reintentos afectan a destinos pendientes. **Proceso** Dinahosting permite explorar sin conexión y muestra el error concreto y **Aplicar acceso SFTP**; hasta aplicarlo, deshabilita ejecución. Tener YAML válido no implica que el acceso esté aplicado en la sesión. Tras reiniciar el launcher, el navegador detecta la nueva sesión y reaplica los destinos usando el almacén desbloqueado; los sondeos normales conservan el progreso. Si falta el bloque SFTP, indica los campos necesarios. Bloquear el almacén no reaplica perfiles vacíos ni elimina la sesión SFTP ya preparada. Al desbloquearlo, reaplicar un acceso vigente idéntico conserva pasos, paquete y generación; cambiar el destino invalida el plan. Los pasos que necesitan leer el maestro siguen exigiendo su desbloqueo. Un perfil SFTP incompleto retira las credenciales y la comparación, sin eliminar el destino, el paquete ni los pasos anteriores a la conexión; un perfil válido permite retomarlos.
 
@@ -110,6 +110,8 @@ Todos los arranques requieren maestro desbloqueado y generación válida, inclui
 La cabecera muestra el estado del proceso propio sin reemplazar borradores. Cerrar/recargar la pestaña no detiene Node; cerrar el launcher sí. No adopta ni detiene procesos ajenos. Puerto ocupado, configuración inválida o archivos ausentes dejan el servidor apagado. Apagar/encender o reiniciar el launcher reutiliza la selección persistida, tras desbloquear.
 
 ## Procesos y consola
+
+Cada paso muestra **Operaciones previstas**: comandos, entradas, salidas locales/remotas, orden de copia y comprobaciones. Esa lista describe el recorrido; no acredita que se haya ejecutado. La consola distingue operaciones previstas, resultados terminados y confirmaciones manuales. Detalla salidas del build, inventario del paquete con tamaños/SHA-256, origen/destino de cada copia, generación de runtime y archivos Passenger; el smoke registra rutas y estados HTTP. Solo se muestran rutas y metadatos, nunca contenidos privados ni claves. AWS mantiene sus operaciones etiquetadas como simulación, salvo la comprobación real de Git.
 
 En Dinahosting, **Abrir aplicación** aparece en la cabecera de Configuración, Proceso e Historial cuando hay una instalación seleccionada. Abre su URL pública configurada, incluida la subcarpeta, en otra pestaña.
 

@@ -81,7 +81,7 @@ test('rutas de configuración: perfil local, ramas, capas aplicadas y proveedore
   assert.equal(configurationPaths(remoteOnly).filesDirectory, null);
 });
 
-test('worker local: rutas del perfil privado y catálogo, sin revelar sus valores ni leer los datos', async (t) => {
+test('worker local: rutas del perfil privado sin catálogo ni valores privados', async (t) => {
   const root = await fixture(t);
   const privateFile = resolve(root, 'fixture-private.yaml');
   const resourcesFile = resolve(root, 'fixture-catalog.yaml');
@@ -101,7 +101,6 @@ test('worker local: rutas del perfil privado y catálogo, sin revelar sus valore
     ...publicEnvironment(),
     WEB_TEMPLATE_ENVIRONMENT: 'dev',
     WEB_TEMPLATE_PRIVATE_CONFIG: privateFile,
-    WEB_TEMPLATE_RESOURCES_FILE: resourcesFile,
     WEB_TEMPLATE_SECRETS_KEY: 'fictional-unused-key-not-forwarded',
   };
   const { stdout } = await exec(
@@ -119,13 +118,19 @@ test('worker local: rutas del perfil privado y catálogo, sin revelar sus valore
     paths.configurationFiles.find((f) => f.label === 'YAML de montaje').path,
     resolve(root, 'config/deployments/dev/local.yaml'),
   );
-  assert.equal(
-    paths.configurationFiles.find((f) => f.label === 'Catálogo de recursos').path,
-    resourcesFile,
-  );
+  assert.ok(!paths.configurationFiles.some((f) => f.label === 'Catálogo de recursos'));
   assert.ok(!stdout.includes('fictional-private-field-not-forwarded'));
   assert.ok(!stdout.includes(env.WEB_TEMPLATE_SECRETS_KEY));
   const config = loadConfig({ rootDir: root, environment: 'dev', env });
+  assert.throws(
+    () =>
+      loadConfig({
+        rootDir: root,
+        environment: 'dev',
+        env: { ...env, WEB_TEMPLATE_RESOURCES_FILE: resourcesFile },
+      }),
+    /solo está disponible para AWS/,
+  );
   assert.ok(
     !configurationPaths(config, {
       env: { ...env, WEB_TEMPLATE_RESOURCES: '{}' },

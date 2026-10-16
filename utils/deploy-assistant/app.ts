@@ -15,6 +15,7 @@ import {
   clearLocalConsole,
   localClick,
   mountLocalTerminal,
+  renderStepOperations,
 } from './local.js';
 import { detachTerminal } from './terminal.js';
 import {
@@ -56,6 +57,7 @@ type Step = {
   command: string;
   manual?: boolean;
   checks: string[];
+  operations?: string[];
 };
 type Log = { time: string; text: string; kind: string };
 const icons: Record<string, string> = {
@@ -172,6 +174,50 @@ function omitted() {
   if (!skipped.has(key)) skipped.set(key, new Set());
   return skipped.get(key)!;
 }
+const awsOperations: Record<string, string[]> = {
+  'Comprobar que Git está limpio': [
+    'Consultar Git local: rama, revisión, cambios preparados, sin preparar y no versionados; exigir consentimiento vigente si hay cambios. Esta comprobación sí se ejecuta.',
+  ],
+  'Validar la configuración': [
+    'Recorrido simulado: componer YAML público, montaje, YAML privado seleccionado y catálogo AWS; resolver referencias y comprobar esquema y pertenencia al proyecto/entorno.',
+  ],
+  'Ejecutar las pruebas': [
+    'Recorrido simulado: comprobar TypeScript del launcher y ejecutar aplicación, infraestructura y release con identidad de build fija.',
+    'Salidas previstas de esos comandos: packages/*/dist, apps/*/dist, infra/dist, .generated y release/node y release/aws. Las suites utilizan fixtures; no acreditan AWS real.',
+  ],
+  'Comprobar la publicación': [
+    'Recorrido simulado: consultar hello, health, sesión pública y errores API; contrastar proyecto/entorno/revisión y descargar HTML, scripts y CSS del mismo origen.',
+  ],
+  'Aceptar el flujo funcional': [
+    'Recorrido simulado: comprobar manualmente Cognito, nota, fichero, HMAC y persistencia, logout/nuevo login y separación dev/main.',
+  ],
+  'Comprobar la cuenta': [
+    'Recorrido simulado: consultar STS con el perfil elegido; contrastar cuenta y región con YAML, zona Route 53 y toolkit CDK regional y de us-east-1.',
+    'No se generan archivos ni se consultan credenciales AWS desde este escenario.',
+  ],
+  'Revisar pruebas y síntesis': [
+    'Recorrido simulado: npm run check compila y prueba aplicación, infraestructura y paquetes Node/Lambda.',
+    'npm run aws:synth generaría infra/dist y templates/manifest de cuatro stacks en .generated/<entorno>/aws/all. Revisar recursos, nombres, IAM y retención antes de desplegar.',
+  ],
+  'Crear la plataforma': [
+    'Recorrido simulado: npm run aws:platform sintetizaría en .generated/<entorno>/aws/platform y desplegaría el stack platform mediante CloudFormation.',
+    'Crearía los recursos de pipeline, proyectos CodeBuild, repositorios ECR y conexión Git propios del proyecto/entorno; una plataforma activa puede iniciar su pipeline.',
+  ],
+  'Preparar la actualización': [
+    'Recorrido simulado: revisar cambios de plataforma, IAM y toolsVersion; seleccionar el commit y la rama remota dev/main que iniciarán la publicación.',
+  ],
+  'Autorizar la conexión Git': [
+    'Recorrido simulado: autorizar el repositorio en CodeConnections y comprobar estado AVAILABLE y rama remota existente; tarea del panel AWS.',
+  ],
+  'Seguir el pipeline': [
+    'Recorrido simulado: Source obtiene el commit; Tools construye/verifica herramientas y ECR; Foundation despliega datos, identidad y certificado y exporta ResourceCatalog.',
+    'Application ejecuta check, construye imagen/backend y frontend y escribe build-metadata.json con el mismo SHA. Foundation guarda .generated/<entorno>/aws/resources.json.',
+    'Publish contrasta metadata/outputs, despliega Lambda con catálogo y configuración, sincroniza release/node/apps/frontend/dist al bucket web con borrado de sobrantes, espera invalidación CloudFront y ejecuta smoke.',
+  ],
+  'Comprobar y aceptar': [
+    'Recorrido simulado: comprobar DNS/TLS, identidad exacta y assets con smoke; aceptar manualmente Cognito, nota, fichero, HMAC, persistencia y aislamiento.',
+  ],
+};
 function step(
   title: string,
   description: string,
@@ -179,7 +225,7 @@ function step(
   checks: string[],
   manual = false,
 ): Step {
-  return { title, description, command, checks, manual };
+  return { title, description, command, checks, manual, operations: awsOperations[title] };
 }
 function steps(): Step[] {
   const t = target();
@@ -335,7 +381,7 @@ function renderProcess() {
     ${mismatch ? `<div class="notice production">La rama local <strong>${escapeHtml(state.branch)}</strong> no coincide con <strong>${escapeHtml(t.branch)}</strong>. <button class="button quiet" data-action="branch">Cambiar escenario de rama</button></div>` : ''}
     <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${plan.length} pasos</span></h2><div class="segmented" aria-label="Proceso">${(['test', 'install', 'update'] as Process[]).map((p) => `<button data-process="${p}" aria-pressed="${state.process === p}" class="${state.process === p ? 'active' : ''}">${processLabels[p]}</button>`).join('')}</div></div>
     <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>ESCENARIO DEMO</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${omitted().has(i) ? 'skipped' : completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${omitted().has(i) ? icon('chevron') : completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${s.title}</strong><small>${omitted().has(i) ? (s.id === 'git-clean' ? 'Omitido · Git comprobado' : 'Omitido por el usuario · simulación') : completedSteps.has(i) ? (s.id === 'git-clean' ? 'Git comprobado' : 'Completado · simulado') : s.manual ? 'Tarea manual guiada' : 'Ejecución asistida'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso simulado</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Progreso simulado"></progress><p><span>Se conserva durante esta sesión</span></p></div></section>
-    <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${current.manual ? 'warn' : 'accent'}">${current.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(state.step + 1).padStart(2, '0')} / ${String(plan.length).padStart(2, '0')}</div><h2>${current.title}</h2><p class="detail-description">${current.description}</p>${checkRows}
+    <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${current.manual ? 'warn' : 'accent'}">${current.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(state.step + 1).padStart(2, '0')} / ${String(plan.length).padStart(2, '0')}</div><h2>${current.title}</h2><p class="detail-description">${current.description}</p>${renderStepOperations(current.operations, escapeHtml, gitCheck ? undefined : 'Recorrido simulado: estas operaciones no se ejecutan desde el launcher.')}${checkRows}
     <div class="command-block"><div class="command-label"><span>${current.manual ? 'Acción del usuario' : 'Comando / operación prevista'}</span><span>${current.id === 'git-clean' ? 'COMPROBACIÓN LOCAL REAL' : 'NO SE EJECUTA'}</span></div><code><span class="prompt">${current.manual ? '↗' : '$'}</span>${escapeHtml(current.command)}</code></div>
     ${t.branch === 'main' ? '<div class="notice production">Destino de producción. En la versión funcional se confirmará esta instalación antes de publicar.</div>' : ''}
     ${gitCheck ? '<div class="notice">Comprueba Git en el checkout local. Si tiene cambios, tendrás que confirmar antes de continuar.</div>' : earlierPending ? '<div class="notice">Completa los pasos anteriores del escenario para habilitar este paso.</div>' : current.manual ? '<div class="notice">En la versión funcional realizarás esta tarea en el panel o navegador y después confirmarás el resultado.</div>' : '<div class="notice">La maqueta muestra el recorrido. No inicia procesos, conexiones ni transferencias.</div>'}
@@ -648,6 +694,7 @@ async function simulate() {
   const id = ++executionId;
   state.running = true;
   addLog(`Simulando «${current.title}» en ${context}.`, 'accent');
+  for (const operation of current.operations || []) addLog(`SIMULACIÓN · ${operation}`);
   render();
   setTimeout(() => {
     if (id !== executionId) return;

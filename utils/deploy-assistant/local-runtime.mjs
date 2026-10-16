@@ -12,6 +12,7 @@ import {
 } from './git-clean-check.mjs';
 import { smoke } from '../../scripts/smoke.mjs';
 import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
+import { stepOperations } from './step-operations.mjs';
 import { createTerminalJournal, terminalDimensions, runPtyCommand } from './terminal-runtime.mjs';
 import { deploymentEnvironment, localProfileEnvironment } from './deployment-runtime.mjs';
 import {
@@ -572,6 +573,9 @@ export function createLocalController({
       delete runtimeEnv.WEB_TEMPLATE_UNIFIED_SECRETS_FILE;
       runtimeEnv.WEB_TEMPLATE_RUNTIME_CONFIG = generation.runtimeFile;
       runtimeEnv[generation.keyEnv] = password;
+      log(
+        `Arranque con runtime verificado: ${generation.runtimeFile} y sobre ${generation.secretFile}. Clave entregada en memoria.`,
+      );
       if (config?.paths) {
         config.paths.configurationFiles = [
           { label: 'Resultado efectivo del runtime', path: generation.runtimeFile },
@@ -660,6 +664,7 @@ export function createLocalController({
     log(`Aplicación disponible en ${applicationUrl}.`, 'success');
   }
   async function perform(id, body) {
+    for (const operation of stepOperations('local', id)) log(`Previsto: ${operation}`);
     if (id === 'stop') {
       await stop();
       return;
@@ -687,6 +692,7 @@ export function createLocalController({
       throw new LocalError('Detén la aplicación propia antes de instalar, compilar o probar.');
     if (id === 'prepare') {
       log(`Node ${info.node} · ${info.branch} · ${info.revision}`);
+      log(`Raíz de trabajo: ${root}. Comprobando package-lock.json y dependencias locales.`);
       if (!(await exists(resolve(root, 'package-lock.json'))))
         throw new LocalError('Falta package-lock.json.');
       if (processKind !== 'install' && !info.dependencies)
@@ -703,12 +709,13 @@ export function createLocalController({
         completed.delete(step);
       if (profileEnv().WEB_TEMPLATE_PRIVATE_CONFIG)
         log(
-          'La salida del build privado se omite; se mostrará el resultado y su código de salida.',
+          'La salida del proceso con perfil privado se omite; se mostrará el resultado y su código de salida.',
         );
       await run(process.execPath, [cli, ...(id === 'dependencies' ? ['ci'] : ['run', 'build'])], {
         env: { ...childEnv(), npm_execpath: cli },
         output: !profileEnv().WEB_TEMPLATE_PRIVATE_CONFIG,
       });
+      log(`${id === 'dependencies' ? 'npm ci' : 'npm run build'} terminó con código 0.`, 'success');
       if (id === 'build') {
         await refresh();
         const artifact = await identity();
@@ -721,10 +728,23 @@ export function createLocalController({
         built = artifact;
         buildRequired = false;
         log(`Build verificado: ${built.environment} · ${built.revision}`, 'success');
+        for (const path of [
+          'packages/contracts/dist',
+          'packages/config/dist',
+          'apps/backend/dist',
+          'apps/frontend/dist',
+          '.generated/swagger-ui',
+          '.generated/ENVIRONMENT',
+          '.generated/REVISION',
+          '.generated/SOURCE_FINGERPRINT',
+        ])
+          log(`Salida del build: ${resolve(root, path)}`);
       }
     } else if (id === 'config') {
       await validate();
       log(`Perfil ${config.project} / ${config.environment} / local válido.`, 'success');
+      for (const file of config.paths?.configurationFiles || [])
+        log(`Capa de configuración: ${file.label} → ${file.path}`);
     } else if (id === 'runtime') {
       await validate();
       const generation = await generationFor(config.environment);
@@ -738,6 +758,9 @@ export function createLocalController({
       log(
         `Runtime generado: ${generation.runtimeFile} · ${generation.count} secretos referenciados.`,
         'success',
+      );
+      log(
+        `Sobre cifrado verificado: ${generation.secretFile}. Huellas y selección de generación correctas.`,
       );
     } else if (id === 'tests') {
       await validate();
@@ -756,10 +779,13 @@ export function createLocalController({
         throw new LocalError('Arranca la aplicación desde el asistente antes del smoke.');
       await validate();
       const origin = new URL(config.url).origin;
-      const fetcher = (url, options) => {
+      const fetcher = async (url, options) => {
         if (new URL(url).origin !== origin)
           throw new LocalError('El smoke solo consulta el origen local.');
-        return fetch(url, { ...options, redirect: 'error' });
+        log(`HTTP GET ${new URL(url).pathname} · comprobación pública sin redirecciones`);
+        const response = await fetch(url, { ...options, redirect: 'error' });
+        log(`HTTP ${response.status}: ${new URL(url).pathname}`);
+        return response;
       };
       await smokeCheck(
         config.url,
@@ -881,6 +907,7 @@ export function createLocalController({
       process: processKind,
       steps: controllerPlans[processKind].map((id) => ({
         ...definitions[id],
+        operations: stepOperations('local', id),
         ...(id === 'git-clean'
           ? { manual: Boolean(info?.dirty), review: gitCleanReview(info) }
           : {}),
@@ -898,6 +925,7 @@ export function createLocalController({
       preparation: preparation(),
       verification: ['smoke', 'accept'].map((id) => ({
         ...definitions[id],
+        operations: stepOperations('local', id),
         completed: completed.get(id) || null,
       })),
       config,
@@ -1033,6 +1061,13 @@ export function createLocalController({
         'Detén la aplicación y espera a que termine la operación antes de generar el runtime.',
       );
     const metadata = await saveLocalGeneration(root, template, encoded, signature);
+    log(`Creado YAML del runtime: ${metadata.runtimeFile}`);
+    log(
+      `Creado sobre cifrado: ${metadata.secretFile} · ${metadata.count} entradas; contenido omitido.`,
+    );
+    log(
+      `Actualizada selección por reemplazo atómico: ${resolve(root, '.local', template.environment, 'local', 'current-runtime.json')}`,
+    );
     const previous = generations.get(template.environment);
     if (previous) runtimePasswords.delete(previous.generation);
     generations.set(template.environment, metadata);

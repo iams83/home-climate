@@ -36,7 +36,7 @@ Las URL de los montajes AWS se derivan de `project.name` y `infrastructure.aws.d
 
 Los mapas se combinan; las listas y escalares se sustituyen. Si cambia `provider`, se reemplaza todo ese bloque: hay que aportar los campos del nuevo proveedor. Se resuelven referencias y se valida el resultado compuesto con un esquema estricto. Los campos desconocidos producen errores con ruta/código, sin imprimir su valor. CDK valida la parte de infraestructura por separado antes de disponer del catálogo.
 
-El [asistente](../utils/deploy-assistant/README.md#configuración-yaml) edita estas capas y valida borradores con el mismo cargador del servicio. La mezcla es de solo lectura. En Dinahosting, las capas versionadas son locales y el YAML privado/catálogo seleccionados se transfieren por SFTP; en Local/AWS todos son locales. La vista AWS sin catálogo es explícitamente tentativa, solo en memoria.
+El [asistente](../utils/deploy-assistant/README.md#configuración-yaml) edita estas capas y valida borradores con el mismo cargador del servicio. La mezcla es de solo lectura. En Dinahosting, las capas versionadas son locales y el YAML privado seleccionado se transfiere por SFTP; en Local/AWS los archivos son locales. El catálogo solo está disponible en AWS; su vista sin catálogo es explícitamente tentativa, solo en memoria.
 
 El [editor](../utils/deploy-assistant/README.md#configuración-yaml) permite previsualizar sin montaje y resolver secretos en el navegador. La vista parcial no acredita ejecución: guardar o generar runtime siempre valida todas las capas.
 
@@ -79,8 +79,8 @@ No hay carga automática de `.env`. Define las variables en la terminal, Passeng
 | `WEB_TEMPLATE_SECRETS_KEY`           | Clave del sobre cuando el proveedor file usa el `keyEnv` inicial                                                                                                                                                                                                                |
 | `WEB_TEMPLATE_SECRETS_KEY_FILE`      | Fichero JSON privado `{keyEnv, password}` leído por `start.cjs`; inyecta la clave directamente en el proveedor file sin modificar process.env y prevalece sobre una variable de clave anterior. El plan Dinahosting lo genera con permisos 0600; .htaccess solo guarda su ruta. |
 | `WEB_TEMPLATE_NEW_SECRETS_KEY`       | Nueva clave para la operación `secrets -- rekey`                                                                                                                                                                                                                                |
-| `WEB_TEMPLATE_RESOURCES`             | Catálogo JSON; prevalece sobre la variable de archivo                                                                                                                                                                                                                           |
-| `WEB_TEMPLATE_RESOURCES_FILE`        | Ruta de catálogo YAML/JSON                                                                                                                                                                                                                                                      |
+| `WEB_TEMPLATE_RESOURCES`             | Solo AWS: catálogo JSON; prevalece sobre la variable de archivo                                                                                                                                                                                                                 |
+| `WEB_TEMPLATE_RESOURCES_FILE`        | Solo AWS: ruta de catálogo YAML/JSON                                                                                                                                                                                                                                            |
 | `APP_REVISION`                       | Revisión explícita para CI/pruebas; sin ella el build captura SHA Git y `-dirty`. El runtime valida que coincida con la revisión guardada                                                                                                                                       |
 | `WEB_TEMPLATE_RUN_MYSQL_TESTS`       | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor                                                                                                                                                                    |
 
@@ -213,7 +213,7 @@ resources:
     clientId: CLIENT_ID
 ```
 
-Se entrega mediante archivo YAML/JSON, JSON en variable o la opción explícita `catalog` del cargador. La prioridad es opción explícita → JSON en variable → archivo. Se rechaza un catálogo de otro proyecto, entorno o destino. Una referencia ausente falla; el catálogo no selecciona proveedores ni sobrescribe YAML.
+Solo AWS admite catálogo. Se entrega mediante archivo YAML/JSON, JSON en variable o la opción explícita `catalog` del cargador. La prioridad es opción explícita → JSON en variable → archivo. Local y Dinahosting rechazan esas entradas antes de leer el archivo o interpretar el JSON; sus proveedores se configuran directamente mediante YAML y referencias a secretos. Se rechaza un catálogo de otro proyecto, entorno o destino. Una referencia ausente falla; el catálogo no selecciona proveedores ni sobrescribe YAML.
 
 La carga de infraestructura resuelve solo `infrastructure` y los campos públicos necesarios para el dominio: plataforma/foundation no evalúan las referencias de servicios a recursos que aún no existen. Las referencias usadas por infraestructura deben estar disponibles al aprovisionar. La publicación lee los outputs de CloudFormation y pasa el catálogo real a Lambda.
 

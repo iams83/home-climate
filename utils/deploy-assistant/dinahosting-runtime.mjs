@@ -19,6 +19,7 @@ import { smoke } from '../../scripts/smoke.mjs';
 import { downloadSecrets, uploadSecrets, remoteSecretReference } from './sftp-secrets.mjs';
 import { remoteConfigurationPaths } from './config-paths.mjs';
 import { deploymentEnvironment } from './deployment-runtime.mjs';
+import { stepOperations } from './step-operations.mjs';
 import { readRemoteYaml, saveRemoteYaml } from './yaml-files.mjs';
 import { validateEnvelope } from './local-secrets.mjs';
 import { configurePassenger, verifyProtectedPaths } from './passenger-runtime.mjs';
@@ -108,7 +109,7 @@ const definitions = {
   upload: {
     title: 'Subir el paquete por SFTP',
     description:
-      'Envía el contenido de release/node a la carpeta de aplicación. Crea o reemplaza archivos del plan y verifica sus hashes. No borra archivos remotos ni sube datos/secretos.',
+      'Envía los archivos nuevos o modificados de release/node a la carpeta de aplicación y verifica sus hashes. Después publica el runtime y su sobre cifrado en la generación preparada. Conserva los archivos adicionales y las generaciones anteriores.',
     checks: ['Mantenimiento confirmado', 'Plan vigente', 'Copia verificada'],
     command: 'ssh2-sftp-client · put · verificación SHA-256',
   },
@@ -457,6 +458,9 @@ export function createDinahostingController({
     )
       throw new LocalError('Ruta de generación inválida.', 400);
     current.runtime = { ...body, uploaded: false, passengerConfigured: false };
+    log(
+      `Preparados en memoria: ${body.runtimeFile} y ${body.secretFile}. Contraseña de generación guardada cifrada en el almacén por el navegador; archivos remotos pendientes de subida.`,
+    );
     for (const id of ['runtime', 'upload', 'passenger', 'restart', 'smoke', 'accept'])
       completed.delete(id);
   }
@@ -537,6 +541,7 @@ export function createDinahostingController({
   }
   async function perform(id, body) {
     await refresh();
+    for (const operation of stepOperations('dinahosting', id)) log(`Previsto: ${operation}`);
     const t = target().public;
     if (id !== 'probe' && processKind !== 'uninstall' && !target().configurationReady)
       throw new LocalError(
@@ -575,11 +580,18 @@ export function createDinahostingController({
       );
       return;
     }
-    if (id === 'prepare') return;
+    if (id === 'prepare') {
+      log(`Node ${process.versions.node} · rama ${info.branch} · revisión ${info.revision}`);
+      log(
+        `Raíz local: ${root}. Destino ${t.environment}: ${t.host}:${t.port}${t.remoteDir}. URL: ${t.url}`,
+      );
+      return;
+    }
     if (processKind === 'uninstall') {
       if (id === 'retire' || id === 'cleanup') {
         if (body.confirmation !== 'confirmed')
           throw new LocalError('Revisa las tareas manuales y confirma antes de continuar.');
+        log(`Usuario: ${definitions[id].title}, confirmado manualmente.`, 'success');
         return;
       }
       removalRoot(t.remoteDir);
@@ -596,6 +608,7 @@ export function createDinahostingController({
             'La carpeta SFTP se solapa con otra instalación configurada. Se bloquea la desinstalación.',
           );
       if (id === 'connect') {
+        log(`SFTP ${t.host}:${t.port}: verificar huella SSH y existencia de ${t.remoteDir}.`);
         await withSftp(async (client) => {
           // The inventory step will also verify all ancestors without following links.
           if ((await client.exists(t.remoteDir)) !== 'd')
@@ -603,6 +616,7 @@ export function createDinahostingController({
               'La carpeta SFTP de la aplicación debe existir y ser un directorio.',
             );
         });
+        log(`Conexión de retirada comprobada: ${t.remoteDir}.`, 'success');
         return;
       }
       if (id === 'inventory') {
@@ -657,7 +671,11 @@ export function createDinahostingController({
       APP_REVISION: info.revision,
     };
     if (id === 'dependencies') {
+      log(
+        `Ejecutando npm ci en ${root}; reinstalación local de node_modules desde package-lock.json.`,
+      );
       await run(process.execPath, [await npmCli(safeEnv), 'ci'], { env: childEnv });
+      log('npm ci terminó con código 0.', 'success');
       return;
     }
     if (id === 'build') {
@@ -670,6 +688,10 @@ export function createDinahostingController({
       log(
         `Paquete: ${artifact.project} · ${artifact.environment} · ${artifact.revision} · ${artifact.files.length} ficheros.`,
       );
+      for (const file of artifact.files)
+        log(
+          `Archivo del paquete local: ${resolve(root, 'release/node', file.path)} · ${file.size} bytes · SHA-256 ${file.hash}`,
+        );
       return;
     }
     const current = await manifest();
@@ -687,6 +709,7 @@ export function createDinahostingController({
       if (id === 'restart' && branchManaged && !target().runtime?.passengerConfigured)
         throw new LocalError('Configura Passenger automáticamente antes de reiniciar.');
       if (id === 'restart' && target().runtime) await verifyRuntime?.(target().runtime.generation);
+      log(`Usuario: ${definitions[id].title}, confirmado manualmente.`, 'success');
       return;
     }
     if (id === 'config') {
@@ -709,6 +732,10 @@ export function createDinahostingController({
         throw new LocalError(
           'El perfil público Passenger no corresponde al paquete. Revisa la configuración versionada.',
         );
+      log(
+        `Perfil Passenger válido: ${config.project} · ${config.environment}. Identidad contrastada con release/node.`,
+        'success',
+      );
       return;
     }
     if (id === 'runtime') {
@@ -718,20 +745,30 @@ export function createDinahostingController({
         );
       await verifyRuntime?.(target().runtime.generation);
       log(
+        `Generación preparada en memoria: ${target().runtime.runtimeFile} y ${target().runtime.secretFile}. Pendiente de subida SFTP.`,
+      );
+      log(
         'Runtime preparado para publicar. El YAML conserva las referencias y el sobre contiene solo los secretos del servidor.',
         'success',
       );
       return;
     }
     if (id === 'connect') {
+      log(
+        `Conectando por SFTP a ${t.host}:${t.port}; verificar huella SSH fijada y carpeta ${t.remoteDir}.`,
+      );
       await withSftp(async (client, profile) => {
         const result = await client.exists(profile.remoteDir);
         if (result && result !== 'd')
           throw new LocalError('La carpeta de aplicación debe ser un directorio y no un enlace.');
       });
+      log(`Conexión y tipo de destino comprobados: ${t.remoteDir}.`, 'success');
       return;
     }
     if (id === 'compare') {
+      log(
+        `Comparando ${current.files.length} archivos de ${resolve(root, 'release/node')} con ${t.remoteDir} mediante SHA-256.`,
+      );
       comparison = {
         id: randomUUID(),
         digest: current.digest,
@@ -741,6 +778,15 @@ export function createDinahostingController({
           }),
         ),
       };
+      const actions = { create: 'CREAR', replace: 'REEMPLAZAR', same: 'SIN CAMBIOS' };
+      for (const entry of comparison.entries)
+        log(
+          `${actions[entry.action]}: ${resolve(root, 'release/node', entry.path)} → ${t.remoteDir}/${entry.path} · ${entry.size} bytes`,
+        );
+      log(
+        `Plan de comparación preparado: ${comparison.entries.length} archivos; sin escrituras remotas.`,
+        'success',
+      );
       return;
     }
     if (id === 'upload') {
@@ -758,17 +804,22 @@ export function createDinahostingController({
       const count = await withSftp((client, profile) =>
         uploadPackage(client, profile, current, comparison.entries, (done, total, path) => {
           progress = { done, total };
-          log(`Copiado y verificado ${done}/${total}: ${path}`);
+          log(
+            `Copiado y verificado ${done}/${total}: ${resolve(root, 'release/node', path)} → ${t.remoteDir}/${path} · SHA-256 correcto`,
+          );
         }),
       );
       log(
-        `Subida completa: ${count} ficheros copiados/verificados. Los archivos adicionales se conservan.`,
+        `Copia del paquete completada: ${count} ficheros copiados/verificados. Continúa la publicación del runtime si hay una generación preparada.`,
         'success',
       );
       const generated = target().runtime;
       if (generated) {
         await withSftp(async (client, profile) => {
           const secretsTarget = { ...profile, secretFile: generated.secretFile };
+          log(
+            `Comprobando/publicando sobre cifrado de generación: ${generated.secretFile} (permiso de creación 0600).`,
+          );
           const existing = await downloadSecrets(client, secretsTarget);
           if (existing.exists && existing.version !== digest(Buffer.from(generated.encoded)))
             throw new LocalError('El sobre de esta generación cambió. Genera un runtime nuevo.');
@@ -778,6 +829,9 @@ export function createDinahostingController({
               version: 'missing',
               reference: remoteSecretReference(secretsTarget),
             });
+          log(
+            `Sobre remoto ${existing.exists ? 'existente comprobado' : 'creado y verificado'}: ${generated.secretFile}`,
+          );
           const configuration = await readRemoteYaml(client, generated.runtimeFile);
           if (configuration.exists && configuration.version !== digest(Buffer.from(generated.yaml)))
             throw new LocalError(
@@ -785,6 +839,9 @@ export function createDinahostingController({
             );
           if (!configuration.exists)
             await saveRemoteYaml(client, generated.runtimeFile, generated.yaml, 'missing');
+          log(
+            `YAML remoto ${configuration.exists ? 'existente comprobado' : 'creado y verificado'}: ${generated.runtimeFile}${configuration.exists ? '' : ' (permiso de creación 0600)'}.`,
+          );
         });
         generated.uploaded = true;
         log(
@@ -815,6 +872,19 @@ export function createDinahostingController({
               'La generación remota cambió o está incompleta. Repite la subida antes de configurar Passenger.',
             );
           await configurePassenger(client, profile, generated, body.password);
+          for (const path of [
+            '.local/.htaccess',
+            generated.runtimeFile
+              .slice(profile.remoteDir.length + 1)
+              .replace(/runtime\.yaml$/, 'passenger-key.json'),
+            '.htaccess',
+          ])
+            log(
+              `Archivo Passenger escrito y verificado: ${profile.remoteDir}/${path} · ${path.endsWith('.json') ? '0600' : '0644'}`,
+            );
+          log(
+            `Ruta de runtime configurada para Passenger: ${generated.serverRuntimeFile || generated.runtimeFile}`,
+          );
         });
         generated.passengerConfigured = true;
       } finally {
@@ -831,7 +901,10 @@ export function createDinahostingController({
       const checkedFetch = async (url, options) => {
         if (new URL(url).origin !== origin)
           throw new LocalError('Smoke fuera del origen seleccionado.');
-        return fetch(url, { ...options, redirect: 'error' });
+        log(`HTTP GET ${new URL(url).pathname} · sin redirecciones`);
+        const response = await fetch(url, { ...options, redirect: 'error' });
+        log(`HTTP ${response.status}: ${new URL(url).pathname}`);
+        return response;
       };
       await smokeCheck(
         t.url,
@@ -997,6 +1070,7 @@ export function createDinahostingController({
       steps: processSteps().map((id) => ({
         id,
         ...definitions[id],
+        operations: stepOperations('dinahosting', id),
         ...(id === 'git-clean'
           ? { manual: Boolean(info?.dirty), review: gitCleanReview(info) }
           : {}),

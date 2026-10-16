@@ -61,6 +61,8 @@ Ambos montajes referencian además `dinahosting.sftp.fingerprint`: huella SSH ve
 
 ## Crear y publicar el paquete
 
+Dinahosting no utiliza catálogo de recursos: configura MySQL, disco e identidad mediante YAML y referencias a secretos. El launcher ignora selecciones antiguas de catálogo sin leerlas por SFTP. Para arranques manuales, retira `WEB_TEMPLATE_RESOURCES` y `WEB_TEMPLATE_RESOURCES_FILE`; el cargador los rechaza en este destino.
+
 El launcher construye y prueba `release/node/`, compara hashes, publica su contenido y la generación preparada, y configura Passenger. El bundle incluye dependencias JavaScript, frontend, Swagger y capas públicas; no requiere `npm install` en el hosting. Usa `start.cjs` como entrada. `ENVIRONMENT` y `REVISION` conservan la identidad compilada; no fijes variables que la contradigan.
 
 `runtime.yaml` contiene el resultado efectivo con referencias a secretos, sin infraestructura ni acceso de publicación. `secrets.enc.json` contiene únicamente sus dependencias cifradas. Cada generación tiene una contraseña independiente guardada cifrada en el almacén unificado. El [launcher](../utils/deploy-assistant/README.md#secretos-del-runtime) describe preparación e invalidación.

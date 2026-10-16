@@ -31,7 +31,11 @@ export function configurationPaths(config, { env = {}, portable = false, sourceS
   if (existsSync(resolve(root, mount))) sources.push(['YAML de montaje', mount]);
   if (env.WEB_TEMPLATE_PRIVATE_CONFIG)
     sources.push(['YAML privado', resolve(env.WEB_TEMPLATE_PRIVATE_CONFIG)]);
-  if (env.WEB_TEMPLATE_RESOURCES_FILE && !env.WEB_TEMPLATE_RESOURCES)
+  if (
+    config.deployment.destination === 'aws' &&
+    env.WEB_TEMPLATE_RESOURCES_FILE &&
+    !env.WEB_TEMPLATE_RESOURCES
+  )
     sources.push(['Catálogo de recursos', resolve(env.WEB_TEMPLATE_RESOURCES_FILE)]);
   return {
     root: portable ? '.' : root,

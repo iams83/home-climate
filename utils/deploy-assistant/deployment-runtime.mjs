@@ -23,7 +23,8 @@ export function profileFieldsForDestination(destination) {
     throw new LocalError('Destino no disponible.', 400);
   return profileFields.filter(
     (key) =>
-      key.startsWith('config.') ||
+      key === 'config.privatefile' ||
+      (destination === 'aws' && key === 'config.resourcesfile') ||
       (destination === 'aws'
         ? key.startsWith('credentials.')
         : key === 'secrets.password' || (destination === 'dinahosting' && key.startsWith('sftp.'))),
@@ -84,9 +85,6 @@ export function localProfileEnvironment(profile, root) {
   return {
     ...(profile['config.privatefile']
       ? { WEB_TEMPLATE_PRIVATE_CONFIG: profile['config.privatefile'] }
-      : {}),
-    ...(profile['config.resourcesfile']
-      ? { WEB_TEMPLATE_RESOURCES_FILE: profile['config.resourcesfile'] }
       : {}),
   };
 }

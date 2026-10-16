@@ -773,6 +773,26 @@ test('catálogo ligado al proyecto; referencias AWS y bloques limpios', () => {
     /sin resolver/,
   );
 });
+
+test('Local y Dinahosting rechazan catálogos antes de leer archivos o JSON', () => {
+  for (const destination of ['local', 'dinahosting'])
+    for (const selection of [
+      { catalog: { resources: {} } },
+      { env: { WEB_TEMPLATE_RESOURCES_FILE: '/never-read/secrets.enc.json' } },
+      { env: { WEB_TEMPLATE_RESOURCES: 'invalid JSON' } },
+    ])
+      assert.throws(
+        () =>
+          loadConfig({
+            rootDir: root,
+            destination,
+            environment: 'dev',
+            ...selection,
+            env: selection.env || {},
+          }),
+        /solo está disponible para AWS/,
+      );
+});
 test('subcarpeta, capas privadas explícitas y errores sin revelar valores', async () => {
   const dir = await mkdtemp(resolve(tmpdir(), 'template-config-'));
   await cp(resolve(root, 'config'), resolve(dir, 'config'), { recursive: true });

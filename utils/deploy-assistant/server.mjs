@@ -692,10 +692,7 @@ export function createAssistantServer(options = {}) {
                         runtimeSnapshot(effective.config).configuration.services.secrets.file,
                       )
                     : posix.join(privateDir, 'secrets.enc.json'),
-                configurationReady:
-                  effective.valid &&
-                  !profile['config.privatefile'] &&
-                  !profile['config.resourcesfile'],
+                configurationReady: effective.valid && !profile['config.privatefile'],
                 fileSecrets:
                   !effective.valid || effective.config.services.secrets.provider === 'file',
               });

@@ -33,6 +33,8 @@ El launcher permite **Saltar paso**, con omisión registrada y sin acreditar pre
 
 ## Configurar servicios
 
+Local no utiliza catálogo de recursos: declara rutas e identificadores en las capas YAML. Retira `WEB_TEMPLATE_RESOURCES` y `WEB_TEMPLATE_RESOURCES_FILE` de un arranque manual heredado; el cargador los rechaza en este destino antes de leerlos. El launcher ignora selecciones de catálogo antiguas y ya no las transmite al runtime.
+
 El launcher es el flujo recomendado: genera el snapshot y el sobre selectivo y arranca con ambos. Como alternativa manual sin snapshot, crea el YAML privado, selecciona sus rutas, crea el sobre cifrado en la ubicación calculada y arranca desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado para configuración/datos, por ejemplo `.local/dev/local/manual/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
 
 Ejemplo para dev; main utiliza su sufijo de base dentro del mismo directorio de datos. El launcher separa las generaciones por entorno.

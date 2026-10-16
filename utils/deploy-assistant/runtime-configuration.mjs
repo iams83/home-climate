@@ -99,7 +99,7 @@ export function createRuntimeConfiguration({
       location: destination === 'dinahosting' ? 'sftp' : 'local',
       selected: Boolean(values['config.privatefile']),
     });
-    if (values['config.resourcesfile'])
+    if (destination === 'aws' && values['config.resourcesfile'])
       files.push({
         id: 'catalog',
         label: 'Catálogo de recursos',

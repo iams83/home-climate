@@ -13,6 +13,21 @@ export type ConfigurationPaths = {
   filesDirectory: string | null;
 };
 
+export function renderStepOperations(
+  operations: string[] | undefined,
+  escape: (value: string) => string,
+  note = 'El resultado real se registra en la consola. Un fallo puede interrumpir estas operaciones antes de completarlas.',
+) {
+  if (!operations?.length) return '';
+  return (
+    '<section class="step-operations" aria-label="Operaciones del paso"><h3>Operaciones previstas</h3><ol>' +
+    operations.map((operation) => '<li>' + escape(operation) + '</li>').join('') +
+    '</ol><p class="workflow-note">' +
+    escape(note) +
+    '</p></section>'
+  );
+}
+
 export function renderConfigurationPaths(
   paths: ConfigurationPaths,
   escape: (value: string) => string,
@@ -40,6 +55,7 @@ type LocalStep = {
   description: string;
   command: string;
   checks: string[];
+  operations?: string[];
   manual?: boolean;
   review?: string;
   completed: { time: string; manual: boolean; confirmation?: string; skipped?: boolean } | null;
@@ -355,7 +371,7 @@ function processView() {
     )}</div><button type="button" class="button primary" data-local-plan="${sequence.state().running ? 'stop' : 'start'}" ${!sequence.state().running && (busy() || disconnected || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || hasUnsavedConfiguration()) ? 'disabled' : ''}>${icon(sequence.state().running ? 'stop' : 'play')}${sequence.state().running ? 'Detener secuencia' : sequence.state().status === 'waiting' ? 'Continuar plan' : 'Ejecutar plan'}</button></div>
   ${sequence.state().message ? `<p class="notice ${sequence.state().status === 'failed' ? 'production' : ''}" role="${sequence.state().status === 'failed' ? 'alert' : 'status'}">${escape(sequence.state().message)}</p>` : ''}
   <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[data.process]}</span><span>EJECUCIÓN LOCAL</span></div><div class="step-list">${data.steps.map((step, i) => `<button class="step ${step.id === s.id ? 'selected' : ''} ${step.completed?.skipped ? 'skipped' : step.completed ? 'done' : ''}" data-local-step="${step.id}" aria-current="${step.id === s.id ? 'step' : 'false'}"><span class="step-number">${step.completed?.skipped ? icon('chevron') : step.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(step.title)}</strong><small>${step.completed ? (step.completed.skipped ? 'Omitido por el usuario' : step.completed.manual ? 'Confirmado por el usuario' : 'Completado') : step.manual ? 'Confirmación del usuario' : data!.job?.status === 'running' && data!.job.step === step.id ? 'En ejecución…' : 'Comando / comprobación'}</small></span>${icon(step.id === s.id ? 'chevron' : step.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso local"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
-  <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${s.manual ? 'warn' : 'accent'}">${s.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${String(data.steps.length).padStart(2, '0')}</div><h2>${escape(s.title)}</h2><p class="detail-description">${escape(s.description)}</p>${s.checks.map((check) => `<div class="check-row">${icon(s.completed && !s.completed.skipped ? 'check' : 'info')}${escape(check)}<span class="badge">${s.completed ? (s.completed.skipped ? 'omitido' : s.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}
+  <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${s.manual ? 'warn' : 'accent'}">${s.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${String(data.steps.length).padStart(2, '0')}</div><h2>${escape(s.title)}</h2><p class="detail-description">${escape(s.description)}</p>${renderStepOperations(s.operations, escape)}${s.checks.map((check) => `<div class="check-row">${icon(s.completed && !s.completed.skipped ? 'check' : 'info')}${escape(check)}<span class="badge">${s.completed ? (s.completed.skipped ? 'omitido' : s.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}
   <div class="command-block"><div class="command-label"><span>Operación del asistente</span><span>${s.manual ? 'MANUAL' : 'REAL'}</span></div><code><span class="prompt">${s.manual ? '↗' : '$'}</span>${escape(s.command)}</code></div>
   ${activeJob?.status === 'failed' ? `<div class="notice production" role="alert">${escape(activeJob.error || 'El paso ha fallado.')}</div>` : blocked ? `<div class="notice">${data.application.running && !['smoke', 'accept'].includes(s.id) ? 'Apaga el servidor desde la cabecera para continuar.' : ['smoke', 'accept'].includes(s.id) && !data.application.running ? 'Enciende el servidor desde la cabecera para comprobarlo.' : 'Completa los pasos anteriores para habilitar este paso.'}</div>` : ''}
   ${privatePending ? '<div class="notice">Para aceptar el flujo privado, configura OAuth y los secretos y vuelve a arrancar la aplicación.</div>' : ''}<div class="detail-actions">${next ? `<button class="button primary" data-local-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}<button class="button ${s.completed ? 'quiet' : 'primary'} ${busy() ? 'running' : ''}" data-local-run="${s.id}" ${busy() || blocked || privatePending || Boolean(data.checkout.error) || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' ? 'disabled' : ''}>${icon(busy() ? 'refresh' : s.manual ? 'check' : 'play')}${busy() ? 'Operación en curso…' : s.completed ? 'Repetir paso' : s.manual ? 'Revisar y confirmar' : 'Ejecutar este paso'}</button><button class="button quiet" data-local-skip="${s.id}" ${busy() || disconnected || s.completed?.skipped ? 'disabled' : ''}>${icon('chevron')}Saltar paso</button>${applicationLink()}</div><div class="workflow-note">${icon('lock')}Edita y desbloquea el almacén unificado en Secretos antes de arrancar.</div></div></section></div>`;
@@ -379,7 +395,7 @@ function configView() {
 function verificationView() {
   if (!data) return '';
   const state = data;
-  return `<section class="panel local-verification"><div class="panel-heading"><span>Comprobar la aplicación encendida</span><span>DESPUÉS DEL ARRANQUE</span></div><div class="detail-body"><p>Smoke y aceptación se realizan después de encender el servidor; no forman parte de la preparación.</p>${state.verification.map((step) => `<div class="check-row"><span>${escape(step.title)}</span><span class="badge ${step.completed?.skipped ? 'warn' : step.completed ? 'ok' : ''}">${step.completed?.skipped ? 'Omitido' : step.completed ? 'Completado' : 'Pendiente'}</span><button class="button quiet" data-local-run="${step.id}" ${busy() || !state.application.running || (step.id === 'accept' && (!state.verification[0]?.completed || state.verification[0]?.completed?.skipped || state.runtimeGeneration?.publicOnly || !state.config?.authConfigured)) ? 'disabled' : ''}>${icon(step.manual ? 'check' : 'play')}${step.manual ? 'Revisar y confirmar' : 'Ejecutar smoke'}</button><button class="button quiet" data-local-skip="${step.id}" ${busy() || disconnected || step.completed?.skipped ? 'disabled' : ''}>${icon('chevron')}Saltar paso</button></div>`).join('')}${state.job?.status === 'failed' && ['smoke', 'accept'].includes(state.job.step) ? `<div class="notice production" role="alert">${escape(state.job.error || 'La comprobación falló.')}</div>` : ''}</div></section>`;
+  return `<section class="panel local-verification"><div class="panel-heading"><span>Comprobar la aplicación encendida</span><span>DESPUÉS DEL ARRANQUE</span></div><div class="detail-body"><p>Smoke y aceptación se realizan después de encender el servidor; no forman parte de la preparación.</p>${state.verification.map((step) => `<div class="check-row"><span>${escape(step.title)}</span><span class="badge ${step.completed?.skipped ? 'warn' : step.completed ? 'ok' : ''}">${step.completed?.skipped ? 'Omitido' : step.completed ? 'Completado' : 'Pendiente'}</span><button class="button quiet" data-local-run="${step.id}" ${busy() || !state.application.running || (step.id === 'accept' && (!state.verification[0]?.completed || state.verification[0]?.completed?.skipped || state.runtimeGeneration?.publicOnly || !state.config?.authConfigured)) ? 'disabled' : ''}>${icon(step.manual ? 'check' : 'play')}${step.manual ? 'Revisar y confirmar' : 'Ejecutar smoke'}</button><button class="button quiet" data-local-skip="${step.id}" ${busy() || disconnected || step.completed?.skipped ? 'disabled' : ''}>${icon('chevron')}Saltar paso</button></div>${renderStepOperations(step.operations, escape)}`).join('')}${state.job?.status === 'failed' && ['smoke', 'accept'].includes(state.job.step) ? `<div class="notice production" role="alert">${escape(state.job.error || 'La comprobación falló.')}</div>` : ''}</div></section>`;
 }
 function secretsView() {
   return renderLocalVault();

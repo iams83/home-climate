@@ -54,6 +54,7 @@ export function deploymentProfile(destination: Destination, env = environment())
   const profile = Object.fromEntries(
     Object.entries(values)
       .filter(([name]) => name.startsWith(base) && name !== base + 'label')
+      .filter(([name]) => destination === 'aws' || name !== base + 'config.resourcesfile')
       .map(([name, value]) => [name.slice(base.length), value]),
   );
   return destination === 'dinahosting' ? migrateSftpProfile(profile) : profile;
@@ -281,7 +282,7 @@ export function renderDeploymentConfiguration(
   const values = deploymentProfile(destination);
   const fields = [
     ['config.privatefile', 'YAML privado'],
-    ['config.resourcesfile', 'Catálogo de recursos'],
+    ...(destination === 'aws' ? [['config.resourcesfile', 'Catálogo de recursos']] : []),
     ...(destination === 'dinahosting'
       ? [
           ['sftp.uri', 'Acceso SFTP antiguo (migración)'],

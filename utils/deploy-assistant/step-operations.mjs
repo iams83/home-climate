@@ -1,0 +1,132 @@
+// Descriptive plans, never evidence that an operation has already succeeded.
+const common = {
+  'git-clean': [
+    'Consultar rama y SHA con git branch --show-current y git rev-parse; consultar preparados, modificaciones y no versionados con git status --porcelain.',
+    'Calcular huellas del estado Git y de las fuentes para detectar cambios posteriores. Solicitar consentimiento vigente si hay cambios; no crear commits ni copiar archivos.',
+  ],
+  dependencies: [
+    'Ejecutar npm ci en la raíz con package.json y package-lock.json; reinstalar node_modules y los enlaces de los workspaces.',
+    'Comprobar el código de salida y mostrar la salida pública del proceso. Local omite esa salida si hay un YAML privado seleccionado. Este paso no instala dependencias en el hosting.',
+  ],
+  smoke: [
+    'Consultar <URL>/api/hello y /api/health: comprobar proyecto, entorno, revisión y estado de secretos, ficheros, documentos e identidad.',
+    'Comprobar JSON en /api/auth/session, 404 en /api/unknown y 401 en /api/demo/note sin sesión.',
+    'Descargar el HTML y sus scripts/hojas de estilo; contrastar identidad frontend/backend, origen, tipo de contenido y assets no vacíos. Rechazar redirecciones.',
+  ],
+  accept: [
+    'Comprobación manual: iniciar sesión, guardar y recuperar nota, subir y recuperar fichero y comprobar HMAC.',
+    'Reiniciar la aplicación, comprobar persistencia, cerrar sesión y volver a entrar. Registrar la confirmación del usuario en el historial de esta sesión.',
+  ],
+};
+const build = [
+  'Compilar contracts, config y backend en packages/*/dist y apps/backend/dist; Vite genera apps/frontend/dist con HTML y assets.',
+  'Preparar los assets Swagger en .generated/swagger-ui y guardar .generated/ENVIRONMENT, .generated/REVISION y .generated/SOURCE_FINGERPRINT tras un build correcto y estable.',
+];
+const local = {
+  prepare: [
+    'Comprobar Node ≥ 22.16, rama, SHA, huella de fuentes y presencia de package-lock.json en la raíz seleccionada.',
+    'Comprobar dependencias existentes para actualización/test; main selecciona main y las demás ramas con nombre seleccionan dev. No se generan archivos.',
+  ],
+  build: [
+    ...build,
+    'Volver a consultar Git y contrastar entorno, revisión y huella de fuentes con el build; invalidar preparación anterior si falla o cambia el checkout.',
+  ],
+  config: [
+    'Componer config/base.yaml → config/environments/<entorno>.yaml → config/destinations/local.yaml → montaje opcional → YAML privado seleccionado.',
+    'Resolver variables, validar esquema/proveedores y URL/puerto de loopback; comprobar identidad del build. Mostrar rutas y proyección pública sin abrir el sobre cifrado.',
+  ],
+  runtime: [
+    'Validar todas las capas guardadas y referencias; en el navegador, comprobar entradas no vacías en el almacén desbloqueado y cifrar solo las necesarias con una contraseña nueva.',
+    'Guardar la contraseña de generación cifrada en el almacén unificado. Crear .local/<entorno>/local/deployments/<UUID>/runtime.yaml y secrets.enc.json con permisos solicitados 0600.',
+    'Actualizar .local/<entorno>/local/current-runtime.json mediante temporal y renombrado; conservar rutas y huellas, sin contraseña. Verificar generación, archivos y huellas antes de armar el servidor apagado.',
+  ],
+  tests: [
+    'Ejecutar node scripts/test.mjs app con entorno y revisión del build; descubrir las suites y fallar si no hay pruebas.',
+    'Usar fixtures y directorios temporales de pruebas, sin credenciales heredadas ni integración SQL externa. Comprobar el código de salida y mostrar resultados.',
+  ],
+  start: [
+    'Comprobar preparación e identidad y, en arranque normal, probar que el puerto de loopback esté libre.',
+    'Verificar runtime.yaml y secrets.enc.json de la generación seleccionada; entregar su clave al proceso en memoria y lanzar application-worker.mjs, que importa apps/backend/dist/server.js y llama a startServer.',
+    'Esperar la confirmación de arranque del proceso antes de anunciar la URL. Los proveedores pueden crear datos NeDB y directorios de ficheros en sus rutas configuradas.',
+  ],
+  stop: [
+    'Enviar la parada al proceso propio y esperar su salida; liberar el control del proceso y registrar la parada. Los procesos ajenos no se adoptan.',
+  ],
+};
+const dinahosting = {
+  prepare: [
+    'Comprobar Node ≥ 22.16, rama, SHA y entorno; validar perfil de instalación, URL HTTPS y carpeta SFTP absoluta del destino seleccionado.',
+    'Consultar configuración de acceso aplicada en esta sesión. La conexión y la huella SSH se comprueban por red en el paso Conexión SFTP.',
+  ],
+  build: [
+    ...build,
+    'Ejecutar npm run test:release: reconstruir release/node y release/aws; copiar configuración pública, Swagger, frontend y start.cjs y empaquetar dependencias JavaScript del backend.',
+    'Generar package.json, ENVIRONMENT y REVISION en los paquetes; ejecutar pruebas de artefactos Node/Passenger y Lambda con fixtures.',
+    'Enumerar release/node, tamaños y SHA-256; verificar identidad y huella de fuentes. Ese inventario es el origen de la comparación y subida.',
+  ],
+  config: [
+    'Cargar la configuración pública del paquete Node/Passenger y comprobar proyecto y entorno contra el inventario construido.',
+    'Validar el perfil Passenger sin incorporar montaje, YAML privado ni secretos al bundle. La composición privada se valida al generar el runtime.',
+  ],
+  runtime: [
+    'Validar capas y variables; comprobar secretos necesarios en el navegador con el almacén guardado y desbloqueado.',
+    'Asignar UUID, preparar runtime.yaml con referencias y cifrar el subconjunto en secrets.enc.json. Guardar su contraseña cifrada en el almacén unificado.',
+    'Mantener YAML y sobre preparados en memoria del launcher para <carpeta SFTP>/.local/runtime/<UUID>/. Este paso todavía no escribe esos archivos en el hosting.',
+  ],
+  hosting: [
+    'Tarea manual en el panel: comprobar Node/Passenger, HTTPS, base y usuario SQL propios con InnoDB, permisos de datos y retorno OAuth de este entorno.',
+    'Conservar fuera del destino una copia recuperable del paquete, datos y generaciones anteriores. El asistente registra tu confirmación; no crea esa copia.',
+  ],
+  connect: [
+    'Abrir sesión SFTP con el acceso vigente y verificar la huella SSH fijada antes de autenticar.',
+    'Consultar existencia y tipo de la carpeta remota; rechazar un destino incompatible y cerrar la conexión al terminar. No copiar archivos.',
+  ],
+  compare: [
+    'Recorrer los archivos del inventario release/node; comprobar rutas remotas sin seguir enlaces, consultar tamaños y leer contenido del bundle para calcular SHA-256.',
+    'Clasificar cada archivo como crear, reemplazar o sin cambios; guardar un plan de comparación en memoria. Los archivos adicionales quedan fuera de la subida.',
+  ],
+  maintenance: [
+    'Tarea manual: detener Passenger o activar mantenimiento desde el panel y revisar el plan de copia; la sustitución del paquete completo no es atómica.',
+    'Registrar tu confirmación. Mantener el sitio detenido ante fallos hasta completar la publicación o restaurar la copia anterior.',
+  ],
+  upload: [
+    'Recomparar el destino contra el plan confirmado; abortar si ha cambiado. Para cada archivo cambiado comprobar el hash local y crear las carpetas necesarias.',
+    'Copiar release/node/<ruta> → <carpeta SFTP>/<ruta>, releer la copia y comprobar tamaño/SHA-256. Escribir REVISION al final; conservar archivos adicionales.',
+    'Publicar o comprobar .local/runtime/<UUID>/secrets.enc.json y runtime.yaml de la generación preparada; solicitar 0600 al crearlos y comprobar el contenido. Conservar generaciones anteriores.',
+  ],
+  passenger: [
+    'Releer runtime.yaml y el sobre remoto y contrastar sus huellas con la generación preparada antes de cambiar Passenger.',
+    'Escribir y verificar .local/.htaccess (0644), .local/runtime/<UUID>/passenger-key.json (0600) y el bloque gestionado del .htaccess raíz (0644), mediante temporales y renombrado.',
+    'Proteger código/configuración y .local; fijar destino, ruta de runtime y ruta de clave para Passenger. Conservar las demás directivas; no mostrar la contraseña ni reiniciar desde este paso.',
+  ],
+  restart: [
+    'Tarea manual: revisar raíz y entrada start.cjs en primera instalación; reiniciar desde Servidor → Otras aplicaciones en Dinahosting.',
+    'Comprobar antes de registrar la confirmación que la generación esté publicada y Passenger configurado; la disponibilidad HTTP se verifica en el smoke posterior.',
+  ],
+  smoke: [
+    ...common.smoke,
+    'Solicitar rutas físicas de código/configuración, diagnósticos, .htaccess y generación publicada; exigir HTTP 403/404 y cancelar los cuerpos sin leerlos.',
+  ],
+  accept: [
+    ...common.accept,
+    'Comprobar manualmente aislamiento de datos y sesiones entre dev/main y otras instalaciones.',
+  ],
+  retire: [
+    'Tarea manual: detener Passenger y conservar fuera de la carpeta a borrar las copias de paquete, ficheros, SQL y generaciones. Confirmar carpeta exclusiva y alcance.',
+  ],
+  inventory: [
+    'Enumerar con list/lstat todos los archivos, ocultos, enlaces y subcarpetas, sin leer contenidos ni seguir enlaces; rechazar raíces inseguras y solapamientos.',
+    'Guardar en memoria un inventario con identificador de revisión y mostrar las rutas para confirmar antes de borrar.',
+  ],
+  remove: [
+    'Exigir inventario y confirmación vigentes; volver a comprobar el contenido antes de borrar y rechazar cambios.',
+    'Eliminar archivos y enlaces individualmente y después carpetas vacías con rmdir; registrar cada ruta. Verificar raíz vacía y conservarla. Un fallo exige inventario nuevo.',
+  ],
+  cleanup: [
+    'Tarea manual: retirar aplicación Passenger, base/usuario SQL, DNS/TLS, acceso SFTP y retorno OAuth que sean exclusivos de esta instalación.',
+    'Revisar datos en rutas externas y entradas locales del almacén; conservar recursos compartidos y copias necesarias. Registrar confirmación sin ejecutar cambios en los paneles.',
+  ],
+};
+export function stepOperations(destination, id) {
+  return (destination === 'local' ? local : dinahosting)[id] ?? common[id] ?? [];
+}

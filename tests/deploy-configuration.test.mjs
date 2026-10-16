@@ -15,11 +15,75 @@ import {
   saveRemoteYaml,
 } from '../utils/deploy-assistant/yaml-files.mjs';
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
-import { localProfileEnvironment } from '../utils/deploy-assistant/deployment-runtime.mjs';
+import {
+  localProfileEnvironment,
+  validateProfile,
+  profileFieldsForDestination,
+} from '../utils/deploy-assistant/deployment-runtime.mjs';
 import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
 import { encryptSecrets } from '../apps/backend/dist/secrets.js';
 import { writeConfiguration } from './config-fixture.mjs';
 const state = { environment: 'dev', branch: 'dev', context: 'fixture-context' };
+
+test('Local/Dinahosting: catálogo retirado del perfil, capas y entorno de procesos; AWS lo conserva', async (t) => {
+  const root = await fixture(t);
+  let remoteReads = 0;
+  const editor = createRuntimeConfiguration({
+    root,
+    remote: {
+      configurationFiles: async () => {
+        remoteReads++;
+        throw Error('No leer catálogo remoto');
+      },
+    },
+  });
+  for (const destination of ['local', 'dinahosting']) {
+    assert.ok(!profileFieldsForDestination(destination).includes('config.resourcesfile'));
+    assert.throws(
+      () => validateProfile({ destination, 'config.resourcesfile': '/never-read-catalog.yaml' }),
+      /no pertenece/,
+    );
+    // An obsolete selection must not cause any local or SFTP read, even if its path is invalid.
+    editor.setProfile(destination, 'dev', {
+      'config.resourcesfile': '/never-read-secrets.enc.json',
+    });
+    const loaded = await editor.load(destination, state);
+    assert.ok(!loaded.files.some((file) => file.id === 'catalog'));
+    assert.equal((await editor.effective(destination, state)).valid, true);
+  }
+  assert.equal(remoteReads, 0);
+  assert.deepEqual(
+    localProfileEnvironment({ 'config.resourcesfile': '/never-read-catalog.yaml' }, root),
+    {},
+  );
+  assert.ok(profileFieldsForDestination('aws').includes('config.resourcesfile'));
+  assert.deepEqual(
+    validateProfile({ destination: 'aws', 'config.resourcesfile': '/catalog.yaml' }),
+    { 'config.resourcesfile': '/catalog.yaml' },
+  );
+  const assistant = createAssistantServer({
+    root,
+    controller: { activity: () => ({}), close: async () => {} },
+    remoteController: { activity: () => ({}), close: async () => {} },
+    gitManager: { state: async () => state, check: async () => state, idle() {} },
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const { csrf } = await (await fetch(origin + '/api/deployment/state')).json();
+  for (const destination of ['local', 'dinahosting']) {
+    const rejected = await fetch(origin + '/api/deployment/profile', {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({
+        destination,
+        context: state.context,
+        'config.resourcesfile': '/never-read-catalog.yaml',
+      }),
+    });
+    assert.equal(rejected.status, 400);
+  }
+});
 
 test('API exportación: referencias y subconjunto declarado, sin descifrar; rechaza sobres inválidos y cambios de acceso', async (t) => {
   const root = await fixture(t);

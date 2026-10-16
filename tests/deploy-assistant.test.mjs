@@ -973,6 +973,22 @@ async function localUI(state) {
   return { ui: exports, controls, footer, environment };
 }
 
+test('UI: operaciones previstas escapan rutas y no se presentan como comprobaciones completadas', async (t) => {
+  const { controller } = await fixture(t);
+  const { ui } = await localUI({ ...(await controller.snapshot()), csrf: 'fixture' });
+  const html = ui.renderStepOperations(['Copiar <ruta> & verificar'], (value) =>
+    value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+  );
+  assert.match(html, /Operaciones previstas/);
+  assert.match(html, /Copiar &lt;ruta&gt; &amp; verificar/);
+  assert.match(html, /Un fallo puede interrumpir/);
+  assert.doesNotMatch(html, /badge|correcto|Completado/);
+  assert.match(
+    ui.renderStepOperations(['AWS'], (s) => s, 'Recorrido simulado'),
+    /Recorrido simulado/,
+  );
+});
+
 test('UI local: Git con cambios pausa el plan antes de operar y conserva la revisión del aviso al confirmar', async (t) => {
   const { controller } = await fixture(t, {
     checkout: async () => ({ branch: 'dev', sha, revision: sha + '-dirty', dirty: true }),

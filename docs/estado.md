@@ -14,20 +14,21 @@ Actualizado el **16 de octubre de 2026**. Para retomar el trabajo, empieza por l
 - YAML por capas, referencias `config`/`secret` y metadatos calculados. Compilación pública separada del runtime privado.
 - Launcher Local/Dinahosting: almacén unificado, generaciones cifradas, planes secuenciales, recuperación de acceso y omisiones registradas. Local queda armado y apagado; Dinahosting publica por SFTP, configura Passenger y permite desinstalar su carpeta. Reinicio/aceptación y retirada de recursos externos son manuales.
 - Instalación/actualización de los tres destinos empiezan comprobando Git: limpio continúa; con cambios exige aceptar que la versión podría no ser trazable. Cancelar no avanza, una confirmación antigua no sirve y Saltar paso exige el mismo aviso. En AWS solo esta comprobación del proceso es real.
+- Catálogo exclusivo de AWS; Local/Dinahosting configuran sus recursos en YAML. Los pasos del launcher muestran operaciones previstas y trazas de archivos, copias, verificaciones y confirmaciones manuales; AWS conserva la etiqueta de simulación.
 
 ## Evidencia vigente
 
-Node **24.19.0**, npm **11.17.0**. `npm run check` completado en dev/main con revisión fija por ejecución, sin perfiles privados y con SQL externo desactivado. Las pruebas que necesitan sockets/procesos se ejecutaron fuera del aislamiento. Los protocolos usan perfiles ficticios; también se validan las seis composiciones públicas. Simulación OIDC/AWS/Passenger y síntesis no acreditan servicios remotos.
+Node **24.19.0**, npm **11.17.0**. TypeScript y suites de aplicación, infraestructura y empaquetado completadas en dev/main con revisión fija por ejecución, sin perfiles privados y con SQL externo desactivado. Las pruebas que necesitan sockets/procesos se ejecutaron fuera del aislamiento. Los protocolos usan perfiles ficticios; también se validan las seis composiciones públicas. Simulación OIDC/AWS/Passenger y síntesis no acreditan servicios remotos.
 
 | Comprobación          | Resultado por entorno                                                                                                            |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Aplicación y launcher | **main: 259 correctas; dev: 257 correctas; 1 integración SQL real omitida por entorno**. TypeScript del asistente correcto.      |
+| Aplicación y launcher | **262 correctas y 1 integración SQL real omitida por entorno**. TypeScript del asistente correcto.                               |
 | Infraestructura       | **8 correctas**; `aws:synth` genera los cuatro stacks en dev y main. Sin IAM efectivo ni despliegue verificados.                 |
 | Empaquetado           | **7 correctas**: Node/Passenger simulado y Lambda; identidad, health, HMAC, OIDC y diagnósticos sin exposición HTTP.             |
 | Dependencias          | Último `npm audit --package-lock-only --ignore-scripts`: **0 vulnerabilidades conocidas** en raíz y launcher. Sin reinstalación. |
 | Documentación         | Guías contrastadas con código, comandos y pruebas; enlaces locales/anclajes y formato comprobados.                               |
 
-Las regresiones cubren comprobación/consentimiento Git, huella de fuentes y builds fallidos o inestables, conflicto de nota sin perder borrador, limpieza ante 401/respuestas tardías, lecturas parciales de la demo, UTF-8 y Origin/CSRF. También generaciones/recuperación, renovación SFTP, omisión sin acreditar recursos, protección Apache, retirada con inventario/confirmación y fallos parciales, y retención del bucket **junto con su política HTTPS**. Los detalles ejecutables están en las pruebas enlazadas desde [AGENTS.md](../AGENTS.md).
+Las regresiones cubren comprobación/consentimiento Git, huella de fuentes y builds fallidos o inestables, conflicto de nota sin perder borrador, limpieza ante 401/respuestas tardías, lecturas parciales de la demo, UTF-8 y Origin/CSRF. También generaciones/recuperación, renovación SFTP, omisión sin acreditar recursos, protección Apache, retirada con inventario/confirmación y fallos parciales, y retención del bucket **junto con su política HTTPS**. El catálogo se rechaza en Local/Dinahosting antes de leerlo; las selecciones antiguas no provocan lecturas locales/SFTP. Las trazas de publicación con fixtures comprueban rutas y ausencia de valores secretos; las operaciones previstas escapan HTML y no se presentan como resultados completados. Los detalles ejecutables están en las pruebas enlazadas desde [AGENTS.md](../AGENTS.md).
 
 Launcher: las actualizaciones internas conservan el scroll del panel principal, la barra lateral y la lista de secretos. Dos regresiones con DOM simulado incluidas en `npm test` de main comprueban actualizaciones repetidas y reinicio de posición al cambiar de vista; pendiente de comprobación visual en navegador.
 

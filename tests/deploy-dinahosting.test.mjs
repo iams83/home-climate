@@ -64,7 +64,6 @@ test('SFTP: compara perfiles por significado y conserva usuario/contraseña exac
     'config.privatefile': '',
   };
   const equivalent = {
-    'config.resourcesfile': '',
     'sftp.fingerprint': fingerprint + '=',
     'sftp.uri': 'sftp://%66ixture:pass%252Fword@host.example:022/app/dev/',
   };
@@ -710,6 +709,13 @@ for (const environment of ['dev', 'main'])
     });
     state = await controller.snapshot();
     assert.equal(state.runtimeGeneration.passengerConfigured, true);
+    const trace = state.logs.map((entry) => entry.text).join('\n');
+    assert.match(trace, /Archivo del paquete local:/);
+    assert.match(trace, /Copiado y verificado .*→.*SHA-256 correcto/);
+    assert.ok(trace.includes(directory + '/runtime.yaml'));
+    assert.ok(trace.includes(directory + '/secrets.enc.json'));
+    assert.ok(trace.includes(directory + '/passenger-key.json'));
+    assert.match(trace, /Archivo Passenger escrito y verificado: .*\.htaccess · 0644/);
     assert.match(
       memory.files.get(`/app/${environment}/.htaccess`).toString(),
       new RegExp(`/server/${environment}/\\.local/runtime/fixture-new/runtime.yaml`),
@@ -911,7 +917,6 @@ for (const environment of ['dev', 'main'])
     const profile = await post('/api/deployment/profile', {
       ...access,
       'config.privatefile': '',
-      'config.resourcesfile': '',
     });
     assert.equal(profile.status, 200, await profile.text());
     for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
@@ -999,7 +1004,6 @@ for (const environment of ['dev', 'main'])
     const equivalentProfile = await post('/api/deployment/profile', {
       'sftp.fingerprint': fingerprint + '=',
       'sftp.uri': `sftp://%66ixture-user:fixture-%70assword@127.0.0.1/app/${environment}/`,
-      'config.resourcesfile': '',
     });
     assert.equal(equivalentProfile.status, 200, await equivalentProfile.text());
     const nextStage = await post('/api/configuration/runtime-stage', {
@@ -1116,6 +1120,7 @@ async function dinahostingUI(state) {
     },
     renderRuntimeConfiguration: () => '<form data-runtime-editor>fixture config</form>',
     renderDeploymentConfiguration: () => '',
+    renderStepOperations: () => '',
     setupTerminal: () => {},
     hasUnsavedConfiguration: () => environment.dirty,
     prepareRuntime: async (destination) => {
