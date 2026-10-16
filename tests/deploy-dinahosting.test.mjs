@@ -1703,22 +1703,31 @@ test('UI Dinahosting: sondeos compartidos y respuesta anterior a cambiar de plan
   assert.match(ui.renderDinahosting('process'), /Plan completado/);
 });
 
-test('UI Dinahosting: reinicio solo pide la intervención humana después de configurar automáticamente', async () => {
-  const { ui, environment } = await dinahostingUI({
-    selected: 'dev',
-    targets: [{ id: 'dev', environment: 'dev' }],
-    checkout: { branch: 'dev' },
-    steps: [{ id: 'restart', title: 'Reiniciar', description: 'Activar generación', manual: true }],
-    runtimeGeneration: {
-      runtimeFile: '/home/fixture/.local/runtime/id/runtime.yaml',
-      keyEnv: 'FIXTURE_KEY',
-    },
-  });
-  await ui.dinahostingClick({ dataset: { dinahostingStep: 'restart' } });
-  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
-  assert.match(environment.dialog.innerHTML, /actualizado y verificado .htaccess/);
-  assert.match(environment.dialog.innerHTML, /He reiniciado la aplicación/);
-  assert.doesNotMatch(environment.dialog.innerHTML, /SetEnv|CONTRASEÑA/);
+test('UI Dinahosting: el alta inicial y el reinicio solicitan su confirmación después de configurar', async (t) => {
+  const { controller } = await controllerFixture(t);
+  for (const process of ['install', 'update']) {
+    controller.select({ process });
+    const activation = (await controller.snapshot()).steps.find((step) => step.id === 'restart');
+    const { ui, environment } = await dinahostingUI({
+      process,
+      selected: 'dev',
+      targets: [{ id: 'dev', environment: 'dev' }],
+      checkout: { branch: 'dev' },
+      steps: [activation],
+      runtimeGeneration: {
+        runtimeFile: '/home/fixture/.local/runtime/id/runtime.yaml',
+        keyEnv: 'FIXTURE_KEY',
+      },
+    });
+    await ui.dinahostingClick({ dataset: { dinahostingStep: 'restart' } });
+    await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+    assert.match(environment.dialog.innerHTML, /actualizado y verificado .htaccess/);
+    if (process === 'install') {
+      assert.match(environment.dialog.innerHTML, /He dado de alta y arrancado la aplicación/);
+      assert.doesNotMatch(environment.dialog.innerHTML, /Reinicia|He reiniciado/);
+    } else assert.match(environment.dialog.innerHTML, /He reiniciado la aplicación/);
+    assert.doesNotMatch(environment.dialog.innerHTML, /SetEnv|CONTRASEÑA/);
+  }
 });
 
 test('UI Dinahosting: el plan configura Passenger con la clave correcta y luego espera el reinicio', async () => {

@@ -18,6 +18,7 @@ Actualizado el **17 de octubre de 2026**; última suite de aplicación en main: 
 - Consola con una única vista Salida y controles de tamaño, plegado y limpieza. Local/Dinahosting concentran la configuración en el editor YAML y generan runtime desde Proceso. [Recorrido y resultados de cada plan](../utils/deploy-assistant/README.md#procesos-y-consola).
 - Desinstalación SFTP: un fallo de entrada se registra y el borrado continúa con las demás. Al final muestra los restos y sus motivos; conserva las protecciones de contenido pendiente e indica si no pudo verificar el inventario final.
 - Dinahosting: bloqueo HTTP mediante reemplazo completo de `.htaccess` antes de enumerar/borrar; limpieza de runtimes obsoletos al terminar Actualización, tras reinicio, smoke y aceptación. Los nuevos IDs tienen ocho caracteres alfanuméricos; se conservan la generación vigente y la compatibilidad con UUID anteriores.
+- Primera instalación de Dinahosting pide **Dar de alta a la aplicación en Dinahosting**, crearla y arrancarla tras publicar/configurar; Actualización conserva **Reiniciar Passenger**. Diálogo, operaciones previstas y trazas reflejan cada tarea manual.
 
 ## Evidencia vigente
 
@@ -36,6 +37,8 @@ Las regresiones cubren consentimiento Git y huella de fuentes; sesión/CSRF, con
 Launcher con DOM simulado: generación desde los pasos, espera al switch sin arranque automático, avance solo con proceso listo y pausa para aceptación; arranque fallido conserva el error. API con runtime de prueba: rechazo del arranque desde Ejecutar paso y confirmación al usar el control del servidor. También conservación de borradores y scroll del panel principal, barra lateral y lista de secretos; el scroll se reinicia al cambiar de vista. Las trazas con fixtures comprueban rutas, escape HTML y ausencia de valores secretos. Pendiente de revisión visual en navegador.
 
 SFTP con fixtures: bloqueo raíz antes del inventario y rechazo del borrado si cambia; continuación tras fallos por entrada y conservación de `.htaccess` con restos; resumen final verificado o marcado como no verificable; reintento con inventario/confirmación nuevos. La limpieza de Actualización conserva la generación seleccionada, acepta carpetas cortas/UUID y registra fallos parciales sin leer sobres/claves. API/snapshots conservan los IDs cortos. No acredita el efecto HTTP en Apache ni la recuperación del hosting real.
+
+Activación de Dinahosting: 65 regresiones del destino y TypeScript del asistente correctos tras distinguir alta inicial y reinicio; el diálogo usa los metadatos reales del plan y conserva la confirmación manual. Sin operaciones sobre el panel real.
 
 MariaDB: caducidad, persistencia, CAS entre pools, revisiones y consumo atómico comprobados con base real; falta persistencia de la demo tras reiniciar. Versión **11.8** comunicada por el usuario.
 

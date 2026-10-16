@@ -133,7 +133,7 @@ const definitions = {
   restart: {
     title: 'Reiniciar Passenger',
     description:
-      'Las variables ya se han actualizado automáticamente en el paso anterior. En primera instalación, comprueba la raíz y start.cjs. Reinicia desde Dinahosting → Servidor → Otras aplicaciones y confirma para continuar.',
+      'Las variables ya se han actualizado automáticamente en el paso anterior. Reinicia la aplicación existente desde Dinahosting → Servidor → Otras aplicaciones y confirma para continuar.',
     checks: [
       'start.cjs y raíz correctos',
       'Variables privadas persistentes',
@@ -232,6 +232,18 @@ const definitions = {
     manual: true,
   },
 };
+const registration = {
+  ...definitions.restart,
+  title: 'Dar de alta a la aplicación en Dinahosting',
+  description:
+    'Con el paquete y el runtime ya publicados, crea la aplicación Node en Dinahosting → Servidor → Otras aplicaciones / Ruby & Node. Selecciona Node compatible, la raíz indicada por app.homeDir y start.cjs como entrada. Arranca la aplicación y confirma el alta para continuar con la comprobación de la publicación.',
+  checks: [
+    'Aplicación creada en el panel',
+    'Node, raíz y start.cjs configurados',
+    'Aplicación arrancada',
+  ],
+  command: 'Panel → Ruby & Node → crear aplicación Node → arrancar',
+};
 const plans = {
   install: [
     'git-clean',
@@ -316,6 +328,8 @@ export function createDinahostingController({
     );
   };
   const active = () => secretsBusy || job?.status === 'running';
+  const definition = (id) =>
+    id === 'restart' && processKind === 'install' ? registration : definitions[id];
   const requireIdle = () => {
     if (closing || active()) throw new LocalError('Espera a que termine la operación.');
   };
@@ -572,7 +586,8 @@ export function createDinahostingController({
   }
   async function perform(id, body) {
     await refresh();
-    for (const operation of stepOperations('dinahosting', id)) log(`Previsto: ${operation}`);
+    for (const operation of stepOperations('dinahosting', id, processKind))
+      log(`Previsto: ${operation}`);
     const t = target().public;
     if (id !== 'probe' && processKind !== 'uninstall' && !target().configurationReady)
       throw new LocalError(
@@ -822,9 +837,9 @@ export function createDinahostingController({
           'Publica la configuración y el sobre del runtime antes de activar Passenger.',
         );
       if (id === 'restart' && branchManaged && !target().runtime?.passengerConfigured)
-        throw new LocalError('Configura Passenger automáticamente antes de reiniciar.');
+        throw new LocalError('Configura Passenger automáticamente antes de activar la aplicación.');
       if (id === 'restart' && target().runtime) await verifyRuntime?.(target().runtime.generation);
-      log(`Usuario: ${definitions[id].title}, confirmado manualmente.`, 'success');
+      log(`Usuario: ${definition(id).title}, confirmado manualmente.`, 'success');
       return;
     }
     if (id === 'config') {
@@ -1089,7 +1104,7 @@ export function createDinahostingController({
     };
     const currentJob = job;
     progress = null;
-    log(id === 'probe' ? 'Consultando huella SSH sin autenticar…' : `${definitions[id].title}…`);
+    log(id === 'probe' ? 'Consultando huella SSH sin autenticar…' : `${definition(id).title}…`);
     void perform(id, body)
       .then(
         () => {
@@ -1194,8 +1209,8 @@ export function createDinahostingController({
         : null,
       steps: processSteps().map((id) => ({
         id,
-        ...definitions[id],
-        operations: stepOperations('dinahosting', id),
+        ...definition(id),
+        operations: stepOperations('dinahosting', id, processKind),
         ...(id === 'git-clean'
           ? { manual: Boolean(info?.dirty), review: gitCleanReview(info) }
           : {}),
@@ -1249,7 +1264,7 @@ export function createDinahostingController({
         ? info.dirty
           ? 'Git comprobado: el usuario confirma continuar con una versión que podría no ser trazable.'
           : 'Git comprobado: limpio.'
-        : `${definitions[id].title}: omitido por el usuario, sin ejecutar ni verificar.`,
+        : `${definition(id).title}: omitido por el usuario, sin ejecutar ni verificar.`,
       'warn',
     );
     return job.id;

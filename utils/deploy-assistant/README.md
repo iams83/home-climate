@@ -22,7 +22,7 @@ Recorrido mínimo:
 1. **Secretos:** crear/desbloquear el maestro e introducir y guardar las referencias pendientes.
 2. **Destino → Configuración:** seleccionar el YAML privado con **Aplicar selección de ficheros** y guardar las capas. En Dinahosting, definir `infrastructure.sftp` con la huella SSH contrastada; usar **Aplicar acceso SFTP** si la sesión lo solicita.
 3. **Proceso → Primera instalación/Actualización → Ejecutar plan:** comprobar Git y confirmar las intervenciones que solicite.
-4. **Local:** encender Servidor local y aceptar la demo. **Dinahosting:** reiniciar Passenger y completar el [checklist](../../docs/deployment/dinahosting.md). **AWS:** continuar por su [checklist CLI/pipeline](../../docs/deployment/aws.md); el launcher todavía no publica.
+4. **Local:** encender Servidor local y aceptar la demo. **Dinahosting:** dar de alta y arrancar la aplicación en Primera instalación, o reiniciar Passenger en Actualización, y completar el [checklist](../../docs/deployment/dinahosting.md). **AWS:** continuar por su [checklist CLI/pipeline](../../docs/deployment/aws.md); el launcher todavía no publica.
 
 ## Rama y entorno
 
@@ -117,15 +117,15 @@ La cabecera muestra el estado del proceso propio sin reemplazar borradores. Cerr
 
 El resultado de cada proceso determina qué queda preparado o publicado:
 
-| Destino / proceso                 | Resultado al terminar                                                                                                                                                               |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local · Instalación/Actualización | Prepara build/runtime, espera el switch y continúa con comprobación pública y aceptación manual.                                                                                    |
-| Local · Test                      | Reconstruye, valida, ejecuta pruebas y genera runtime; después sigue la misma espera al switch, comprobación pública y aceptación.                                                  |
-| Dinahosting · Primera instalación | Paquete/runtime publicados y Passenger configurado; reinicio y aceptación manuales dentro del plan.                                                                                 |
-| Dinahosting · Actualización       | Lo anterior y [limpieza final de runtimes obsoletos](../../docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar). Guardar las copias de recuperación fuera de `.local/runtime`. |
-| Dinahosting · Test                | Construye/valida y comprueba lo publicado; no genera, sube, configura Passenger ni reinicia.                                                                                        |
-| Dinahosting · Desinstalación      | Bloquea HTTP, inventaría y borra el contenido SFTP confirmado; los recursos del panel se retiran manualmente.                                                                       |
-| AWS                               | Comprobación Git real; los pasos restantes del proceso siguen simulados.                                                                                                            |
+| Destino / proceso                 | Resultado al terminar                                                                                                                                                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Local · Instalación/Actualización | Prepara build/runtime, espera el switch y continúa con comprobación pública y aceptación manual.                                                                                                                                     |
+| Local · Test                      | Reconstruye, valida, ejecuta pruebas y genera runtime; después sigue la misma espera al switch, comprobación pública y aceptación.                                                                                                   |
+| Dinahosting · Primera instalación | Paquete/runtime publicados y Passenger configurado; Dar de alta a la aplicación en Dinahosting, arrancar y aceptar manualmente.                                                                                                      |
+| Dinahosting · Actualización       | Publicación/configuración, reinicio de Passenger, aceptación y [limpieza final de runtimes obsoletos](../../docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar). Guardar las copias de recuperación fuera de `.local/runtime`. |
+| Dinahosting · Test                | Construye/valida y comprueba lo publicado; no genera, sube, configura Passenger ni reinicia.                                                                                                                                         |
+| Dinahosting · Desinstalación      | Bloquea HTTP, inventaría y borra el contenido SFTP confirmado; los recursos del panel se retiran manualmente.                                                                                                                        |
+| AWS                               | Comprobación Git real; los pasos restantes del proceso siguen simulados.                                                                                                                                                             |
 
 Cada paso muestra **Operaciones previstas**: comandos, entradas, salidas locales/remotas, orden de copia y comprobaciones. Esa lista describe el recorrido; no acredita que se haya ejecutado. La consola distingue operaciones previstas, resultados terminados y confirmaciones manuales. Detalla salidas del build, inventario del paquete con tamaños/SHA-256, origen/destino de cada copia, generación de runtime y archivos Passenger; el smoke registra rutas y estados HTTP. Solo se muestran rutas y metadatos, nunca contenidos privados ni claves. AWS mantiene sus operaciones etiquetadas como simulación, salvo la comprobación real de Git.
 

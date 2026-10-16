@@ -110,7 +110,7 @@ const dinahosting = {
     'Proteger código/configuración y .local; fijar destino, ruta de runtime y ruta de clave para Passenger. Conservar las demás directivas; no mostrar la contraseña ni reiniciar desde este paso.',
   ],
   restart: [
-    'Tarea manual: revisar raíz y entrada start.cjs en primera instalación; reiniciar desde Servidor → Otras aplicaciones en Dinahosting.',
+    'Tarea manual: reiniciar la aplicación existente desde Servidor → Otras aplicaciones en Dinahosting.',
     'Comprobar antes de registrar la confirmación que la generación esté publicada y Passenger configurado; la disponibilidad HTTP se verifica en el smoke posterior.',
   ],
   smoke: [
@@ -138,6 +138,12 @@ const dinahosting = {
     'Revisar datos en rutas externas y entradas locales del almacén; conservar recursos compartidos y copias necesarias. Registrar confirmación sin ejecutar cambios en los paneles.',
   ],
 };
-export function stepOperations(destination, id) {
+export function stepOperations(destination, id, process) {
+  if (destination === 'dinahosting' && id === 'restart' && process === 'install')
+    return [
+      'Tarea manual: crear la aplicación Node desde Servidor → Otras aplicaciones / Ruby & Node en Dinahosting, después de publicar el paquete y configurar Passenger.',
+      'Seleccionar Node compatible, la raíz app.homeDir y start.cjs como entrada; arrancar la aplicación y confirmar el alta. Este paso no crea archivos ni realiza llamadas al panel desde el launcher.',
+      'Comprobar que la generación esté publicada y Passenger configurado antes de registrar la confirmación; el smoke posterior verificará la disponibilidad HTTP.',
+    ];
   return (destination === 'local' ? local : dinahosting)[id] ?? common[id] ?? [];
 }

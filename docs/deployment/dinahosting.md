@@ -2,12 +2,12 @@
 
 [Índice](README.md) · [Contrato y diagnóstico](../dinahosting.md)
 
-Flujo: **preparar hosting → publicar con el launcher → reiniciar en el panel → aceptar → limpiar runtimes si es Actualización**. El bundle se compila localmente y no requiere instalar dependencias en el servidor.
+Flujo: **preparar hosting → publicar con el launcher → dar de alta la aplicación (Primera instalación) o reiniciar (Actualización) → aceptar → limpiar runtimes si es Actualización**. El bundle se compila localmente y no requiere instalar dependencias en el servidor.
 
 ## Preparación del hosting — una vez por entorno
 
 - [ ] Confirmar Node **>= 22.16**, Passenger, HTTPS, SFTP y base MySQL/MariaDB propia con InnoDB y [permisos SQL](../desarrollo-local.md#mysql-y-mariadb-desde-local).
-- [ ] Crear una aplicación por entorno en **Servidor → Otras aplicaciones / Ruby & Node**, con su directorio y `start.cjs` como entrada. [Guía del panel](https://dinahosting.com/ayuda/como-creo-una-aplicacion-con-node-js/).
+- [ ] Preparar URL y directorio SFTP propios por entorno. En Primera instalación, la aplicación Node se dará de alta desde **Servidor → Otras aplicaciones / Ruby & Node** después de publicar el paquete y configurar Passenger, en el paso correspondiente del launcher. [Guía del panel](https://dinahosting.com/ayuda/como-creo-una-aplicacion-con-node-js/).
 - [ ] Revisar `app.publicUrl`, `app.homeDir`, acceso SFTP y base asignada en el [montaje](../dinahosting.md#configuración-de-la-instalación). homeDir es la ruta vista por Passenger; SFTP puede usar otra. No declarar campos calculados.
 - [ ] Registrar en Google el retorno exacto `<publicUrl>/api/auth/callback`, incluida la subcarpeta.
 - [ ] Confirmar lectura de `.htaccess` (0644), SetEnv, protección HTTP de `.local` y lectura de archivos privados por Node (0600). Dar escritura al directorio de ficheros. No definir entorno/revisión que contradigan el paquete ni crear `.env`.
@@ -21,7 +21,7 @@ Flujo: **preparar hosting → publicar con el launcher → reiniciar en el panel
 - [ ] Revisar **Plan de subida**: archivos nuevos/distintos se crean/reemplazan y los iguales/adicionales se conservan. Se envía el contenido de `release/node/`, sin añadir un nivel de directorio; el almacén maestro, datos y claves quedan fuera del bundle.
 - [ ] Detener la aplicación o activar mantenimiento antes de confirmar **Subir el paquete por SFTP**. La copia no es atómica. Esperar verificación de hashes, incluido snapshot/sobre de la nueva generación. Si falla, mantener el sitio detenido, corregir y repetir comparación/subida.
 - [ ] Ejecutar **Configurar Passenger automáticamente**, con el almacén desbloqueado. El plan escribe la clave privada y actualiza/verifica el bloque SetEnv y la protección de `.local`. Un conflicto o fallo bloquea el paso siguiente; consultar [el contrato](../dinahosting.md#crear-y-publicar-el-paquete).
-- [ ] **Reiniciar Passenger** desde el panel y confirmar en el launcher. Si no hay reinicio, utilizar parar/arrancar o el mecanismo `tmp/restart.txt` confirmado con soporte. [Reinicio Passenger](https://www.phusionpassenger.com/docs/advanced_guides/troubleshooting/apache/restart_app.html).
+- [ ] En **Primera instalación**, completar **Dar de alta a la aplicación en Dinahosting**: crearla en el panel, seleccionar Node compatible, raíz `app.homeDir` y entrada `start.cjs`, arrancarla y confirmar el alta en el launcher. En **Actualización**, completar **Reiniciar Passenger** sobre la aplicación existente. Si no hay reinicio, utilizar parar/arrancar o el mecanismo `tmp/restart.txt` confirmado con soporte. [Reinicio Passenger](https://www.phusionpassenger.com/docs/advanced_guides/troubleshooting/apache/restart_app.html).
 - [ ] Completar smoke y aceptación. El plan pausa en tareas manuales/subida; continúa tras confirmarlas. El navegador renueva el acceso SFTP antes de usarlo si el maestro está desbloqueado. Si ha caducado con el maestro bloqueado, desbloquear y repetir el paso; se conserva el progreso.
 
 **Test** construye/valida, conecta, compara y comprueba la publicación existente. No genera, sube, configura Passenger ni reinicia.
