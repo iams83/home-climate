@@ -143,6 +143,7 @@ let executionId = 0;
 let toastTimeout: ReturnType<typeof setTimeout>;
 const app = document.querySelector<HTMLDivElement>('#app')!;
 const modal = document.querySelector<HTMLDialogElement>('#modal')!;
+let renderedView = '';
 
 function target() {
   const env = deploymentContext()?.environment || 'dev';
@@ -419,12 +420,34 @@ function renderActivity() {
   return `<nav class="activity" aria-label="Secciones del asistente"><button title="Despliegues" aria-label="Despliegues" aria-current="${state.section === 'deployments' ? 'page' : 'false'}" data-action="deployments" class="${state.section === 'deployments' ? 'active' : ''}">${icon('deploy')}</button><button title="Gestor de secretos" aria-label="Gestor de secretos" aria-current="${state.section === 'secrets' ? 'page' : 'false'}" data-action="secrets-manager" class="${state.section === 'secrets' ? 'active' : ''}">${icon('key')}</button></nav>`;
 }
 function render() {
+  const view =
+    state.section === 'secrets' ? 'secrets' : `${state.destination}:${state.view}:${state.process}`;
+  // innerHTML replaces the scrolling containers on every status/log update.
+  // Restore only within the same view, after its content and size are ready.
+  const positions =
+    view === renderedView
+      ? ['.sidebar', '.editor', '.vault-list'].map((selector) => {
+          const element = document.querySelector<HTMLElement>(selector);
+          return { selector, top: element?.scrollTop || 0, left: element?.scrollLeft || 0 };
+        })
+      : [];
+  renderedView = view;
+  const restoreScroll = () => {
+    for (const { selector, top, left } of positions) {
+      const element = document.querySelector<HTMLElement>(selector);
+      if (element) {
+        element.scrollTop = top;
+        element.scrollLeft = left;
+      }
+    }
+  };
   const focusResizer = document.activeElement?.classList.contains('terminal-resizer');
   detachTerminal();
   if (state.section === 'secrets') {
     const context = vaultContext();
     document.body.dataset.tone = 'secrets';
     app.innerHTML = `<div class="workbench">${renderActivity()}${renderVaultSidebar()}<main class="main"><div class="editor vault-editor">${renderVault()}</div></main><footer class="statusbar"><span>${icon('key')}Gestor de secretos</span><span>${context.busy ? 'Operación en curso' : context.unlocked ? 'Desbloqueado' : 'Bloqueado'}</span><span class="status-right">${context.dirty ? 'Cambios sin guardar' : 'Fichero local cifrado'}</span></footer></div>`;
+    restoreScroll();
     return;
   }
   const previousOutput = document.querySelector<HTMLElement>('.terminal-output');
@@ -455,6 +478,7 @@ function render() {
   syncConsoleSize();
   if (focusResizer)
     document.querySelector<HTMLElement>('.terminal-resizer')?.focus({ preventScroll: true });
+  restoreScroll();
 }
 
 let consoleHeight: number | undefined;

@@ -121,6 +121,8 @@ Tareas manuales y subida SFTP pausan para revisión/confirmación y luego contin
 
 **Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. Historial hasta reiniciar el launcher; consola ANSI/TTY redimensionable. Aceptación funcional manual.
 
+Las actualizaciones internas de estado y consola conservan el desplazamiento del panel principal, la barra lateral y la lista de secretos mientras permanezcas en la misma vista. Cambiar de destino, vista o proceso empieza arriba.
+
 **Saltar paso** está disponible en todos los pasos de Local y Dinahosting, incluidas las comprobaciones de Smoke/aceptación y la Desinstalación, y en los tres planes simulados de AWS. Marca **Omitido por el usuario**, avanza al siguiente paso y permite continuar el plan; registra la omisión en el historial. Puede usarse con requisitos anteriores pendientes o después de un fallo. Se deshabilita mientras haya una operación en curso: no cancela trabajos ya enviados. Al terminar, el resumen distingue los pasos omitidos.
 
 Omitir no prepara recursos ni acredita la ejecución de la tarea. **La comprobación inicial de Git sí se realiza al saltarla y exige consentimiento si hay cambios.** Las acciones posteriores conservan sus requisitos: build/runtime, desbloqueo, conexión y confirmación del inventario. Local no se arma con un build omitido ni acepta un smoke omitido como correcto; omitir el borrado SFTP deja un aviso de retirada manual. **Repetir paso** ejecuta la tarea omitida; en AWS se simula salvo Git. El progreso Local/Dinahosting dura hasta reiniciar el launcher; el progreso AWS, en la pestaña.

@@ -21,13 +21,15 @@ Node **24.19.0**, npm **11.17.0**. `npm run check` completado en dev/main con re
 
 | Comprobación          | Resultado por entorno                                                                                                            |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Aplicación y launcher | **257 correctas; 1 integración SQL real omitida**. Incluye TypeScript del asistente.                                             |
+| Aplicación y launcher | **main: 259 correctas; dev: 257 correctas; 1 integración SQL real omitida por entorno**. TypeScript del asistente correcto.      |
 | Infraestructura       | **8 correctas**; `aws:synth` genera los cuatro stacks en dev y main. Sin IAM efectivo ni despliegue verificados.                 |
 | Empaquetado           | **7 correctas**: Node/Passenger simulado y Lambda; identidad, health, HMAC, OIDC y diagnósticos sin exposición HTTP.             |
 | Dependencias          | Último `npm audit --package-lock-only --ignore-scripts`: **0 vulnerabilidades conocidas** en raíz y launcher. Sin reinstalación. |
 | Documentación         | Guías contrastadas con código, comandos y pruebas; enlaces locales/anclajes y formato comprobados.                               |
 
 Las regresiones cubren comprobación/consentimiento Git, huella de fuentes y builds fallidos o inestables, conflicto de nota sin perder borrador, limpieza ante 401/respuestas tardías, lecturas parciales de la demo, UTF-8 y Origin/CSRF. También generaciones/recuperación, renovación SFTP, omisión sin acreditar recursos, protección Apache, retirada con inventario/confirmación y fallos parciales, y retención del bucket **junto con su política HTTPS**. Los detalles ejecutables están en las pruebas enlazadas desde [AGENTS.md](../AGENTS.md).
+
+Launcher: las actualizaciones internas conservan el scroll del panel principal, la barra lateral y la lista de secretos. Dos regresiones con DOM simulado incluidas en `npm test` de main comprueban actualizaciones repetidas y reinicio de posición al cambiar de vista; pendiente de comprobación visual en navegador.
 
 MariaDB: caducidad, persistencia, CAS entre pools, revisiones y consumo atómico comprobados con base real; falta persistencia de la demo tras reiniciar. Versión **11.8** comunicada por el usuario.
 

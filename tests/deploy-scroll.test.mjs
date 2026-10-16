@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+
+const source = await readFile(new URL('../utils/deploy-assistant/app.ts', import.meta.url), 'utf8');
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+});
+
+function fixture(section = 'deployments') {
+  const listeners = {};
+  const callbacks = {};
+  const panels = new Map();
+  let html = '';
+  let mounted = false;
+  const context = { branch: 'dev', environment: 'dev', status: 'fixture' };
+  const app = {
+    get innerHTML() {
+      return html;
+    },
+    set innerHTML(value) {
+      html = value;
+      mounted = section === 'secrets';
+      // Replacing innerHTML creates fresh scroll containers, initially at zero.
+      for (const selector of ['.editor', '.sidebar', '.vault-list']) {
+        let top = 0;
+        let left = 0;
+        panels.set(selector, {
+          get scrollTop() {
+            return top;
+          },
+          set scrollTop(value) {
+            // The configuration/terminal must be mounted before restoration.
+            top = mounted ? Math.min(value, 1200) : 0;
+          },
+          get scrollLeft() {
+            return left;
+          },
+          set scrollLeft(value) {
+            left = value;
+          },
+        });
+      }
+    },
+  };
+  const dependency = new Proxy(
+    {
+      setupLocal: (options) => (callbacks.local = options.redraw),
+      setupDinahosting: (options) => (callbacks.dinahosting = options.redraw),
+      setupVault: (options) => (callbacks.vault = options.redraw),
+      localContext: () => context,
+      dinahostingContext: () => context,
+      deploymentContext: () => context,
+      vaultContext: () => context,
+      mountConfiguration: () => (mounted = true),
+    },
+    { get: (target, name) => target[name] || (() => '') },
+  );
+  runInNewContext(outputText, {
+    exports: {},
+    require: () => dependency,
+    document: {
+      body: { dataset: {} },
+      querySelector: (selector) => (selector === '#app' ? app : panels.get(selector) || null),
+      addEventListener: (name, fn) => (listeners[name] = fn),
+    },
+    window: { addEventListener() {} },
+    location: { hash: `#${section}` },
+  });
+  return {
+    panels,
+    callbacks,
+    click: (dataset) =>
+      listeners.click({ target: { closest: () => ({ dataset, disabled: false }) } }),
+  };
+}
+
+test('UI: las actualizaciones Local/Dinahosting conservan el scroll de los paneles', async () => {
+  const { panels, callbacks, click } = fixture();
+  for (const destination of ['local', 'dinahosting']) {
+    await click({ destination });
+    await click({ view: 'process' });
+    const editor = panels.get('.editor');
+    editor.scrollTop = 640;
+    editor.scrollLeft = 48;
+    panels.get('.sidebar').scrollTop = 120;
+    for (let update = 0; update < 3; update++) {
+      callbacks[destination]();
+      assert.notEqual(panels.get('.editor'), editor, 'Se ha reconstruido el DOM');
+      assert.equal(panels.get('.editor').scrollTop, 640);
+      assert.equal(panels.get('.editor').scrollLeft, 48);
+      assert.equal(panels.get('.sidebar').scrollTop, 120);
+    }
+    await click({ view: 'history' });
+    assert.equal(panels.get('.editor').scrollTop, 0, 'Una vista nueva empieza arriba');
+  }
+});
+
+test('UI: Secretos conserva el scroll del editor, la lista y la barra lateral', () => {
+  const { panels, callbacks } = fixture('secrets');
+  panels.get('.editor').scrollTop = 450;
+  panels.get('.sidebar').scrollTop = 100;
+  panels.get('.vault-list').scrollTop = 320;
+  callbacks.vault();
+  assert.equal(panels.get('.editor').scrollTop, 450);
+  assert.equal(panels.get('.sidebar').scrollTop, 100);
+  assert.equal(panels.get('.vault-list').scrollTop, 320);
+});
