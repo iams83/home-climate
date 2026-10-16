@@ -40,6 +40,8 @@ Con el servidor encendido: [web](http://localhost:3000), [Swagger UI](http://loc
 
 La [guía del launcher](utils/deploy-assistant/README.md) describe el editor YAML, el almacén unificado `.local/local/secrets.enc.json`, las generaciones de runtime y la publicación SFTP. Instalación/actualización comprueban primero Git: limpio continúa; con cambios piden aceptar que la versión podría no ser trazable. Local queda **armado y apagado**; el switch reutiliza la generación preparada. En Local/Dinahosting, main → main y otras ramas → dev; AWS sigue las ramas remotas dev/main.
 
+Para operar sin recorrer todas las guías, consulta los [resultados de cada proceso](utils/deploy-assistant/README.md#procesos-y-consola). En Dinahosting, Actualización termina con [limpieza de runtimes](docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar); Desinstalación incluye [bloqueo HTTP y recuperación de borrados parciales](docs/dinahosting.md#desinstalación).
+
 ## Crear un proyecto desde un fork
 
 1. Elige un nombre Unix; usa **hasta 27 caracteres** si vas a desplegar en AWS. Antes de instalar o desplegar, ejecuta `node scripts/fork-name.mjs mi-proyecto`. El script sustituye el marcador `web-template-project` en los archivos de texto no ignorados, incluido el lockfile, y actualiza `project.name` en `config/base.yaml` aunque ya estuviera personalizado. Revisa `git diff`.

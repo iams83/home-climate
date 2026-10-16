@@ -22,7 +22,13 @@ import { deploymentEnvironment } from './deployment-runtime.mjs';
 import { stepOperations } from './step-operations.mjs';
 import { readRemoteYaml, saveRemoteYaml } from './yaml-files.mjs';
 import { validateEnvelope } from './local-secrets.mjs';
-import { configurePassenger, verifyProtectedPaths } from './passenger-runtime.mjs';
+import {
+  configurePassenger,
+  verifyProtectedPaths,
+  blockDirectoryHttp,
+  verifyDirectoryHttpBlock,
+} from './passenger-runtime.mjs';
+import { pruneRuntimeDirectories } from './runtime-pruning.mjs';
 import { inventoryRemoval, removeInventory, removalRoot } from './sftp-removal.mjs';
 import {
   gitCleanStep,
@@ -179,10 +185,32 @@ const definitions = {
     ],
     command: 'SFTP · list · lstat',
   },
+  'block-http': {
+    title: 'Bloquear acceso HTTP',
+    description:
+      'Reemplaza completamente el .htaccess raíz por reglas de denegación de acceso a toda la carpeta. Verifica contenido y permisos 0644. Después se enumera el inventario que incluirá este archivo; el bloqueo se conserva hasta terminar el borrado.',
+    checks: [
+      'Passenger detenido y copias confirmadas',
+      'Carpeta exclusiva del destino',
+      'Escritura y permisos verificados',
+    ],
+    command: 'SFTP · reemplazar .htaccess · Require all denied · RewriteRule [F,END]',
+  },
+  'prune-runtime': {
+    title: 'Eliminar runtimes obsoletos',
+    description:
+      'Tras reiniciar, comprobar y aceptar la publicación, conserva la generación seleccionada por Passenger y elimina los demás directorios de .local/runtime. Enumera solo metadatos y borra secuencialmente sin seguir enlaces; registra cada ruta y los pendientes.',
+    checks: [
+      'Generación publicada y seleccionada por Passenger',
+      'Reinicio, smoke y aceptación completados',
+      'Generación vigente conservada',
+    ],
+    command: 'SFTP · .local/runtime · conservar generación publicada · eliminar las demás carpetas',
+  },
   remove: {
     title: 'Borrar el contenido SFTP',
     description:
-      'Borra definitivamente las entradas del inventario confirmado, una a una, con las carpetas después de sus hijos. Incluye datos, secretos remotos, generaciones y archivos adicionales. La carpeta raíz se conserva vacía. Si cambia el inventario o falla una operación, vuelve a enumerar lo que queda y confirma de nuevo.',
+      'Borra las entradas del inventario confirmado, una a una, con las carpetas después de sus hijos. Si falla una entrada, registra el motivo y continúa con las demás. Al terminar consulta y muestra los restos; conserva .htaccess mientras proteja contenido pendiente. La carpeta raíz se conserva. Para reintentar, vuelve a enumerar y confirma una lista nueva.',
     checks: [
       'Inventario revisado y confirmado',
       'Passenger sigue detenido',
@@ -237,9 +265,10 @@ const plans = {
     'restart',
     'smoke',
     'accept',
+    'prune-runtime',
   ],
   test: ['prepare', 'build', 'config', 'connect', 'compare', 'smoke', 'accept'],
-  uninstall: ['prepare', 'retire', 'connect', 'inventory', 'remove', 'cleanup'],
+  uninstall: ['prepare', 'retire', 'connect', 'block-http', 'inventory', 'remove', 'cleanup'],
 };
 export function createDinahostingController({
   root,
@@ -270,7 +299,8 @@ export function createDinahostingController({
     artifact = null,
     config = null,
     comparison = null,
-    removal = null;
+    removal = null,
+    runtimeCleanup = null;
   let logs = [],
     history = [],
     closing = false,
@@ -296,7 +326,7 @@ export function createDinahostingController({
   };
   const reset = () => {
     completed.clear();
-    artifact = config = comparison = removal = job = progress = null;
+    artifact = config = comparison = removal = runtimeCleanup = job = progress = null;
   };
   async function refresh() {
     try {
@@ -445,6 +475,7 @@ export function createDinahostingController({
   }
   function stageRuntime(body) {
     requireIdle();
+    runtimeCleanup = null;
     const current = target();
     if (body.environment !== current.public.environment || body.destination !== 'dinahosting')
       throw new LocalError('La generación pertenece a otro destino.', 409);
@@ -619,6 +650,16 @@ export function createDinahostingController({
         log(`Conexión de retirada comprobada: ${t.remoteDir}.`, 'success');
         return;
       }
+      if (id === 'block-http') {
+        if (!completed.has('retire') || completed.get('retire').skipped)
+          throw new LocalError('Confirma Passenger detenido y las copias antes de bloquear HTTP.');
+        await withSftp((client) => blockDirectoryHttp(client, t));
+        log(
+          `Reemplazado y verificado ${t.remoteDir}/.htaccess · bloqueo HTTP completo · 0644.`,
+          'success',
+        );
+        return;
+      }
       if (id === 'inventory') {
         const entries = await withSftp((client) => inventoryRemoval(client, t.remoteDir));
         removal = {
@@ -626,6 +667,7 @@ export function createDinahostingController({
           root: t.remoteDir,
           entries,
           removed: new Set(),
+          failures: new Map(),
           usable: true,
         };
         log(
@@ -646,15 +688,63 @@ export function createDinahostingController({
         // Any attempted removal requires a fresh generation before publishing again.
         delete target().runtime;
         onRemoval();
-        await withSftp((client) =>
-          removeInventory(client, t.remoteDir, reviewed.entries, (done, total, entry) => {
-            reviewed.removed.add(entry.path);
-            progress = { done, total };
-            log(
-              `Eliminado ${done}/${total}: ${entry.path}${entry.type === 'directory' ? '/' : ''}`,
+        try {
+          await withSftp(async (client) => {
+            await verifyDirectoryHttpBlock(client, t);
+            return removeInventory(
+              client,
+              t.remoteDir,
+              reviewed.entries,
+              (done, total, entry, failure) => {
+                if (failure) reviewed.failures.set(entry.path, failure);
+                else reviewed.removed.add(entry.path);
+                progress = {
+                  done,
+                  total,
+                  deleted: reviewed.removed.size,
+                  failed: reviewed.failures.size,
+                };
+                log(
+                  failure
+                    ? `No eliminado ${done}/${total}: ${failure} Se continúa con las demás entradas.`
+                    : `Eliminado ${done}/${total}: ${entry.path}${entry.type === 'directory' ? '/' : ''}`,
+                  failure ? 'warn' : '',
+                );
+              },
             );
-          }),
-        );
+          });
+          reviewed.remaining = [];
+          reviewed.remainingVerified = true;
+          for (const entry of reviewed.entries) reviewed.removed.add(entry.path);
+          if (progress) {
+            progress.deleted = reviewed.removed.size;
+            progress.failed = 0;
+          }
+        } catch (cause) {
+          reviewed.remaining =
+            cause.remaining ??
+            reviewed.entries.filter((entry) => !reviewed.removed.has(entry.path));
+          reviewed.remainingVerified = cause.remainingVerified === true;
+          if (reviewed.remainingVerified) {
+            const pending = new Set(reviewed.remaining.map((entry) => entry.path));
+            for (const entry of reviewed.entries)
+              if (!pending.has(entry.path)) reviewed.removed.add(entry.path);
+            if (progress) {
+              progress.deleted = reviewed.removed.size;
+              progress.failed = reviewed.entries.length - reviewed.removed.size;
+            }
+          }
+          log(
+            `Borrado finalizado: ${reviewed.removed.size} eliminadas; ${reviewed.remaining.length} pendientes${reviewed.remainingVerified ? ' verificadas' : ' de comprobar'}.`,
+            'warn',
+          );
+          for (const entry of reviewed.remaining)
+            log(
+              `Pendiente de borrar: ${entry.path}${entry.type === 'directory' ? '/' : ''} · ${reviewed.failures.get(entry.path) || 'Sin eliminación confirmada; revisar el inventario.'}`,
+              'warn',
+            );
+          throw cause;
+        }
         log(
           `Contenido SFTP eliminado y carpeta vacía verificada: ${t.remoteDir}. Retira ahora los recursos exclusivos desde el panel.`,
           'success',
@@ -699,6 +789,31 @@ export function createDinahostingController({
       throw new LocalError(
         'El paquete local cambió. Repite construcción, validación y comparación.',
       );
+    if (id === 'prune-runtime') {
+      const generated = target().runtime;
+      if (
+        !generated?.uploaded ||
+        !generated.passengerConfigured ||
+        ['restart', 'smoke', 'accept'].some(
+          (step) => !completed.has(step) || completed.get(step).skipped,
+        )
+      )
+        throw new LocalError(
+          'Completa publicación, reinicio, smoke y aceptación sin omisiones antes de limpiar runtimes.',
+        );
+      await verifyRuntime?.(generated.generation);
+      runtimeCleanup = await withSftp((client) =>
+        pruneRuntimeDirectories(client, t, generated, (text) => log(text)),
+      );
+      log(
+        `Limpieza de runtimes: ${runtimeCleanup.removed.length} carpetas eliminadas; ${runtimeCleanup.remaining.length} pendientes. Generación conservada: ${runtimeCleanup.kept}.`,
+      );
+      if (!runtimeCleanup.verified || runtimeCleanup.remaining.length)
+        throw new LocalError(
+          'La limpieza de runtimes está incompleta. Revisa las carpetas pendientes y repite el paso.',
+        );
+      return;
+    }
     if (definitions[id]?.manual) {
       if (body.confirmation !== 'confirmed')
         throw new LocalError('Revisa las tareas manuales y confirma antes de continuar.');
@@ -964,6 +1079,7 @@ export function createDinahostingController({
     } else if (['config', 'connect', 'compare'].includes(id)) comparison = null;
     if (processKind === 'uninstall' && ['prepare', 'retire', 'connect', 'inventory'].includes(id))
       removal = null;
+    if (processKind === 'update') runtimeCleanup = null;
     job = {
       id: randomUUID(),
       step: id,
@@ -1050,10 +1166,19 @@ export function createDinahostingController({
               type,
               size,
               deleted: removal.removed.has(path),
+              error: removal.failures.get(path),
+            })),
+            remainingVerified: removal.remainingVerified,
+            remaining: removal.remaining?.map(({ path, type, size }) => ({
+              path,
+              type,
+              size,
+              error: removal.failures.get(path),
             })),
           }
         : null,
       progress,
+      runtimeCleanup,
       job: job && { ...job },
       secretsBusy,
       runtimeGeneration: targets.get(selected)?.runtime

@@ -1,11 +1,6 @@
 import { renderRuntimeConfiguration, hasUnsavedConfiguration } from './configuration.js';
 import { prepareRuntime } from './runtime-export.js';
-import {
-  renderDeploymentConfiguration,
-  deploymentError,
-  reapplyDeployment,
-  renewDeploymentAccess,
-} from './deployment.js';
+import { deploymentError, reapplyDeployment, renewDeploymentAccess } from './deployment.js';
 import { setupTerminal, mountTerminal, clearTerminal, type TerminalStream } from './terminal.js';
 import {
   renderConfigurationPaths,
@@ -74,12 +69,20 @@ type State = {
     id: string;
     root: string;
     usable: boolean;
-    entries: { path: string; type: string; size: number; deleted: boolean }[];
+    entries: { path: string; type: string; size: number; deleted: boolean; error?: string }[];
+    remainingVerified?: boolean;
+    remaining?: { path: string; type: string; size: number; error?: string }[];
   };
-  progress: null | { done: number; total: number };
+  progress: null | { done: number; total: number; deleted?: number; failed?: number };
   logs: { time: string; text: string; kind: string }[];
   history: Job[];
   terminal: TerminalStream;
+  runtimeCleanup?: {
+    kept: string;
+    removed: string[];
+    verified: boolean;
+    remaining: { path: string; error: string }[];
+  } | null;
 };
 let data: State | null = null;
 let selectedStep = 'git-clean',
@@ -216,7 +219,19 @@ const sequence = createPlanRunner({
   },
 });
 async function renewSftpAccess(id: string) {
-  if (!['connect', 'compare', 'upload', 'passenger', 'inventory', 'remove'].includes(id)) return;
+  if (
+    ![
+      'connect',
+      'compare',
+      'upload',
+      'passenger',
+      'block-http',
+      'inventory',
+      'remove',
+      'prune-runtime',
+    ].includes(id)
+  )
+    return;
   if (hasUnsavedConfiguration())
     throw new Error('Guarda los borradores antes de renovar el acceso SFTP.');
   // Uninstall may already have removed private runtime YAML. A live SFTP session
@@ -292,7 +307,6 @@ const action = (mode: string, label: string, glyph: string, disabled = false, pr
 function configView() {
   return (
     renderRuntimeConfiguration('dinahosting', Boolean(busy())) +
-    renderDeploymentConfiguration('dinahosting', {}, Boolean(busy())) +
     `<div class="detail-actions">${target() ? action('probe', 'Consultar huella SSH', 'key') : ''}${target() ? action('forget', 'Olvidar credenciales de sesión', 'lock', !target()!.hasCredentials) : ''}</div>`
   );
 }
@@ -306,7 +320,11 @@ function removalView() {
   const plan = data?.removal;
   if (!plan)
     return '<div class="notice">Ejecuta «Enumerar todo el contenido SFTP» para revisar la lista antes de borrar.</div>';
-  return `<section class="panel dh-comparison"><div class="panel-heading"><span>Inventario de borrado · ${plan.entries.length} entradas</span><span>${plan.entries.filter((entry) => entry.deleted).length} eliminadas</span></div><p class="workflow-note">${escape(target()?.host || '')}:${escape(target()?.port || '')} · ${escape(target()?.environment || '')} · <code>${escape(plan.root)}</code></p><div class="dh-file-list"><table class="history-table"><thead><tr><th>Ruta relativa</th><th>Tipo</th><th>Bytes</th><th>Estado</th></tr></thead><tbody>${plan.entries.map((entry) => `<tr><td><code>${escape(entry.path)}${entry.type === 'directory' ? '/' : ''}</code></td><td>${{ directory: 'Carpeta', file: 'Fichero', link: 'Enlace' }[entry.type] || ''}</td><td>${entry.size}</td><td>${entry.deleted ? 'Eliminado' : 'Pendiente'}</td></tr>`).join('')}</tbody></table></div><p class="workflow-note">${plan.entries.length ? 'Se eliminará todo este contenido de forma irreversible, incluidos datos, archivos ocultos y secretos remotos. Los enlaces se eliminan sin seguirlos.' : 'La carpeta ya está vacía.'} La carpeta raíz se conserva. La base de datos y la aplicación del panel se retiran manualmente.</p>${needsRemovalInventory() ? `<div class="notice production"><p>El inventario anterior ya no permite borrar. Vuelve a enumerar los restos y revisa una lista nueva antes de confirmar.</p>${action('retry-removal', 'Volver a enumerar para reintentar', 'refresh')}</div>` : ''}</section>`;
+  const remaining = plan.remaining;
+  const summary = remaining
+    ? `<div class="notice ${remaining.length || !plan.remainingVerified ? 'production' : ''}" role="status"><strong>${plan.remainingVerified ? `Pendientes de borrar: ${remaining.length}` : 'No se pudo verificar el inventario final'}</strong><p>${plan.remainingVerified ? 'Listado consultado después del intento de borrado.' : 'Estas entradas no tienen eliminación confirmada; pueden quedar otros archivos. Vuelve a enumerar al recuperar la conexión.'}</p>${remaining.length ? `<ul>${remaining.map((entry) => `<li><code>${escape(entry.path)}${entry.type === 'directory' ? '/' : ''}</code> · ${escape(entry.error || 'Sin eliminación confirmada; revisar el inventario.')}</li>`).join('')}</ul>` : ''}</div>`
+    : '';
+  return `<section class="panel dh-comparison"><div class="panel-heading"><span>Inventario de borrado · ${plan.entries.length} entradas</span><span>${plan.entries.filter((entry) => entry.deleted).length} eliminadas</span></div><p class="workflow-note">${escape(target()?.host || '')}:${escape(target()?.port || '')} · ${escape(target()?.environment || '')} · <code>${escape(plan.root)}</code></p>${summary}<div class="dh-file-list"><table class="history-table"><thead><tr><th>Ruta relativa</th><th>Tipo</th><th>Bytes</th><th>Estado</th></tr></thead><tbody>${plan.entries.map((entry) => `<tr><td><code>${escape(entry.path)}${entry.type === 'directory' ? '/' : ''}</code></td><td>${{ directory: 'Carpeta', file: 'Fichero', link: 'Enlace' }[entry.type] || ''}</td><td>${entry.size}</td><td>${entry.deleted ? 'Eliminado' : `Pendiente${entry.error ? ' · ' + escape(entry.error) : ''}`}</td></tr>`).join('')}</tbody></table></div><p class="workflow-note">${plan.entries.length ? 'El borrado es irreversible e incluye datos, archivos ocultos y secretos remotos. Los enlaces se eliminan sin seguirlos. Si falla una entrada, se registra y se continúa con las demás; .htaccess se conserva mientras proteja contenido pendiente.' : 'El inventario inicial está vacío.'} La carpeta raíz se conserva. La base de datos y la aplicación del panel se retiran manualmente.</p>${needsRemovalInventory() ? `<div class="notice production"><p>El inventario anterior ya no permite borrar. Vuelve a enumerar los restos y revisa una lista nueva antes de confirmar.</p>${action('retry-removal', 'Volver a enumerar para reintentar', 'refresh')}</div>` : ''}</section>`;
 }
 function processView() {
   if (!data) return '';
@@ -332,7 +350,7 @@ function processView() {
     )}</div><button type="button" class="button primary" data-dinahosting-action="${sequence.state().running ? 'stop-plan' : 'run-plan'}" ${!sequence.state().running && (busy() || !target() || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment || hasUnsavedConfiguration()) ? 'disabled' : ''}>${icon(sequence.state().running ? 'stop' : 'play')}${sequence.state().running ? 'Detener secuencia' : sequence.state().status === 'waiting' ? 'Continuar plan' : 'Ejecutar plan'}</button></div>
   ${sequence.state().message ? `<p class="notice ${sequence.state().status === 'failed' ? 'production' : ''}" role="${sequence.state().status === 'failed' ? 'alert' : 'status'}">${escape(sequence.state().message)}</p>` : ''}
   <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${labels[data.process]}</span><span>${target() ? 'SFTP' : 'ACCESO SFTP PENDIENTE'}</span></div><div class="step-list">${data.steps.map((s, i) => `<button class="step ${i === index ? 'selected' : ''} ${s.completed?.skipped ? 'skipped' : s.completed ? 'done' : ''}" data-dinahosting-step="${s.id}"><span class="step-number">${s.completed?.skipped ? icon('chevron') : s.completed ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escape(s.title)}</strong><small>${s.completed ? (s.completed.skipped ? 'Omitido por el usuario' : s.completed.manual ? 'Confirmado por el usuario' : 'Completado') : s.manual ? 'Confirmación del usuario' : 'Comando / comprobación'}</small></span>${icon(s.manual ? 'external' : 'chevron')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso</span><span>${count} / ${data.steps.length}</span></p><progress class="progress-track" value="${count}" max="${data.steps.length}" aria-label="Progreso Dinahosting"></progress><p>Se conserva en el servidor hasta reiniciarlo</p></div></section>
-  <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge">${step.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${data.steps.length}</div><h2>${escape(step.title)}</h2><p class="detail-description">${escape(step.description)}</p>${renderStepOperations(step.operations, escape)}${step.checks.map((check) => `<div class="check-row">${icon(step.completed && !step.completed.skipped ? 'check' : 'info')}${escape(check)}<span class="badge">${step.completed ? (step.completed.skipped ? 'omitido' : step.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}<div class="command-block"><div class="command-label">OPERACIÓN DEL ASISTENTE · REAL</div><code>${escape(step.command)}</code></div>${blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}${data.progress && busy() ? `<p role="status">${data.process === 'uninstall' ? 'Entradas eliminadas' : 'Archivos'}: ${data.progress.done} / ${data.progress.total}</p>` : ''}<div class="detail-actions">${next ? `<button class="button primary" data-dinahosting-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}${action(step.id === 'remove' && !data.removal?.usable ? 'retry-removal' : 'run', busy() ? 'Operación en curso…' : step.id === 'remove' && !data.removal?.usable ? 'Volver a enumerar para reintentar' : step.completed ? 'Repetir paso' : step.manual ? 'Revisar y confirmar' : 'Ejecutar este paso', step.manual ? 'check' : 'play', blocked || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment, !step.completed)}${action('skip', 'Saltar paso', 'chevron', Boolean(step.completed?.skipped))}</div></div></section></div>${data.process === 'uninstall' ? removalView() : ['compare', 'maintenance', 'upload'].includes(selectedStep) ? comparisonView() : ''}`;
+  <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge">${step.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(index + 1).padStart(2, '0')} / ${data.steps.length}</div><h2>${escape(step.title)}</h2><p class="detail-description">${escape(step.description)}</p>${renderStepOperations(step.operations, escape)}${step.checks.map((check) => `<div class="check-row">${icon(step.completed && !step.completed.skipped ? 'check' : 'info')}${escape(check)}<span class="badge">${step.completed ? (step.completed.skipped ? 'omitido' : step.completed.manual ? 'manual' : 'correcto') : 'por comprobar'}</span></div>`).join('')}<div class="command-block"><div class="command-label">OPERACIÓN DEL ASISTENTE · REAL</div><code>${escape(step.command)}</code></div>${blocked ? '<div class="notice">Completa los pasos anteriores para habilitar este paso.</div>' : ''}${data.progress && busy() ? `<p role="status">${data.process === 'uninstall' ? 'Entradas procesadas' : 'Archivos'}: ${data.progress.done} / ${data.progress.total}${data.process === 'uninstall' ? ` · ${data.progress.deleted ?? 0} eliminadas · ${data.progress.failed ?? 0} no eliminadas` : ''}</p>` : ''}<div class="detail-actions">${next ? `<button class="button primary" data-dinahosting-step="${next.id}" ${busy() ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}${action(step.id === 'remove' && !data.removal?.usable ? 'retry-removal' : 'run', busy() ? 'Operación en curso…' : step.id === 'remove' && !data.removal?.usable ? 'Volver a enumerar para reintentar' : step.completed ? 'Repetir paso' : step.manual ? 'Revisar y confirmar' : 'Ejecutar este paso', step.manual ? 'check' : 'play', blocked || Boolean(data.checkout.error) || data.checkout.branch === '(HEAD separado)' || (data.checkout.branch === 'main' ? 'main' : 'dev') !== target()?.environment, !step.completed)}${action('skip', 'Saltar paso', 'chevron', Boolean(step.completed?.skipped))}</div></div></section></div>${data.process === 'uninstall' ? removalView() : ['compare', 'maintenance', 'upload'].includes(selectedStep) ? comparisonView() : ''}`;
 }
 export function renderDinahosting(nextView: string) {
   view = nextView;
@@ -356,7 +374,12 @@ export function renderDinahosting(nextView: string) {
             .join('')}</tbody></table>`
         : '<div class="empty-state">Todavía no has ejecutado pasos.</div>'
     }</section>`;
-  else content = processView();
+  else {
+    content = processView();
+    const cleanup = data.runtimeCleanup;
+    if (cleanup)
+      content += `<section class="panel"><div class="panel-heading"><span>Limpieza de runtimes obsoletos</span><span>${cleanup.removed.length} eliminados · ${cleanup.remaining.length} pendientes</span></div><p>Generación conservada: <code>${escape(cleanup.kept)}</code></p>${!cleanup.verified ? '<p class="notice">No se pudo verificar el inventario final. Repite el paso al recuperar la conexión.</p>' : ''}<ul>${cleanup.remaining.map((entry) => `<li><code>${escape(entry.path)}</code> · ${escape(entry.error)}</li>`).join('')}</ul></section>`;
+  }
   return (
     heading +
     (profileError ? `<p class="notice production" role="alert">${escape(profileError)}</p>` : '') +
@@ -371,20 +394,8 @@ export function renderDinahosting(nextView: string) {
     content
   );
 }
-export function dinahostingConsole(tab: string) {
-  if (tab === 'output') return '<div id="local-terminal" aria-label="Terminal Dinahosting"></div>';
-  const rows =
-    tab === 'checks'
-      ? data?.steps.map(
-          (s) =>
-            `${s.completed?.skipped ? '↷' : s.completed ? '✓' : '·'} ${s.title}: ${s.completed ? (s.completed.skipped ? 'omitido por el usuario' : s.completed.manual ? 'manual' : 'completado') : 'pendiente'}`,
-        )
-      : data?.history.map((j) => `${j.step}: ${j.status}`);
-  return (
-    rows
-      ?.map((text) => `<div class="log-line"><span class="log-text">${escape(text)}</span></div>`)
-      .join('') || '<div class="empty-state">Sin actividad.</div>'
-  );
+export function dinahostingConsole() {
+  return '<div id="local-terminal" aria-label="Terminal Dinahosting"></div>';
 }
 export function mountDinahostingTerminal() {
   mountTerminal(data?.terminal);

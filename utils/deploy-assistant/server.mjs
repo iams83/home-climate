@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile, lstat } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import { randomBytes, timingSafeEqual, randomUUID } from 'node:crypto';
+import { randomBytes, timingSafeEqual, randomUUID, randomInt } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { posix } from 'node:path';
@@ -404,7 +404,11 @@ export function createAssistantServer(options = {}) {
                 'La generación del runtime requiere Local o Dinahosting con provider: file. La publicación AWS sigue pendiente.',
                 400,
               );
-            const generation = randomUUID();
+            const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+            const generation =
+              body.destination === 'dinahosting'
+                ? Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join('')
+                : randomUUID();
             const generated = await runtimeConfiguration.effective(body.destination, state, {
               deploymentId: generation,
             });

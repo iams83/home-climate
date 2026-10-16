@@ -751,16 +751,13 @@ h2 {
   padding: 0 19px;
   gap: 24px;
 }
-.terminal-tab {
+.terminal-title {
+  display: flex;
+  align-items: center;
   font-size: 10px;
-  color: #91a0b5;
-  height: 36px;
-  border-bottom: 1px solid transparent;
-  letter-spacing: 0.4px;
-}
-.terminal-tab.active {
   color: #d8e1ef;
-  border-color: var(--accent);
+  height: 36px;
+  letter-spacing: 0.4px;
 }
 .terminal-tools {
   margin-left: auto;

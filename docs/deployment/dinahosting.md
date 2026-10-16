@@ -2,7 +2,7 @@
 
 [Índice](README.md) · [Contrato y diagnóstico](../dinahosting.md)
 
-Flujo: **preparar hosting → ejecutar plan del launcher → reiniciar en el panel → aceptar**. El bundle se compila localmente y no requiere instalar dependencias en el servidor.
+Flujo: **preparar hosting → publicar con el launcher → reiniciar en el panel → aceptar → limpiar runtimes si es Actualización**. El bundle se compila localmente y no requiere instalar dependencias en el servidor.
 
 ## Preparación del hosting — una vez por entorno
 
@@ -16,7 +16,7 @@ Flujo: **preparar hosting → ejecutar plan del launcher → reiniciar en el pan
 ## Primera publicación y cada actualización
 
 - [ ] Arrancar el [launcher](../../utils/deploy-assistant/README.md#arranque), desbloquear el almacén unificado e introducir/guardar sus referencias pendientes. Los [nombres preparados](../dinahosting.md#montajes-preparados) son referencias, no valores.
-- [ ] Seleccionar la rama: main → main, otra rama con nombre → dev. Guardar YAML, revisar la huella SSH por un canal de confianza y aplicar **Dinahosting → Configuración**. Preferir un commit limpio para una publicación reproducible.
+- [ ] Seleccionar la rama: main → main, otra rama con nombre → dev. En **Dinahosting → Configuración**, seleccionar el YAML privado con **Aplicar selección de ficheros** y guardar borradores. Configurar `infrastructure.sftp` con la huella SSH contrastada; si Proceso lo solicita, pulsar **Aplicar acceso SFTP**. Preferir un commit limpio para una publicación reproducible.
 - [ ] Elegir **Primera instalación** o **Actualización** y **Ejecutar plan**. El primer paso comprueba Git: si está limpio continúa automáticamente; si hay cambios, pregunta si se acepta continuar con una versión que podría no ser trazable. Cancelar detiene el avance. La primera instalación incluye dependencias locales; ambos planes construyen/prueban `release/node`, validan y generan runtime con un nuevo ID/clave. Incluye pruebas de release, no toda la suite `npm run check`.
 - [ ] Revisar **Plan de subida**: archivos nuevos/distintos se crean/reemplazan y los iguales/adicionales se conservan. Se envía el contenido de `release/node/`, sin añadir un nivel de directorio; el almacén maestro, datos y claves quedan fuera del bundle.
 - [ ] Detener la aplicación o activar mantenimiento antes de confirmar **Subir el paquete por SFTP**. La copia no es atómica. Esperar verificación de hashes, incluido snapshot/sobre de la nueva generación. Si falla, mantener el sitio detenido, corregir y repetir comparación/subida.
@@ -36,16 +36,17 @@ Para construir fuera del launcher, seguir el [contrato de identidad](README.md#r
 - [ ] Comprobar 403/404 para fuentes/configuración, `start.cjs`, metadatos del paquete, `swagger-ui/` físico, `.htaccess`, snapshot, sobre, clave y `.local/diagnostics/{auth,health}.log`. El launcher lo verifica sin leer sus cuerpos e indica la ruta/HTTP que falla. Si Apache sirve archivos existentes, reaplicar **Configurar Passenger automáticamente** con el launcher actualizado. Swagger permanece accesible a través de `/api/docs`.
 - [ ] Probar Google, nota, fichero y HMAC; reiniciar y verificar persistencia, sesión, logout/nuevo login y aislamiento dev/main. Si falla antes de Google, seguir [diagnóstico](../dinahosting.md#login-antes-de-llegar-a-google).
 - [ ] Comprobar SQL/TLS, limpieza de caducados y copias/restauración. Registrar resultados reales en [estado](../estado.md).
-- [ ] Para recuperar, mantener el sitio detenido y restaurar juntos paquete, snapshot y clave anteriores mediante SFTP externo; reiniciar y ejecutar smoke de esa revisión. El launcher solo publica el checkout actual.
+- [ ] Para recuperar, mantener Passenger detenido y restaurar desde una copia externa el paquete, snapshot, sobre y clave de la misma generación, junto a su selección en `.htaccess`; reiniciar y ejecutar smoke de esa revisión. El launcher solo publica el checkout actual. [Procedimiento y límites](../dinahosting.md#actualización-y-comprobación-real).
 
-Los datos y generaciones no se borran al publicar. La limpieza de assets antiguos, montajes heredados o generaciones es manual, después de validar publicación y recuperación.
+- [ ] Solo en **Actualización**, completar **Eliminar runtimes obsoletos** después de reinicio, smoke y aceptación sin omisiones. Revisar generación conservada y pendientes; repetir si hace falta. Las copias de recuperación deben estar fuera de `.local/runtime` antes de este paso. [Alcance de la limpieza](../dinahosting.md#limpieza-de-runtimes-tras-actualizar). Primera instalación y Test no la ejecutan; assets y datos externos se limpian manualmente.
 
 ## Desinstalación completa de una instalación
 
 - [ ] Seleccionar la rama/entorno y aplicar el acceso SFTP. Elegir **Desinstalación** en Proceso y revisar host y carpeta exclusiva de esa instalación.
 - [ ] Detener Passenger desde el panel y conservar las copias necesarias del contenido y de SQL fuera de la carpeta que se va a vaciar. Confirmar la tarea manual.
-- [ ] Conectar y ejecutar **Enumerar todo el contenido SFTP**; revisar toda la lista, incluidos ocultos, datos, sobres y claves remotos. El inventario no descarga contenidos.
-- [ ] Abrir **Borrar el contenido SFTP**, revisar host, entorno, raíz y lista, y confirmar el borrado irreversible. Esperar a que termine cada eliminación y a la verificación de carpeta vacía. Ante fallo, mantener Passenger detenido, pulsar **Volver a enumerar para reintentar** y confirmar solo los restos. Revisar la ruta y el código del error; si indica permisos, revisar el acceso del usuario SFTP a la carpeta padre con el hosting.
+- [ ] Conectar y ejecutar **Bloquear acceso HTTP**: reemplaza todo el `.htaccess` raíz por reglas de denegación y verifica contenido/permisos. Confirmar que Apache las aplica; mantener Passenger detenido.
+- [ ] Ejecutar **Enumerar todo el contenido SFTP**; revisar toda la lista, incluidos ocultos, datos, sobres y claves remotos. El inventario no descarga contenidos.
+- [ ] Abrir **Borrar el contenido SFTP**, revisar host, entorno, raíz y lista, y confirmar el borrado irreversible. Si falla una entrada, esperar a que termine con las demás y revisar **Pendientes de borrar**, con rutas y motivos. Las carpetas con hijos y sus protecciones `.htaccess` se conservan. Una lista no verificada requiere recuperar la conexión y consultar de nuevo. Mantener Passenger detenido, pulsar **Volver a enumerar para reintentar** y confirmar solo los restos. Revisar la ruta y el código del error; si indica permisos, revisar el acceso del usuario SFTP a la carpeta padre con el hosting. Solo dar por terminado el borrado cuando se verifique la carpeta vacía.
 - [ ] Seguir **Retirar los recursos del panel**: borrar la aplicación y carpeta vacía, SQL y su usuario exclusivos, revisar dominio/DNS/TLS, acceso SFTP y retorno Google; retirar manualmente datos externos y entradas locales que ya no se necesiten. Conservar recursos compartidos y copias elegidas. Confirmar el último paso.
 
 Consultar [el alcance y los límites](../dinahosting.md#desinstalación). SFTP solo vacía su carpeta seleccionada; no elimina la base de datos ni otros recursos del panel. La operación se realiza por separado para dev y main.

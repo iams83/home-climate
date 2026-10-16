@@ -18,7 +18,7 @@ Trabaja en este repositorio. El objetivo es una plantilla reutilizable que termi
 - Servicios seleccionables por YAML, sin fallback silencioso. Cambiar `provider` reemplaza su bloque completo.
 - Identidad por `issuer + sub`; sesión en el repositorio de documentos (NoSQL o tabla InnoDB del proveedor `mysql`). Preserva caducidad, consumo atómico de estado OAuth, revisión condicional y comprobación de Origin/CSRF en escrituras.
 - UI y API comparten origen. API en `/api` o `<basePath>/api`; errores API JSON y sin caché en CloudFront. Swagger y sus assets son la excepción HTML/estática explícita dentro de la API.
-- Configuración versionada sin valores secretos; catálogo sin secretos y ligado a proyecto/entorno/destino. El frontend solo recibe la proyección pública.
+- Configuración versionada sin valores secretos; catálogo exclusivo de AWS, sin secretos y ligado a proyecto/entorno/destino. Local/Dinahosting configuran sus recursos por YAML. El frontend solo recibe la proyección pública.
 - No añadas credenciales de prueba ni login ficticio a la aplicación. Las simulaciones pertenecen a las pruebas.
 
 ## Ficheros de secretos

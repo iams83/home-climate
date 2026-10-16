@@ -6,6 +6,8 @@ Por defecto: destino **local**, entorno inferido de Git (**main → main; otras 
 
 Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor-local): instalar/actualizar genera `runtime.yaml` y un subconjunto cifrado en `.local/<entorno>/local/deployments/<UUID>/` y deja el sistema apagado. La cabecera reutiliza esa generación al arrancar; cada arranque, incluido el forzado, exige estos archivos y el almacén unificado desbloqueado. El checklist siguiente utiliza terminal. En ambos casos, smoke y aceptación se realizan con el servidor encendido.
 
+Con el launcher: **Local → Configuración → Aplicar selección de ficheros** selecciona el YAML privado; **Guardar borradores** guarda las capas. Después, **Proceso → Primera instalación/Actualización → Ejecutar plan** genera el runtime y prepara el build. Encender **Servidor local** y completar las comprobaciones del proceso. No hace falta una generación separada desde Configuración; Test de Local también incluye su paso de generación.
+
 El primer paso del asistente comprueba si Git está limpio: continúa automáticamente si lo está y, si hay cambios, solicita confirmar que se acepta desplegar una versión que podría no ser trazable. Cancelar conserva el plan sin avanzar. Antes de usar los comandos de terminal, revisa también `git status --short`.
 
 Para ejecutar desde terminal una generación preparada por el launcher, selecciona `WEB_TEMPLATE_RUNTIME_CONFIG` con su ruta `runtime.yaml` y proporciona privadamente la contraseña de esa generación mediante la variable `keyEnv` indicada. La contraseña está en `launcher.runtime.local.<entorno>.<UUID>.password` del almacén unificado. No utilices la contraseña maestra para abrir el sobre del servidor. Conserva el entorno y la revisión del build.

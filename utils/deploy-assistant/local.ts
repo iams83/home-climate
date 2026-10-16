@@ -1,6 +1,6 @@
 import { renderRuntimeConfiguration, hasUnsavedConfiguration } from './configuration.js';
 import { prepareRuntime, activateLocalRuntime } from './runtime-export.js';
-import { renderDeploymentConfiguration, deploymentProfile } from './deployment.js';
+import { deploymentProfile } from './deployment.js';
 import { setupTerminal, mountTerminal, clearTerminal, type TerminalStream } from './terminal.js';
 import { renderLocalVault } from './vault.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
@@ -143,7 +143,6 @@ let redraw: () => void = () => {};
 let icon: (name: string) => string = () => '';
 let escape: (value: string) => string = (value) => value;
 let isLocal: () => boolean = () => false;
-const cleared = new Set<string>();
 const processLabels: Record<string, string> = {
   test: 'Test',
   install: 'Primera instalación',
@@ -384,12 +383,7 @@ function configView() {
     (data?.runtimeGeneration
       ? `<section class="panel"><div class="panel-heading"><span>Runtime local seleccionado</span><span class="badge">${data.runtimeGeneration.count} secretos</span></div><div class="detail-body"><p>Resultado efectivo: <code>${escape(data.runtimeGeneration.runtimeFile)}</code></p><p>Sobre del servidor: <code>${escape(data.runtimeGeneration.secretFile)}</code></p><p>Encender y apagar reutiliza esta generación. Los cambios en configuración o secretos se aplican al generar otra.</p></div></section>`
       : '') +
-    renderRuntimeConfiguration('local', Boolean(busy()) || Boolean(data?.application.running)) +
-    renderDeploymentConfiguration(
-      'local',
-      {},
-      Boolean(busy()) || Boolean(data?.application.running),
-    )
+    renderRuntimeConfiguration('local', Boolean(busy()) || Boolean(data?.application.running))
   );
 }
 function verificationView() {
@@ -426,36 +420,10 @@ export function renderLocal(view: string) {
     (view === 'process' && data?.process !== 'test' ? verificationView() : '')
   );
 }
-export function localConsole(tab: string) {
-  if (tab === 'output')
-    return '<div id="local-terminal" aria-label="Terminal de salida local"></div>';
-  const logs =
-    tab === 'checks'
-      ? data?.steps.map((s) => ({
-          time: '',
-          text: `${s.completed?.skipped ? '↷' : s.completed ? '✓' : '·'} ${s.title}: ${s.completed ? (s.completed.skipped ? 'omitido por el usuario' : s.completed.manual ? 'confirmación del usuario' : 'completado') : 'pendiente'}`,
-          kind: s.completed?.skipped ? 'warn' : s.completed ? 'success' : '',
-        }))
-      : tab === 'activity'
-        ? data?.history.map((job) => ({
-            time: new Date(job.startedAt).toLocaleTimeString('es-ES'),
-            text: `${job.step}: ${job.status}${job.error ? ' · ' + job.error : ''}`,
-            kind: job.status === 'failed' ? 'warn' : '',
-          }))
-        : data?.logs;
-  return (
-    (logs || [])
-      .filter((l) => !cleared.has(l.time + l.text))
-      .map(
-        (l) =>
-          `<div class="log-line"><span class="log-time">${escape(l.time)}</span><span class="log-text ${escape(l.kind)}">${escape(l.text)}</span></div>`,
-      )
-      .join('') ||
-    '<div class="log-line"><span class="log-text">Sin salida. Ejecuta un paso para ver su resultado.</span></div>'
-  );
+export function localConsole() {
+  return '<div id="local-terminal" aria-label="Terminal de salida local"></div>';
 }
 export function clearLocalConsole() {
-  for (const l of data?.logs || []) cleared.add(l.time + l.text);
   clearTerminal(data?.terminal);
 }
 export function mountLocalTerminal() {

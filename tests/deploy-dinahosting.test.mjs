@@ -27,6 +27,7 @@ import {
 import {
   configurePassenger,
   verifyProtectedPaths,
+  blockDirectoryHttp,
 } from '../utils/deploy-assistant/passenger-runtime.mjs';
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
 import {
@@ -262,8 +263,139 @@ async function uninstallInventory(controller) {
   await run(controller, 'prepare');
   await run(controller, 'retire', { confirmation: 'confirmed' });
   await run(controller, 'connect');
+  await run(controller, 'block-http');
   return run(controller, 'inventory');
 }
+
+test('Desinstalación: bloquea toda la carpeta antes de enumerar y rechaza borrar si el bloqueo cambia o se omite', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  memory.files.set('/app/dev/.htaccess', Buffer.from('Require all granted\nSetEnv OLD value\n'));
+  const inventory = await uninstallInventory(controller);
+  const text = memory.files.get('/app/dev/.htaccess').toString();
+  assert.match(text, /Require all denied/);
+  assert.match(text, /RewriteRule \^ - \[F,END\]/);
+  assert.doesNotMatch(text, /OLD|granted/);
+  assert.equal(memory.modes.get('/app/dev/.htaccess'), 0o644);
+  const ids = inventory.steps.map((entry) => entry.id);
+  assert.ok(ids.indexOf('block-http') < ids.indexOf('inventory'));
+  memory.files.set('/app/dev/.htaccess', Buffer.from('Require all granted\n'));
+  controller.launch('remove', { plan: inventory.removal.id, confirmation: 'confirmed' });
+  const failed = await settle(controller);
+  assert.equal(failed.job.status, 'failed');
+  assert.match(failed.job.error, /bloqueo HTTP/);
+  assert.deepEqual(memory.removals, []);
+  controller.select({ process: 'uninstall' });
+  for (const id of (await controller.snapshot()).steps.map((entry) => entry.id)) {
+    if (id === 'remove') break;
+    await controller.skip(id);
+  }
+  controller.launch('remove', { plan: 'missing', confirmation: 'confirmed' });
+  assert.equal((await settle(controller)).job.status, 'failed');
+  assert.deepEqual(memory.removals, []);
+});
+
+test('Bloqueo HTTP: fallo de reemplazo atómico conserva el original y no habilita el borrado', async () => {
+  const memory = memorySftp();
+  memory.files.set('/app/dev/.htaccess', Buffer.from('original\n'));
+  memory.client.posixRename = async () => {
+    throw Error('fixture-private-message');
+  };
+  await assert.rejects(blockDirectoryHttp(memory.client, settings), /atómicamente/);
+  assert.equal(memory.files.get('/app/dev/.htaccess').toString(), 'original\n');
+  assert.ok(![...memory.files.keys()].some((path) => path.includes('.htaccess.runtime-')));
+});
+
+async function publishedUpdate(t) {
+  const f = await controllerFixture(t, { branchManaged: true });
+  f.controller.select({ process: 'update' });
+  const generation = 'New12345',
+    directory = '/app/dev/.local/runtime/' + generation;
+  f.controller.stageRuntime({
+    generation,
+    environment: 'dev',
+    destination: 'dinahosting',
+    runtimeFile: directory + '/runtime.yaml',
+    secretFile: directory + '/secrets.enc.json',
+    keyEnv: 'FIXTURE_KEY',
+    yaml: 'configuration:\n  demo:\n    signingSecret: ${secret.demo.signingKey}\n',
+    encoded: encryptSecrets({ 'demo.signingKey': 'fixture-value' }, 'fixture-generation-key-16'),
+  });
+  for (const step of [
+    'prepare',
+    'build',
+    'config',
+    'runtime',
+    'hosting',
+    'connect',
+    'compare',
+    'maintenance',
+  ])
+    await run(f.controller, step, { confirmation: 'confirmed' });
+  const comparison = (await f.controller.snapshot()).comparison;
+  await run(f.controller, 'upload', { confirmation: 'confirmed', plan: comparison.id });
+  await run(f.controller, 'passenger', { generation, password: 'fixture-generation-key-16' });
+  for (const step of ['restart', 'smoke', 'accept'])
+    await run(f.controller, step, { confirmation: 'confirmed' });
+  return { ...f, generation, directory };
+}
+
+test('Actualizar: limpieza final conserva la generación publicada y elimina carpetas cortas y UUID sin leer secretos', async (t) => {
+  const f = await publishedUpdate(t);
+  const base = '/app/dev/.local/runtime';
+  for (const name of ['Old12345', '6c38a2ee-f0b0-4ea0-b6d9-662aefb77700']) {
+    await f.memory.client.mkdir(base + '/' + name);
+    f.memory.files.set(base + '/' + name + '/secrets.enc.json', Buffer.from('fixture-never-read'));
+  }
+  f.memory.files.set('/app/dev/.local/keep.txt', Buffer.from('keep'));
+  f.memory.links.add(base + '/outside-link');
+  f.memory.reads.length = 0;
+  const state = await run(f.controller, 'prune-runtime');
+  assert.equal(state.steps.at(-1).id, 'prune-runtime');
+  assert.equal(state.runtimeCleanup.removed.length, 2);
+  assert.deepEqual(state.runtimeCleanup.remaining, []);
+  assert.ok(f.memory.files.has(f.directory + '/passenger-key.json'));
+  assert.ok(f.memory.files.has(f.directory + '/runtime.yaml'));
+  assert.ok(f.memory.files.has(f.directory + '/secrets.enc.json'));
+  assert.ok(f.memory.files.has('/app/dev/.local/keep.txt'));
+  assert.ok(f.memory.links.has(base + '/outside-link'));
+  assert.ok(f.memory.reads.every((path) => path === '/app/dev/.htaccess'));
+  assert.doesNotMatch(JSON.stringify(state), /fixture-never-read|fixture-generation-key-16/);
+});
+
+test('Actualizar: limpieza no actúa con aceptación omitida ni selección Passenger distinta y muestra fallos parciales', async (t) => {
+  const f = await publishedUpdate(t);
+  const base = '/app/dev/.local/runtime';
+  for (const name of ['Fail1234', 'Good1234']) {
+    await f.memory.client.mkdir(base + '/' + name);
+    f.memory.files.set(base + '/' + name + '/secrets.enc.json', Buffer.from('fixture'));
+  }
+  await f.controller.skip('accept');
+  f.controller.launch('prune-runtime');
+  assert.equal((await settle(f.controller)).job.status, 'failed');
+  assert.ok(f.memory.files.has(base + '/Good1234/secrets.enc.json'));
+  await run(f.controller, 'accept', { confirmation: 'confirmed' });
+  const htaccess = f.memory.files.get('/app/dev/.htaccess');
+  f.memory.files.set('/app/dev/.htaccess', Buffer.from('Require all denied\n'));
+  f.controller.launch('prune-runtime');
+  assert.equal((await settle(f.controller)).job.status, 'failed');
+  f.memory.files.set('/app/dev/.htaccess', htaccess);
+  const remove = f.memory.client.delete;
+  f.memory.client.delete = async (path) => {
+    if (path.includes('/Fail1234/'))
+      throw Object.assign(Error('fixture-private-error'), { code: 3 });
+    return remove(path);
+  };
+  f.controller.launch('prune-runtime');
+  const state = await settle(f.controller);
+  assert.equal(state.job.status, 'failed');
+  assert.deepEqual(
+    state.runtimeCleanup.remaining.map((entry) => entry.path),
+    ['Fail1234'],
+  );
+  assert.ok(!f.memory.dirs.has(base + '/Good1234'));
+  assert.ok(f.memory.files.has(f.directory + '/runtime.yaml'));
+  assert.doesNotMatch(JSON.stringify(state), /fixture-private-error/);
+});
 
 test('Dinahosting: Git limpio abre instalación y actualización sin confirmar; test y retirada no cambian', async (t) => {
   const { controller, calls } = await controllerFixture(t);
@@ -346,7 +478,10 @@ test('Dinahosting: Saltar paso recorre todos los planes sin build, SFTP ni acred
     }
   }
   assert.equal(calls.length, 0);
-  assert.deepEqual(memory.reads, []);
+  assert.ok(
+    memory.reads.every((path) => /\/\.htaccess(?:\.runtime-.*)?$/.test(path)),
+    'No se leen sobres ni claves',
+  );
   assert.deepEqual(memory.writes, []);
   assert.deepEqual(memory.removals, []);
   assert.match(
@@ -416,7 +551,10 @@ for (const environment of ['dev', 'main'])
     );
     assert.ok(inventory.removal.entries.some((entry) => entry.type === 'link'));
     assert.doesNotMatch(JSON.stringify(inventory), /fictional-private-never-read/);
-    assert.deepEqual(memory.reads, []);
+    assert.ok(
+      memory.reads.every((path) => /\/\.htaccess(?:\.runtime-.*)?$/.test(path)),
+      'No se leen sobres ni claves',
+    );
     assert.deepEqual(memory.removals, []);
     controller.launch('remove', { plan: inventory.removal.id });
     assert.match((await settle(controller)).job.error, /confirma/);
@@ -435,7 +573,10 @@ for (const environment of ['dev', 'main'])
     assert.equal(memory.removals.at(-1).path, root + '/.htaccess');
     assert.ok(memory.dirs.has(root), 'La carpeta raíz se conserva');
     assert.equal(memory.files.get('/app/other/untouched.txt').toString(), 'keep sibling');
-    assert.deepEqual(memory.reads, []);
+    assert.ok(
+      memory.reads.every((path) => /\/\.htaccess(?:\.runtime-.*)?$/.test(path)),
+      'No se leen sobres ni claves',
+    );
     assert.equal(invalidated, 1);
     assert.match(
       done.steps.find((step) => step.id === 'cleanup').description,
@@ -462,7 +603,7 @@ test('Desinstalación: los cambios de metadatos invalidan la confirmación sin b
   await run(controller, 'remove', { plan: state.removal.id, confirmation: 'confirmed' });
 });
 
-test('Desinstalación: fallo parcial conserva el progreso, se detiene y permite revisar y confirmar los restos', async (t) => {
+test('Desinstalación: fallo de un fichero continúa con los demás y enumera los restos al terminar', async (t) => {
   const { controller, memory } = await controllerFixture(t);
   for (const file of ['a.txt', 'b.txt', 'c.txt'])
     memory.files.set('/app/dev/' + file, Buffer.from(file));
@@ -475,16 +616,26 @@ test('Desinstalación: fallo parcial conserva el progreso, se detiene y permite 
   controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
   const failed = await settle(controller);
   assert.equal(failed.job.status, 'failed');
-  assert.equal(failed.progress.done, 1);
+  assert.equal(failed.progress.done, 4);
+  assert.equal(failed.progress.deleted, 2);
+  assert.equal(failed.progress.failed, 2);
   assert.equal(failed.removal.entries[0].deleted, true);
-  assert.equal(memory.removals.length, 1);
-  assert.ok(memory.files.has('/app/dev/c.txt'));
+  assert.equal(memory.removals.length, 2);
+  assert.ok(!memory.files.has('/app/dev/c.txt'));
+  assert.equal(failed.removal.remainingVerified, true);
+  assert.deepEqual(
+    failed.removal.remaining.map((entry) => entry.path),
+    ['b.txt', '.htaccess'],
+  );
+  assert.match(failed.removal.remaining[0].error, /SFTP_ERROR/);
+  assert.match(failed.logs.map((entry) => entry.text).join('\n'), /Pendiente de borrar: b.txt/);
+  assert.match(failed.job.error, /Quedan 2 entradas/);
   assert.doesNotMatch(JSON.stringify(failed), /fixture-sensitive-failure/);
   memory.client.delete = remove;
   const second = await run(controller, 'inventory');
   assert.deepEqual(
     second.removal.entries.map((entry) => entry.path),
-    ['b.txt', 'c.txt'],
+    ['b.txt', '.htaccess'],
   );
   await run(controller, 'remove', { plan: second.removal.id, confirmation: 'confirmed' });
 });
@@ -513,6 +664,128 @@ test('Desinstalación: diagnóstico identifica ruta y códigos SFTP permitidos s
     });
     assert.deepEqual(memory.removals, []);
   }
+});
+
+test('Desinstalación: varios fallos no impiden otros borrados y conservan las protecciones de los restos', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  await memory.client.mkdir('/app/dev/.local');
+  await memory.client.mkdir('/app/dev/locked-dir');
+  for (const path of [
+    'a-denied.txt',
+    '.local/private.txt',
+    '.local/.htaccess',
+    '.htaccess',
+    'z-good.txt',
+  ])
+    memory.files.set('/app/dev/' + path, Buffer.from('fixture'));
+  const inventory = await uninstallInventory(controller);
+  const remove = memory.client.delete;
+  memory.client.delete = async (path) => {
+    if (path.endsWith('/a-denied.txt') || path.endsWith('/private.txt'))
+      throw Object.assign(Error('fixture-sensitive-server-message'), { code: 3 });
+    return remove(path);
+  };
+  memory.client.rmdir = async () => {
+    throw Object.assign(Error('fixture-sensitive-rmdir'), { code: 4 });
+  };
+  controller.launch('remove', { plan: inventory.removal.id, confirmation: 'confirmed' });
+  const result = await settle(controller);
+  assert.equal(result.job.status, 'failed');
+  assert.equal(result.progress.done, inventory.removal.entries.length);
+  assert.equal(result.progress.deleted, 1);
+  assert.ok(!memory.files.has('/app/dev/z-good.txt'));
+  assert.deepEqual(
+    result.removal.remaining.map((entry) => entry.path),
+    ['.local/private.txt', '.local/.htaccess', '.local', 'a-denied.txt', 'locked-dir', '.htaccess'],
+  );
+  assert.ok(memory.files.has('/app/dev/.htaccess'));
+  assert.ok(memory.files.has('/app/dev/.local/.htaccess'));
+  assert.ok(result.removal.remaining.every((entry) => entry.error));
+  assert.match(
+    result.removal.remaining.find((entry) => entry.path === 'locked-dir').error,
+    /SFTP_FAILURE/,
+  );
+  assert.match(
+    result.removal.remaining.find((entry) => entry.path === '.htaccess').error,
+    /protección/,
+  );
+  assert.doesNotMatch(JSON.stringify(result), /fixture-sensitive/);
+  assert.ok(
+    memory.reads.every((path) => /\/\.htaccess(?:\.runtime-.*)?$/.test(path)),
+    'No se leen sobres ni claves',
+  );
+  assert.equal(result.steps.find((step) => step.id === 'remove').completed, null);
+  const { ui } = await dinahostingUI(result);
+  const html = ui.renderDinahosting('process');
+  assert.match(html, /Pendientes de borrar: 6/);
+  assert.match(html, /SFTP_PERMISSION_DENIED/);
+  assert.match(html, /locked-dir/);
+});
+
+test('Desinstalación: si falla la consulta final muestra pendientes sin confirmar y no acredita carpeta vacía', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  memory.files.set('/app/dev/a.txt', Buffer.from('fixture'));
+  const inventory = await uninstallInventory(controller);
+  memory.client.delete = async () => {
+    memory.client.list = async () => {
+      throw Object.assign(Error('fixture-sensitive-connection'), { code: 7 });
+    };
+    throw Object.assign(Error('fixture-sensitive-delete'), { code: 3 });
+  };
+  controller.launch('remove', { plan: inventory.removal.id, confirmation: 'confirmed' });
+  const result = await settle(controller);
+  assert.equal(result.job.status, 'failed');
+  assert.equal(result.removal.remainingVerified, false);
+  assert.deepEqual(
+    result.removal.remaining.map((entry) => entry.path),
+    ['a.txt', '.htaccess'],
+  );
+  assert.match(result.job.error, /No se pudo verificar/);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-sensitive/);
+  const { ui } = await dinahostingUI(result);
+  assert.match(ui.renderDinahosting('process'), /No se pudo verificar el inventario final/);
+});
+
+test('Desinstalación: el resumen final incluye archivos nuevos y no los borra sin confirmar', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  memory.files.set('/app/dev/a.txt', Buffer.from('fixture'));
+  const inventory = await uninstallInventory(controller);
+  const remove = memory.client.delete;
+  memory.client.delete = async (path) => {
+    await remove(path);
+    memory.files.set('/app/dev/new.txt', Buffer.from('fixture-new'));
+  };
+  controller.launch('remove', { plan: inventory.removal.id, confirmation: 'confirmed' });
+  const result = await settle(controller);
+  assert.equal(result.job.status, 'failed');
+  assert.equal(result.removal.remainingVerified, true);
+  assert.deepEqual(
+    result.removal.remaining.map((entry) => entry.path),
+    ['new.txt', '.htaccess'],
+  );
+  assert.ok(memory.files.has('/app/dev/new.txt'));
+  assert.equal(result.removal.entries[0].deleted, true);
+});
+
+test('Desinstalación: una respuesta de borrado ambigua se resuelve con el inventario final', async (t) => {
+  const { controller, memory } = await controllerFixture(t);
+  memory.files.set('/app/dev/a.txt', Buffer.from('fixture'));
+  const inventory = await uninstallInventory(controller);
+  const remove = memory.client.delete;
+  memory.client.delete = async (path) => {
+    await remove(path);
+    throw Object.assign(Error('fixture-sensitive-reply'), { code: 4 });
+  };
+  const result = await run(controller, 'remove', {
+    plan: inventory.removal.id,
+    confirmation: 'confirmed',
+  });
+  assert.equal(result.removal.remainingVerified, true);
+  assert.deepEqual(result.removal.remaining, []);
+  assert.equal(result.removal.entries[0].deleted, true);
+  assert.equal(result.progress.deleted, 2);
+  assert.equal(result.progress.failed, 0);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-sensitive/);
 });
 
 test('Desinstalación: rechaza raíces genéricas, solapamiento, enlaces en ancestros y nombres que salen del destino', async (t) => {
@@ -552,7 +825,10 @@ test('Desinstalación: rechaza raíces genéricas, solapamiento, enlaces en ance
     await assert.rejects(inventoryRemoval(memory.client, '/app/dev'), /nombre remoto/);
     memory.client.list = list;
   }
-  assert.deepEqual(memory.reads, []);
+  assert.ok(
+    memory.reads.every((path) => /\/\.htaccess(?:\.runtime-.*)?$/.test(path)),
+    'No se leen sobres ni claves',
+  );
 });
 
 test('Desinstalación: cambios durante el borrado no siguen enlaces ni borran entradas añadidas sin confirmar', async () => {
@@ -583,21 +859,30 @@ test('Desinstalación: cambios durante el borrado no siguen enlaces ni borran en
         memory.removals.some((entry) => entry.path.endsWith('/b.txt')),
         false,
       );
-    assert.deepEqual(memory.reads, []);
+    assert.ok(
+      memory.reads.every((path) => /\/\.htaccess(?:\.runtime-.*)?$/.test(path)),
+      'No se leen sobres ni claves',
+    );
   }
 });
 
 test('Desinstalación: inventario antiguo no sirve después de cambiar de proceso y una carpeta vacía no requiere build', async (t) => {
   const { controller, memory } = await controllerFixture(t);
   const first = await uninstallInventory(controller);
-  assert.deepEqual(first.removal.entries, []);
+  assert.deepEqual(
+    first.removal.entries.map((entry) => entry.path),
+    ['.htaccess'],
+  );
   controller.select({ process: 'update' });
   assert.equal((await controller.snapshot()).removal, null);
   const second = await uninstallInventory(controller);
   controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
   assert.equal((await settle(controller)).job.status, 'failed');
   await run(controller, 'remove', { plan: second.removal.id, confirmation: 'confirmed' });
-  assert.deepEqual(memory.removals, []);
+  assert.deepEqual(
+    memory.removals.map((entry) => entry.path),
+    ['/app/dev/.htaccess'],
+  );
 });
 
 test('Desinstalación HTTP: Origin/CSRF, confirmación del inventario y rechazo de rutas o listas suministradas por el cliente', async (t) => {
@@ -637,7 +922,7 @@ test('Desinstalación HTTP: Origin/CSRF, confirmación del inventario y rechazo 
   assert.equal((await settle(controller)).job.status, 'passed');
   assert.deepEqual(
     memory.removals.map((entry) => entry.path),
-    ['/app/dev/fixture.txt'],
+    ['/app/dev/fixture.txt', '/app/dev/.htaccess'],
   );
 });
 
@@ -924,6 +1209,7 @@ for (const environment of ['dev', 'main'])
     const response = await post('/api/configuration/runtime-template');
     assert.equal(response.status, 200, await response.clone().text());
     const template = await response.json();
+    assert.match(template.generation, /^[A-Za-z0-9]{8}$/);
     assert.equal(
       template.runtimeFile,
       `/app/${environment}/.local/runtime/${template.generation}/runtime.yaml`,
@@ -1253,7 +1539,8 @@ for (const trigger of ['retry-removal', 'run-plan'])
     };
     controller.launch('remove', { plan: first.removal.id, confirmation: 'confirmed' });
     const failed = await settle(controller);
-    assert.equal(failed.progress.done, 1);
+    assert.equal(failed.progress.done, 3);
+    assert.equal(failed.progress.deleted, 1);
     const { ui, environment } = await dinahostingUI(failed);
     await ui.dinahostingClick({ dataset: { dinahostingStep: 'remove' } });
     const recoveryButtons = ui

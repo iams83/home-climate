@@ -336,6 +336,49 @@ test('deployment.id: pendiente solo en editor, UUID fijado en snapshot y ausente
   );
 });
 
+test('Dinahosting: IDs de ocho caracteres y UUID anteriores sobreviven al snapshot; Local conserva UUID', () => {
+  for (const deploymentId of ['Ab12Cd34', '6c38a2ee-f0b0-4ea0-b6d9-662aefb77700']) {
+    const config = loadConfig({
+      rootDir: root,
+      environment: 'dev',
+      destination: 'dinahosting',
+      env: {},
+      deploymentId,
+    });
+    const snapshot = runtimeSnapshot(config);
+    const loaded = loadConfig({
+      rootDir: root,
+      environment: 'dev',
+      destination: 'dinahosting',
+      env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+    });
+    assert.equal(loaded.deployment.id, deploymentId);
+  }
+  assert.throws(
+    () =>
+      loadConfig({
+        rootDir: root,
+        environment: 'dev',
+        destination: 'local',
+        env: {},
+        deploymentId: 'Ab12Cd34',
+      }),
+    /identificador inválido/,
+  );
+  for (const deploymentId of ['../abcde', 'short', 'abc_defg', '123456789'])
+    assert.throws(
+      () =>
+        loadConfig({
+          rootDir: root,
+          environment: 'dev',
+          destination: 'dinahosting',
+          env: {},
+          deploymentId,
+        }),
+      /identificador inválido/,
+    );
+});
+
 test('deployment.id: se rechaza su declaración en las cinco capas de todos los destinos', () => {
   const privateFile = resolve(root, 'fixture-readonly-id.yaml');
   for (const destination of ['local', 'dinahosting', 'aws'])

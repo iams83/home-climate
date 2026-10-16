@@ -16,7 +16,7 @@ Las decisiones comunes viven en [el destino](../config/destinations/dinahosting.
 - `app.homeDir`: directorio absoluto visto por Passenger, equivalente a la carpeta de `infrastructure.sftp.url` vista por SFTP. Pueden diferir por chroot. Solo se declara en Montaje/YAML privado.
 - Las rutas relativas de disco, NeDB y secretos parten de `app.homeDir`; las capas YAML siguen partiendo del proyecto. Disco utiliza `.local/files` inicialmente.
 - `app.basePath`, `app.origin`, `app.apiBase` y `services.secrets.file` son calculados y de solo lectura. Declararlos en una capa editable falla.
-- Cada generación asigna `deployment.id` y calcula `services.secrets.file` como `.local/runtime/<UUID>/secrets.enc.json`. No admite rutas absolutas ni salidas de `app.homeDir`.
+- Cada generación asigna `deployment.id` y calcula `services.secrets.file` como `.local/runtime/<ID>/secrets.enc.json`. No admite rutas absolutas ni salidas de `app.homeDir`.
 
 Ejemplo de montaje:
 
@@ -71,8 +71,8 @@ Después de **Subir el paquete por SFTP**, **Configurar Passenger automáticamen
 
 ```text
 WEB_TEMPLATE_DESTINATION=dinahosting
-WEB_TEMPLATE_RUNTIME_CONFIG=/RUTA_APP/.local/runtime/UUID/runtime.yaml
-WEB_TEMPLATE_SECRETS_KEY_FILE=/RUTA_APP/.local/runtime/UUID/passenger-key.json
+WEB_TEMPLATE_RUNTIME_CONFIG=/RUTA_APP/.local/runtime/ID/runtime.yaml
+WEB_TEMPLATE_SECRETS_KEY_FILE=/RUTA_APP/.local/runtime/ID/passenger-key.json
 ```
 
 Las rutas son las vistas por Passenger bajo `app.homeDir`. El navegador entrega transitoriamente al launcher solo la contraseña de esa generación; la contraseña maestra permanece en el navegador. El launcher escribe `passenger-key.json` con `{keyEnv,password}` y permisos **0600**, sin descifrar el sobre ni conservar la clave en estado, logs o archivos locales. `start.cjs` la entrega en memoria al mismo proveedor file usado al arrancar y durante Google/SQL/HMAC; no la añade a `process.env`.
@@ -89,7 +89,15 @@ Si has abierto temporalmente `.local` con `chmod a+w` para diagnosticar, sustitu
 
 **Reiniciar Passenger** es manual desde **Servidor → Otras aplicaciones**. La primera instalación también requiere configurar raíz, Node y entrada en el panel. Tras reiniciar, comprobar que Apache transmite las variables y no expone archivos privados. Passenger utiliza su socket especial `passenger`; host/puerto solo se usan al ejecutar el bundle con Node ordinario. No hay carga automática de `.env`.
 
-La copia del paquete no es atómica y no borra archivos remotos adicionales: mantener el sitio detenido o en mantenimiento durante la publicación. Las generaciones y los datos anteriores se conservan. **Test** verifica la publicación existente, sin generar runtime, subir, configurar ni reiniciar.
+La copia del paquete no es atómica y no borra archivos remotos adicionales: mantener el sitio detenido o en mantenimiento durante la publicación. Las generaciones anteriores se conservan hasta la limpieza final de Actualización descrita abajo; los demás datos se conservan. **Test** verifica la publicación existente, sin generar runtime, subir, configurar ni reiniciar.
+
+## Limpieza de runtimes tras actualizar
+
+**Actualización** termina con **Eliminar runtimes obsoletos**, después de reiniciar, superar el smoke y confirmar la aceptación funcional. El paso exige esos resultados sin omisiones y una generación publicada y configurada. Comprueba en `.htaccess` que Passenger sigue seleccionándola y que existen sus tres archivos; conserva esa carpeta y elimina los demás directorios de `.local/runtime`, incluidos los UUID anteriores. Las nuevas generaciones usan ocho caracteres alfanuméricos aleatorios; no se renombran las existentes.
+
+La limpieza consulta nombres/metadatos, sin leer sobres ni claves; borra secuencialmente, sin seguir enlaces y sin modificar otras rutas de `.local` ni el almacén unificado. Solo elimina directorios hijos directos distintos de la generación vigente, cualquiera que sea su nombre; los archivos y enlaces situados directamente en `.local/runtime` se conservan. Registra eliminaciones y carpetas pendientes, e indica si el inventario final se pudo verificar. Un fallo de borrado permite continuar con las otras generaciones; si cambia la selección de Passenger, el paso se detiene. Corregir el acceso o los permisos y **Repetir paso** para consultar y limpiar los restos. El fallo de limpieza no revierte la versión ya publicada.
+
+Conservar fuera de `.local/runtime` las copias que se necesiten para recuperación: después de limpiar solo queda la generación vigente entre los directorios inventariados. Primera instalación y Test no ejecutan esta limpieza. Omitirla conserva las generaciones antiguas y registra la omisión; no equivale a una limpieza completada.
 
 ## Diagnóstico
 
@@ -143,21 +151,25 @@ Si falla la protección, el error identifica la ruta y el estado HTTP recibido. 
 
 Completar login, nota, fichero y HMAC, reiniciar y comprobar persistencia, logout/nuevo login y aislamiento dev/main. Registrar evidencia en [estado](estado.md).
 
-Para recuperar, restaurar juntos paquete, snapshot y clave de la generación anterior y ejecutar smoke con su revisión. El launcher publica desde el checkout actual; restaurar una copia anterior requiere un cliente SFTP externo. Instalar y actualizar conservan las generaciones anteriores. No hay migración de datos entre proveedores.
+Para recuperar, mantener Passenger detenido y restaurar juntos paquete, snapshot, sobre cifrado y `passenger-key.json` de la misma generación, además de su selección en `.htaccess`; reiniciar y ejecutar smoke con la revisión restaurada. El launcher publica desde el checkout actual; restaurar una copia anterior requiere un cliente SFTP externo. Las generaciones anteriores solo permanecen en el servidor hasta la [limpieza final de Actualización](#limpieza-de-runtimes-tras-actualizar); la recuperación posterior necesita una copia externa. No hay migración de datos entre proveedores.
 
 ## Desinstalación
+
+El plan añade **Bloquear acceso HTTP** después de conectar y antes de enumerar. Sustituye por completo el `.htaccess` raíz por `Require all denied`, una regla `RewriteRule ^ - [F,END]` y `ErrorDocument 403 default`; no conserva las directivas anteriores. Verifica el reemplazo atómico, el contenido y los permisos 0644. El inventario posterior incluye el archivo nuevo. Antes de borrar se comprueba de nuevo que el bloqueo no haya cambiado; omitir el paso no acredita la protección. El efecto HTTP real depende de que Apache aplique `.htaccess`; mantener Passenger detenido y las copias fuera del destino.
 
 En **Dinahosting → Proceso → Desinstalación**, el launcher vacía todo el contenido de la carpeta indicada en `infrastructure.sftp.url` para el entorno de la rama actual. Conserva la carpeta raíz. Incluye archivos adicionales al paquete, ocultos, `.htaccess`, datos, diagnósticos, snapshots, sobres y claves de todas las generaciones remotas dentro de ella. No necesita construir un paquete ni generar o validar el runtime: necesita el acceso SFTP aplicado en la sesión.
 
 1. **Comprobar checkout y destino**: revisar host, entorno y carpeta; debe pertenecer solo a esta instalación.
 2. **Detener Passenger y conservar las copias**: detener la aplicación desde el panel y guardar las copias necesarias fuera de la carpeta que se va a vaciar, incluida la base de datos. Confirmar esta tarea manual.
-3. **Comprobar conexión SFTP** y **Enumerar todo el contenido SFTP**: obtener la lista completa con rutas relativas, tipo y tamaño, en orden de borrado. Solo se consultan nombres y metadatos; no se descargan ni descifran archivos. Los enlaces se enumeran como enlaces, sin recorrer su destino.
+3. **Comprobar conexión SFTP**, **Bloquear acceso HTTP** y **Enumerar todo el contenido SFTP**: sustituir y verificar el `.htaccess` raíz y obtener después la lista completa con rutas relativas, tipo y tamaño, en orden de borrado. El inventario solo consulta nombres y metadatos; no descarga ni descifra archivos. Los enlaces se enumeran como enlaces, sin recorrer su destino.
 4. **Borrar el contenido SFTP**: revisar de nuevo el inventario, host, entorno y carpeta del diálogo y pulsar **Confirmar y borrar todo el contenido SFTP**. El plan automático siempre pausa antes de esta confirmación. Se reenumera y contrasta el inventario antes del primer borrado; se usa `delete` para cada fichero/enlace y `rmdir` no recursivo para cada carpeta vacía, después de sus hijos. Cada eliminación se verifica y aparece en el progreso/consola. `.htaccess` se deja para el final de cada carpeta.
 5. **Retirar los recursos del panel**: completar la retirada manual y confirmarla en el launcher.
 
 El inventario se compara mediante rutas, tipos, tamaños, fecha de modificación, permisos y propietario; no mediante hashes de contenido. Mantener Passenger detenido y evitar cambios SFTP durante el proceso. Se rechazan raíces genéricas, enlaces en los ancestros, rutas inválidas, tipos especiales y carpetas solapadas con otra instalación conocida por la sesión. El inventario admite hasta 20000 entradas y 64 niveles.
 
-Ante fallo, desconexión o cambio observado, el borrado se detiene. Las eliminaciones realizadas no se deshacen. El inventario conserva las entradas eliminadas y ofrece **Volver a enumerar para reintentar** en el detalle del borrado y junto a la lista. Este botón, igual que **Ejecutar plan** tras un borrado fallido, ejecuta solo el inventario de los restos; después hay que revisar y confirmar una lista nueva. Se puede volver al paso de inventario desde la lista de pasos. Una sesión SFTP todavía vigente se reutiliza aunque el borrado haya eliminado el YAML privado del runtime; si caducó, hay que desbloquear el almacén y renovar el acceso. Cambiar de plan/destino/rama o reiniciar el launcher invalida el inventario. Tras intentar borrar, hay que preparar una generación nueva para volver a publicar.
+Si falla el borrado de un fichero, enlace o carpeta, se registra su ruta y motivo y se continúa con las demás entradas confirmadas. Las carpetas que conservan hijos y los `.htaccess` que protegen contenido pendiente se mantienen y figuran en los restos. El progreso distingue entradas procesadas, eliminadas y no eliminadas. Al terminar se consulta de nuevo el contenido remoto y se muestra **Pendientes de borrar**, con rutas y motivos. Si falla esa consulta, la lista se marca como no verificada y puede haber otros archivos. Un cambio observado de ruta/metadatos o contenido nuevo en una carpeta detiene el borrado para revisar el consentimiento. Las eliminaciones realizadas no se deshacen y un resultado parcial no acredita una carpeta vacía.
+
+El inventario conserva las entradas eliminadas y ofrece **Volver a enumerar para reintentar** en el detalle del borrado y junto a la lista. Este botón, igual que **Ejecutar plan** tras un borrado fallido, ejecuta solo el inventario de los restos; después hay que revisar y confirmar una lista nueva. Se puede volver al paso de inventario desde la lista de pasos. Si falta o cambió el bloqueo raíz, repetir **Bloquear acceso HTTP** antes de enumerar: el nuevo `.htaccess` forma parte del inventario confirmado. Una sesión SFTP todavía vigente se reutiliza aunque el borrado haya eliminado el YAML privado del runtime; si caducó, hay que desbloquear el almacén y renovar el acceso. Cambiar de plan/destino/rama o reiniciar el launcher invalida el inventario. Tras intentar borrar, hay que preparar una generación nueva para volver a publicar.
 
 **Saltar paso** permite omitir cualquier etapa, incluido el borrado fallido, sin ejecutar SFTP. El historial registra la omisión y el siguiente paso permite continuar. Si se omite el borrado, la retirada manual avisa de que la carpeta puede conservar archivos; no se declara vacía ni se ejecuta una eliminación sin confirmar.
 

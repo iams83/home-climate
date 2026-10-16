@@ -350,8 +350,6 @@ test('UI Resultado efectivo: selector Fuente/variables/secretos sin modificar bo
         deploymentContext: () => ({ ...state, csrf: 'fixture', configurationVersion: 7 }),
         deploymentProfile: () => ({}),
         legacyRuntimeValues: () => ({}),
-        preparedRuntime: () => undefined,
-        invalidatePreparedRuntime: () => {},
         refreshDeployment: async () => {
           if (invalidateDuringRefresh) {
             invalidateDuringRefresh = false;

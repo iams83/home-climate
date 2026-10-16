@@ -150,7 +150,13 @@ export const configSchema = z
       .object({
         environment: environmentSchema,
         destination: z.enum(['local', 'dinahosting', 'aws']),
-        id: z.union([z.string().uuid(), z.literal('${deployment.id}')]).optional(),
+        id: z
+          .union([
+            z.string().uuid(),
+            z.string().regex(/^[A-Za-z0-9]{8}$/),
+            z.literal('${deployment.id}'),
+          ])
+          .optional(),
       })
       .strict(),
     infrastructure: infrastructureSchema.optional(),
@@ -464,7 +470,11 @@ export function loadLayers(options: LoadOptions = {}) {
   );
   let raw: unknown = {};
   let deploymentId = options.deploymentId;
-  if (deploymentId !== undefined && !z.string().uuid().safeParse(deploymentId).success)
+  const deploymentIdSchema =
+    destination === 'dinahosting'
+      ? z.union([z.string().uuid(), z.string().regex(/^[A-Za-z0-9]{8}$/)])
+      : z.string().uuid();
+  if (deploymentId !== undefined && !deploymentIdSchema.safeParse(deploymentId).success)
     throw new Error('Configuración inválida: deployment.id: identificador inválido');
   const privateFile = options.privateFile ?? env.WEB_TEMPLATE_PRIVATE_CONFIG;
   const readLayer = (path: string, optional = false): Map => {
@@ -505,7 +515,7 @@ export function loadLayers(options: LoadOptions = {}) {
         .object({
           environment: environmentSchema.optional(),
           destination: z.enum(['local', 'dinahosting', 'aws']).optional(),
-          id: z.string().uuid().optional(),
+          id: deploymentIdSchema.optional(),
         })
         .strict()
         .safeParse(snapshot.deployment);

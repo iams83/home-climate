@@ -54,6 +54,15 @@ const local = {
   ],
 };
 const dinahosting = {
+  'block-http': [
+    'Reemplazar por completo <carpeta SFTP>/.htaccess con Require all denied y una regla RewriteRule [F,END]; las directivas anteriores se sustituyen.',
+    'Escribir mediante temporal y renombrado, verificar contenido y permisos 0644. Enumerar después el inventario de borrado; volver a comprobar el bloqueo antes de eliminar archivos.',
+  ],
+  'prune-runtime': [
+    'Exigir publicación, configuración Passenger, reinicio, smoke y aceptación correctos sin omisiones; verificar que .htaccess sigue seleccionando la generación vigente.',
+    'Enumerar nombres/metadatos de .local/runtime y conservar la carpeta vigente. Borrar los archivos de las otras generaciones y después sus carpetas, sin seguir enlaces ni leer sobres o claves.',
+    'Comprobar los restos, registrar cada ruta y mostrar carpetas pendientes si falla una eliminación. La limpieza no modifica el almacén unificado ni otras rutas de .local.',
+  ],
   prepare: [
     'Comprobar Node ≥ 22.16, rama, SHA y entorno; validar perfil de instalación, URL HTTPS y carpeta SFTP absoluta del destino seleccionado.',
     'Consultar configuración de acceso aplicada en esta sesión. La conexión y la huella SSH se comprueban por red en el paso Conexión SFTP.',
@@ -70,8 +79,8 @@ const dinahosting = {
   ],
   runtime: [
     'Validar capas y variables; comprobar secretos necesarios en el navegador con el almacén guardado y desbloqueado.',
-    'Asignar UUID, preparar runtime.yaml con referencias y cifrar el subconjunto en secrets.enc.json. Guardar su contraseña cifrada en el almacén unificado.',
-    'Mantener YAML y sobre preparados en memoria del launcher para <carpeta SFTP>/.local/runtime/<UUID>/. Este paso todavía no escribe esos archivos en el hosting.',
+    'Asignar un ID aleatorio de ocho caracteres alfanuméricos, preparar runtime.yaml con referencias y cifrar el subconjunto en secrets.enc.json. Guardar su contraseña cifrada en el almacén unificado.',
+    'Mantener YAML y sobre preparados en memoria del launcher para <carpeta SFTP>/.local/runtime/<ID>/. Este paso todavía no escribe esos archivos en el hosting.',
   ],
   hosting: [
     'Tarea manual en el panel: comprobar Node/Passenger, HTTPS, base y usuario SQL propios con InnoDB, permisos de datos y retorno OAuth de este entorno.',
@@ -92,11 +101,11 @@ const dinahosting = {
   upload: [
     'Recomparar el destino contra el plan confirmado; abortar si ha cambiado. Para cada archivo cambiado comprobar el hash local y crear las carpetas necesarias.',
     'Copiar release/node/<ruta> → <carpeta SFTP>/<ruta>, releer la copia y comprobar tamaño/SHA-256. Escribir REVISION al final; conservar archivos adicionales.',
-    'Publicar o comprobar .local/runtime/<UUID>/secrets.enc.json y runtime.yaml de la generación preparada; solicitar 0600 al crearlos y comprobar el contenido. Conservar generaciones anteriores.',
+    'Publicar o comprobar .local/runtime/<ID>/secrets.enc.json y runtime.yaml de la generación preparada; solicitar 0600 al crearlos y comprobar el contenido. Conservar generaciones anteriores.',
   ],
   passenger: [
     'Releer runtime.yaml y el sobre remoto y contrastar sus huellas con la generación preparada antes de cambiar Passenger.',
-    'Escribir y verificar .local/.htaccess (0644), .local/runtime/<UUID>/passenger-key.json (0600) y el bloque gestionado del .htaccess raíz (0644), mediante temporales y renombrado.',
+    'Escribir y verificar .local/.htaccess (0644), .local/runtime/<ID>/passenger-key.json (0600) y el bloque gestionado del .htaccess raíz (0644), mediante temporales y renombrado.',
     'Proteger código/configuración y .local; fijar destino, ruta de runtime y ruta de clave para Passenger. Conservar las demás directivas; no mostrar la contraseña ni reiniciar desde este paso.',
   ],
   restart: [
@@ -120,7 +129,8 @@ const dinahosting = {
   ],
   remove: [
     'Exigir inventario y confirmación vigentes; volver a comprobar el contenido antes de borrar y rechazar cambios.',
-    'Eliminar archivos y enlaces individualmente y después carpetas vacías con rmdir; registrar cada ruta. Verificar raíz vacía y conservarla. Un fallo exige inventario nuevo.',
+    'Eliminar archivos y enlaces individualmente y después carpetas vacías con rmdir; registrar cada éxito o fallo y continuar con las demás entradas. Conservar .htaccess mientras proteja contenido pendiente.',
+    'Consultar al final los restos y mostrar sus rutas y motivos; si no se puede completar esa consulta, indicar que la lista no está verificada. No acreditar el borrado completo si quedan entradas. Reintentar exige inventario y confirmación nuevos.',
   ],
   cleanup: [
     'Tarea manual: retirar aplicación Passenger, base/usuario SQL, DNS/TLS, acceso SFTP y retorno OAuth que sean exclusivos de esta instalación.',

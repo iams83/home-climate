@@ -1,16 +1,6 @@
 import { SecretVault } from './vault-model.mjs';
 import { unifiedSource, unifiedSecret } from './secret-source.js';
 import { deploymentContext, reapplyDeployment } from './deployment.js';
-const exportsByContext = new Map<
-  string,
-  { passwordName: string; runtimeFile: string; keyEnv: string; count: number }
->();
-export function preparedRuntime(destination: string) {
-  return exportsByContext.get(destination + '.' + deploymentContext()?.context);
-}
-export function invalidatePreparedRuntime() {
-  exportsByContext.clear();
-}
 export async function prepareRuntime(destination: string) {
   const context = deploymentContext();
   if (context?.configurationVersion !== 7)
@@ -85,7 +75,6 @@ export async function prepareRuntime(destination: string) {
       keyEnv: staged.keyEnv,
       count: staged.count,
     };
-    exportsByContext.set(destination + '.' + context.context, result);
     return result;
   } finally {
     subset.lock();

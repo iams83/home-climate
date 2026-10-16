@@ -114,7 +114,6 @@ const state = {
   process: 'install' as Process,
   branch: 'dev',
   step: 2,
-  terminalTab: 'output',
   terminalOpen: true,
   running: false,
 };
@@ -408,48 +407,31 @@ function renderTerminal() {
   const real = state.destination !== 'aws';
   const output =
     state.destination === 'local'
-      ? localConsole(state.terminalTab)
+      ? localConsole()
       : state.destination === 'dinahosting'
-        ? dinahostingConsole(state.terminalTab)
-        : state.terminalTab === 'output'
-          ? logs
-              .map(
-                (l) =>
-                  '<div class="log-line"><span class="log-time">' +
-                  l.time +
-                  '</span><span class="log-text ' +
-                  l.kind +
-                  '">' +
-                  escapeHtml(l.text) +
-                  '</span></div>',
-              )
-              .join('')
-          : '<div class="log-line">[DEMO] ' +
-            history.length +
-            ' pasos simulados. No acredita un despliegue.</div>';
+        ? dinahostingConsole()
+        : logs
+            .map(
+              (l) =>
+                '<div class="log-line"><span class="log-time">' +
+                l.time +
+                '</span><span class="log-text ' +
+                l.kind +
+                '">' +
+                escapeHtml(l.text) +
+                '</span></div>',
+            )
+            .join('');
   return (
     '<section class="terminal" aria-label="Consola del despliegue">' +
     (state.terminalOpen
       ? '<div class="terminal-resizer" role="separator" tabindex="0" aria-label="Redimensionar consola" aria-orientation="horizontal" aria-controls="deployment-console-output" title="Arrastra hacia arriba para ampliar la consola. También puedes usar las flechas arriba y abajo."></div>'
       : '') +
     '<div class="terminal-bar">' +
-    ['output', 'checks', 'activity']
-      .map(
-        (tab, i) =>
-          '<button class="terminal-tab ' +
-          (state.terminalTab === tab ? 'active' : '') +
-          '" data-terminal="' +
-          tab +
-          '">' +
-          ['SALIDA', 'COMPROBACIONES', 'ACTIVIDAD'][i] +
-          '</button>',
-      )
-      .join('') +
+    '<span class="terminal-title">SALIDA</span>' +
     '<div class="terminal-tools"><span>' +
     (real ? labels[state.destination] + ' · ejecución real' : 'mockup · sin procesos reales') +
-    '</span><button data-action="clear" aria-label="Limpiar salida" ' +
-    (state.terminalTab !== 'output' ? 'disabled' : '') +
-    '>' +
+    '</span><button data-action="clear" aria-label="Limpiar salida">' +
     icon('stop') +
     '</button><button data-action="terminal-toggle" aria-label="Plegar o desplegar consola">' +
     icon(state.terminalOpen ? 'down' : 'chevron') +
@@ -515,7 +497,7 @@ function render() {
   mountConfiguration();
   const output = document.querySelector<HTMLElement>('.terminal-output');
   if (output) output.scrollTop = followOutput ? output.scrollHeight : previousScroll;
-  if (real && state.terminalOpen && state.terminalTab === 'output') {
+  if (real && state.terminalOpen) {
     output?.classList.add('pty-output');
     output?.querySelector('.log-line')?.remove();
     if (remote) mountDinahostingTerminal();
@@ -795,11 +777,6 @@ document.addEventListener('click', async (event) => {
   }
   if (d.step) {
     state.step = Number(d.step);
-    render();
-    return;
-  }
-  if (d.terminal) {
-    state.terminalTab = d.terminal;
     render();
     return;
   }

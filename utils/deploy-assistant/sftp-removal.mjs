@@ -101,7 +101,7 @@ export async function inventoryRemoval(sftp, root) {
   return entries;
 }
 
-function removalFailure(cause, path) {
+export function removalFailure(cause, path) {
   if (cause instanceof LocalError)
     return new LocalError(`No se pudo completar «${path}»: ${cause.message}`);
   const statuses = new Map([
@@ -133,49 +133,125 @@ function removalFailure(cause, path) {
   const advice = ['SFTP_PERMISSION_DENIED', 'EACCES', 'EPERM'].includes(code)
     ? ' Revisa con Dinahosting el propietario y los permisos de la carpeta padre para el usuario SFTP.'
     : '';
-  return new LocalError(
-    `No se pudo completar el borrado de «${path}» (${code}).${advice} Mantén Passenger detenido y vuelve a enumerar para reintentar.`,
-  );
+  return new LocalError(`No se pudo completar el borrado de «${path}» (${code}).${advice}`);
 }
 
 export async function removeInventory(sftp, root, reviewed, progress = () => {}) {
-  const current = await inventoryRemoval(sftp, root);
-  if (JSON.stringify(current) !== JSON.stringify(reviewed))
-    throw new LocalError(
-      'El contenido remoto cambió desde el inventario. Vuelve a enumerar y confirmar antes de borrar.',
-    );
-  for (const [index, entry] of reviewed.entries()) {
-    const path = posix.join(root, entry.path);
-    try {
-      await directory(sftp, posix.dirname(path));
-      const latest = await metadata(sftp, path);
-      const fields =
-        entry.type === 'directory'
-          ? ['type', 'mode', 'uid', 'gid']
-          : ['type', 'size', 'modified', 'mode', 'uid', 'gid'];
-      if (fields.some((field) => latest[field] !== entry[field]))
-        throw new LocalError(
-          'Una entrada cambió durante el borrado. Mantén Passenger detenido y vuelve a enumerar.',
-        );
-      if (entry.type === 'directory') {
-        if ((await sftp.list(path)).length)
-          throw new LocalError('Una carpeta tiene contenido nuevo. Vuelve a enumerar y confirmar.');
-        await sftp.rmdir(path, false);
-      } else await sftp.delete(path);
-      if (await sftp.exists(path))
-        throw new LocalError(
-          'No se pudo verificar la eliminación de una entrada. Vuelve a enumerar antes de continuar.',
-        );
-      progress(index + 1, reviewed.length, entry);
-    } catch (cause) {
-      // Paths come from the validated inventory. Server error messages may carry
-      // private input, so expose only the relative path and a closed set of codes.
-      throw removalFailure(cause, entry.path);
-    }
+  const removed = new Set(),
+    failures = new Map();
+  const children = new Map();
+  for (const entry of reviewed) {
+    const parent = posix.dirname(entry.path);
+    if (!children.has(parent)) children.set(parent, new Set());
+    children.get(parent).add(posix.basename(entry.path));
   }
-  if ((await inventoryRemoval(sftp, root)).length)
-    throw new LocalError(
-      'Apareció contenido nuevo en la carpeta. Vuelve a enumerar y confirmar el contenido restante.',
+  const failed = (cause, entry, index) => {
+    // Server messages may carry private input. Expose validated relative paths
+    // and fixed diagnostics only, never the original SFTP message.
+    const message = removalFailure(cause, entry.path).message;
+    failures.set(entry.path, message);
+    progress(index + 1, reviewed.length, entry, message);
+  };
+  let interrupted,
+    activePath = '.';
+  try {
+    const current = await inventoryRemoval(sftp, root);
+    if (JSON.stringify(current) !== JSON.stringify(reviewed))
+      throw new LocalError(
+        'El contenido remoto cambió desde el inventario. Vuelve a enumerar y confirmar antes de borrar.',
+      );
+    for (const [index, entry] of reviewed.entries()) {
+      activePath = entry.path;
+      const path = posix.join(root, entry.path);
+      try {
+        await directory(sftp, posix.dirname(path));
+        const latest = await metadata(sftp, path);
+        const fields =
+          entry.type === 'directory'
+            ? ['type', 'mode', 'uid', 'gid']
+            : ['type', 'size', 'modified', 'mode', 'uid', 'gid'];
+        if (fields.some((field) => latest[field] !== entry[field]))
+          throw new LocalError(
+            'Una entrada cambió durante el borrado. Mantén Passenger detenido y vuelve a enumerar.',
+          );
+        if (entry.type === 'directory') {
+          const listed = await sftp.list(path);
+          if (listed.some(({ name }) => !children.get(entry.path)?.has(name)))
+            throw new LocalError(
+              'Una carpeta tiene contenido nuevo. Vuelve a enumerar y confirmar.',
+            );
+          if (listed.length) {
+            failed(
+              new LocalError('La carpeta conserva entradas pendientes de borrar.'),
+              entry,
+              index,
+            );
+            continue;
+          }
+        } else if (posix.basename(path) === '.htaccess') {
+          const listed = await sftp.list(posix.dirname(path));
+          if (listed.some(({ name }) => name !== '.htaccess')) {
+            failed(
+              new LocalError(
+                'Se conserva la protección .htaccess mientras quede contenido en la carpeta.',
+              ),
+              entry,
+              index,
+            );
+            continue;
+          }
+        }
+      } catch (cause) {
+        // A changed path/inventory invalidates consent. Operational SFTP failures
+        // affect only this entry; the remaining reviewed entries can still run.
+        if (cause instanceof LocalError) throw cause;
+        failed(cause, entry, index);
+        continue;
+      }
+      try {
+        if (entry.type === 'directory') await sftp.rmdir(path, false);
+        else await sftp.delete(path);
+        if (await sftp.exists(path))
+          throw new LocalError('No se pudo verificar la eliminación de esta entrada.');
+        removed.add(entry.path);
+        progress(index + 1, reviewed.length, entry);
+      } catch (cause) {
+        failed(cause, entry, index);
+      }
+    }
+  } catch (cause) {
+    interrupted = removalFailure(cause, activePath);
+  }
+  let remaining,
+    remainingVerified = false;
+  try {
+    remaining = await inventoryRemoval(sftp, root);
+    remainingVerified = true;
+  } catch {
+    // Disconnection or changed ancestors can prevent a final inventory. Keep a
+    // conservative list, clearly marked as unverified in the controller/UI.
+    remaining = reviewed.filter((entry) => !removed.has(entry.path));
+  }
+  if (interrupted || remaining.length || !remainingVerified) {
+    const summary = remainingVerified
+      ? remaining.length === 1
+        ? 'Queda 1 entrada por borrar.'
+        : `Quedan ${remaining.length} entradas por borrar.`
+      : 'No se pudo verificar el contenido restante; se muestran las entradas sin eliminación confirmada.';
+    const reason =
+      interrupted?.message ||
+      failures.values().next().value ||
+      'Apareció contenido nuevo en la carpeta.';
+    throw Object.assign(
+      new LocalError(
+        `${summary} ${reason} Mantén Passenger detenido. Vuelve a enumerar y confirmar los restos para reintentar.`,
+      ),
+      {
+        remaining,
+        remainingVerified,
+        failures: Object.fromEntries(failures),
+      },
     );
-  return reviewed.length;
+  }
+  return removed.size;
 }

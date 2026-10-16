@@ -20,7 +20,7 @@ El almacén maestro es `.local/local/secrets.enc.json`, compartido entre ramas/d
 Recorrido mínimo:
 
 1. **Secretos:** crear/desbloquear el maestro e introducir y guardar las referencias pendientes.
-2. **Destino → Configuración:** guardar las capas y aplicar la selección/acceso. Dinahosting necesita la huella SSH contrastada.
+2. **Destino → Configuración:** seleccionar el YAML privado con **Aplicar selección de ficheros** y guardar las capas. En Dinahosting, definir `infrastructure.sftp` con la huella SSH contrastada; usar **Aplicar acceso SFTP** si la sesión lo solicita.
 3. **Proceso → Primera instalación/Actualización → Ejecutar plan:** comprobar Git y confirmar las intervenciones que solicite.
 4. **Local:** encender Servidor local y aceptar la demo. **Dinahosting:** reiniciar Passenger y completar el [checklist](../../docs/deployment/dinahosting.md). **AWS:** continuar por su [checklist CLI/pipeline](../../docs/deployment/aws.md); el launcher todavía no publica.
 
@@ -42,6 +42,8 @@ Editar las fuentes públicas también invalida la preparación y el paquete, inc
 
 El editor presenta base → entorno → destino → montaje → YAML privado; AWS ofrece además el catálogo. Local y Dinahosting no tienen selector ni capa de catálogo. Las selecciones antiguas de esos destinos guardadas en el almacén se ignoran sin abrir sus archivos; no se eliminan entradas privadas automáticamente. Las capas versionadas son locales. Dinahosting lee/escribe por SFTP solo el YAML privado seleccionado; Local/AWS usan archivos locales. El [contrato YAML](../../docs/configuracion.md) define mezcla, referencias, campos calculados y validación.
 
+Local y Dinahosting concentran los ajustes y la selección del YAML privado en el editor YAML. El acceso SFTP se define en `infrastructure.sftp`; el runtime se genera desde **Proceso**, en **Generar runtime local** o **Generar runtime Dinahosting** durante Instalación/Actualización. Test de Local también genera runtime; Test de Dinahosting comprueba la publicación existente.
+
 Se mantienen borradores por capa con mezcla/orígenes. **Guardar borradores** valida todas las capas y exige contexto vigente, Local detenido y ausencia de cambios externos. El guardado es por fichero, sin transacción: un fallo parcial conserva los borradores restantes. Rechaza enlaces y ficheros de secretos; límite 128 KiB por YAML.
 
 **Resultado efectivo** ofrece **Incluir montaje** y tres modos:
@@ -60,7 +62,7 @@ AWS sin catálogo muestra identificadores `tentative-*` solo en memoria. No acre
 
 ### Selección de archivos y acceso
 
-YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `infrastructure.sftp`, con `infrastructure.provider: sftp_copy`. La selección explícita de YAML privado utiliza `deployment.<destino>.<entorno>.config.privatefile` del almacén; el catálogo utiliza exclusivamente `deployment.aws.<entorno>.config.resourcesfile`. **Guardar y aplicar selección** los persiste cifrados si está desbloqueado; en otro caso duran la sesión.
+YAML contiene los parámetros y `${secret.nombre}`; el acceso SFTP vive en `infrastructure.sftp`, con `infrastructure.provider: sftp_copy`. La selección explícita de YAML privado utiliza `deployment.<destino>.<entorno>.config.privatefile` del almacén; el catálogo utiliza exclusivamente `deployment.aws.<entorno>.config.resourcesfile`. **Aplicar selección de ficheros** los persiste cifrados si está desbloqueado; en otro caso duran la sesión. Aplicar una ruta no guarda los borradores: para ello utiliza **Guardar borradores**.
 
 Cada destino se aplica independientemente. Un fallo de Local no bloquea Dinahosting/AWS; los reintentos afectan a destinos pendientes. **Proceso** Dinahosting permite explorar sin conexión y muestra el error concreto y **Aplicar acceso SFTP**; hasta aplicarlo, deshabilita ejecución. Tener YAML válido no implica que el acceso esté aplicado en la sesión. Tras reiniciar el launcher, el navegador detecta la nueva sesión y reaplica los destinos usando el almacén desbloqueado; los sondeos normales conservan el progreso. Si falta el bloque SFTP, indica los campos necesarios. Bloquear el almacén no reaplica perfiles vacíos ni elimina la sesión SFTP ya preparada. Al desbloquearlo, reaplicar un acceso vigente idéntico conserva pasos, paquete y generación; cambiar el destino invalida el plan. Los pasos que necesitan leer el maestro siguen exigiendo su desbloqueo. Un perfil SFTP incompleto retira las credenciales y la comparación, sin eliminar el destino, el paquete ni los pasos anteriores a la conexión; un perfil válido permite retomarlos.
 
@@ -85,18 +87,18 @@ Local/Dinahosting exigen YAML y almacén guardados para generar. Primero comprue
 
 Dinahosting también exige el acceso SFTP aplicado en la sesión para calcular las rutas remotas. Ante `409 / SFTP_ACCESS_NOT_APPLIED`, **Generar runtime** aplica el acceso desde el almacén desbloqueado y reintenta una sola vez, antes de crear la generación o guardar su contraseña. Otros errores no se reintentan. **Aplicar acceso SFTP** está siempre visible en el detalle para recuperar la sesión manualmente. Aplicar un acceso idéntico conserva paquete y pasos. Los errores identifican la fase (configuración o sobre cifrado) y el estado HTTP; la salida de build/validación anterior puede haber terminado correctamente.
 
-Las credenciales SFTP de sesión caducan a los 30 minutos. Antes de conectar, comparar, subir o configurar Passenger, el navegador las renueva desde el almacén desbloqueado mediante una petición que conserva pasos, paquete, comparación y generación. Compara la conexión interpretada: campos vacíos/ausentes, codificaciones equivalentes de URI y relleno de huella no constituyen cambios; usuario y contraseña conservan su texto exacto tras una sola decodificación. Si se perdió el perfil de sesión, lo recupera únicamente para el destino ya seleccionado y sin cambiar las capas privadas. Los cambios reales enumeran los campos afectados, sin valores, y exigen aplicar y revisar el plan. Con el almacén bloqueado puede utilizar una sesión vigente; si ha caducado, pide desbloquear y repetir el paso. La subida mantiene la comparación que el usuario confirmó.
+Las credenciales SFTP de sesión caducan a los 30 minutos. Antes de las operaciones SFTP, incluidos bloqueo HTTP, inventario, borrado y limpieza de runtimes, el navegador las renueva desde el almacén desbloqueado mediante una petición que conserva pasos, paquete, comparación y generación. Compara la conexión interpretada: campos vacíos/ausentes, codificaciones equivalentes de URI y relleno de huella no constituyen cambios; usuario y contraseña conservan su texto exacto tras una sola decodificación. Si se perdió el perfil de sesión, lo recupera únicamente para el destino ya seleccionado y sin cambiar las capas privadas. Los cambios reales enumeran los campos afectados, sin valores, y exigen aplicar y revisar el plan. Con el almacén bloqueado puede utilizar una sesión vigente; si ha caducado, pide desbloquear y repetir el paso. La subida mantiene la comparación que el usuario confirmó.
 
 | Salida             | Contenido                                                                                                                    |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | `runtime.yaml`     | Resultado efectivo con referencias de secretos, sin infraestructura ni acceso de publicación.                                |
 | `secrets.enc.json` | Solo entradas utilizadas por el runtime, también referencias dentro de strings y nombres lógicos antiguos Google/MySQL/demo. |
-| Contraseña nueva   | Cifrada en el maestro bajo `launcher.runtime.<destino>.<entorno>.<UUID>.password`.                                           |
+| Contraseña nueva   | Cifrada en el maestro bajo `launcher.runtime.<destino>.<entorno>.<ID>.password`.                                             |
 
-El navegador descifra/cifra el subconjunto; la contraseña maestra permanece allí. Generar asigna un UUID y fija rutas calculadas. Cambios de capas/acceso/contexto invalidan lo preparado. Cambiar secretos no altera generaciones existentes: generar otra para aplicarlos. No se reemplazan/borran generaciones anteriores.
+El navegador descifra/cifra el subconjunto; la contraseña maestra permanece allí. Generar asigna un UUID en Local y ocho caracteres alfanuméricos aleatorios en Dinahosting, y fija rutas calculadas. Los UUID anteriores siguen siendo compatibles; una colisión remota con contenido distinto se rechaza al subir y exige generar de nuevo. Cambios de capas/acceso/contexto invalidan lo preparado. Cambiar secretos no altera generaciones existentes: generar otra para aplicarlos. Las generaciones anteriores se conservan durante la publicación; Actualización de Dinahosting incorpora su limpieza como último paso, tras aceptar la versión nueva.
 
 - **Local:** `.local/<entorno>/local/deployments/<UUID>/`; el YAML selecciona ese sobre, nunca el maestro. `current-runtime.json` conserva selección/rutas/huellas, sin clave. Arrancar reutiliza esa generación y entrega su clave privadamente al proceso.
-- **Dinahosting:** `<carpeta SFTP>/.local/runtime/<UUID>/`; snapshot/sobre con 0600 y verificación. `services.secrets.file` es relativo a `app.homeDir`, la carpeta vista por Passenger, y no puede salir de ella. Tras subir, **Configurar Passenger automáticamente** recibe transitoriamente la clave de generación, escribe `passenger-key.json` (0600) y su ruta en SetEnv. Coloca al principio del `.htaccess` raíz reglas para bloquear código/configuración físicos antes de que Apache los sirva. `start.cjs` inyecta la clave en el proveedor file, sin modificar process.env. El launcher no descifra el sobre ni conserva la clave en logs/estado/archivos locales. Ver [contrato de Passenger](../../docs/dinahosting.md#crear-y-publicar-el-paquete).
+- **Dinahosting:** configuración/sobre preparados en memoria hasta la subida a `<carpeta SFTP>/.local/runtime/<ID>/`, sin copia local de esa generación. Snapshot/sobre con 0600 y verificación. `services.secrets.file` es relativo a `app.homeDir`, la carpeta vista por Passenger, y no puede salir de ella. Tras subir, **Configurar Passenger automáticamente** recibe transitoriamente la clave de generación, escribe `passenger-key.json` (0600) y su ruta en SetEnv. Coloca al principio del `.htaccess` raíz reglas para bloquear código/configuración físicos antes de que Apache los sirva. `start.cjs` inyecta la clave en el proveedor file, sin modificar process.env. El launcher no descifra el sobre ni conserva la clave en logs/estado/archivos locales. Ver [contrato de Passenger](../../docs/dinahosting.md#crear-y-publicar-el-paquete).
 - **AWS:** runtime actual con Secrets Manager/CDK; la exportación de subconjuntos y versiones fijadas desde el launcher sigue pendiente.
 
 Después de preparar una generación vigente, Resultado efectivo muestra ID/rutas concretos; antes, conserva la referencia pendiente. Reiniciar/recuperar usa el ID guardado, sin crear otro.
@@ -111,6 +113,18 @@ La cabecera muestra el estado del proceso propio sin reemplazar borradores. Cerr
 
 ## Procesos y consola
 
+El resultado de cada proceso determina qué queda preparado o publicado:
+
+| Destino / proceso                 | Resultado al terminar                                                                                                                                                               |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local · Instalación/Actualización | Build y generación listos, servidor apagado. Encender desde la cabecera y completar smoke/aceptación.                                                                               |
+| Local · Test                      | Reconstruye, valida, ejecuta pruebas y genera runtime; espera el encendido desde la cabecera para smoke/aceptación.                                                                 |
+| Dinahosting · Primera instalación | Paquete/runtime publicados y Passenger configurado; reinicio y aceptación manuales dentro del plan.                                                                                 |
+| Dinahosting · Actualización       | Lo anterior y [limpieza final de runtimes obsoletos](../../docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar). Guardar las copias de recuperación fuera de `.local/runtime`. |
+| Dinahosting · Test                | Construye/valida y comprueba lo publicado; no genera, sube, configura Passenger ni reinicia.                                                                                        |
+| Dinahosting · Desinstalación      | Bloquea HTTP, inventaría y borra el contenido SFTP confirmado; los recursos del panel se retiran manualmente.                                                                       |
+| AWS                               | Comprobación Git real; los pasos restantes del proceso siguen simulados.                                                                                                            |
+
 Cada paso muestra **Operaciones previstas**: comandos, entradas, salidas locales/remotas, orden de copia y comprobaciones. Esa lista describe el recorrido; no acredita que se haya ejecutado. La consola distingue operaciones previstas, resultados terminados y confirmaciones manuales. Detalla salidas del build, inventario del paquete con tamaños/SHA-256, origen/destino de cada copia, generación de runtime y archivos Passenger; el smoke registra rutas y estados HTTP. Solo se muestran rutas y metadatos, nunca contenidos privados ni claves. AWS mantiene sus operaciones etiquetadas como simulación, salvo la comprobación real de Git.
 
 En Dinahosting, **Abrir aplicación** aparece en la cabecera de Configuración, Proceso e Historial cuando hay una instalación seleccionada. Abre su URL pública configurada, incluida la subcarpeta, en otra pestaña.
@@ -121,7 +135,7 @@ Las lecturas simultáneas comparten una solicitud; cambiar de plan exige una lec
 
 Tareas manuales y subida SFTP pausan para revisión/confirmación y luego continúan. **Continuar plan** retoma pendientes; **Detener secuencia** deja terminar el trabajo activo sin lanzar otro. Cerrar/recargar interrumpe el encadenamiento, pero no cancela trabajos enviados.
 
-**Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. Historial hasta reiniciar el launcher; consola ANSI/TTY redimensionable. Aceptación funcional manual.
+**Ir al siguiente paso** selecciona sin ejecutar; **Repetir paso** vuelve a ejecutarlo. Historial hasta reiniciar el launcher; consola ANSI/TTY con una única vista **Salida**, redimensionable, plegable y con limpieza de salida. Aceptación funcional manual.
 
 Las actualizaciones internas de estado y consola conservan el desplazamiento del panel principal, la barra lateral y la lista de secretos mientras permanezcas en la misma vista. Cambiar de destino, vista o proceso empieza arriba.
 
@@ -131,7 +145,7 @@ Omitir no prepara recursos ni acredita la ejecución de la tarea. **La comprobac
 
 Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales y la copia del paquete no es atómica. El plan automatiza configuración Passenger, pero mantenimiento, reinicio y aceptación requieren intervención. **Comprobar la publicación** verifica también todos los recursos sin iniciar sesión; [diagnóstico y límites](../../docs/dinahosting.md#recursos-sin-iniciar-sesión). **Test** no genera runtime, publica ni reinicia. Seguir el [checklist](../../docs/deployment/dinahosting.md).
 
-**Desinstalación** detiene el plan para confirmar Passenger apagado y copias; enumera todo el contenido de la carpeta SFTP seleccionada sin leer archivos; y pausa para revisar y confirmar el inventario antes de borrarlo, entrada a entrada. Incluye ocultos, datos y generaciones remotas, conservando la raíz vacía. Muestra progreso y ofrece **Volver a enumerar para reintentar** si falla; también **Ejecutar plan** recupera el inventario antes de pedir otra confirmación. Reutiliza el acceso SFTP vigente aunque ya falte el runtime. El diagnóstico del borrado identifica ruta/código sin mensajes privados del servidor. Termina con indicaciones manuales para retirar Passenger, base de datos, OAuth y demás recursos exclusivos. No requiere build ni runtime preparado. [Alcance, recuperación y límites](../../docs/dinahosting.md#desinstalación).
+**Desinstalación** requiere Passenger detenido y copias fuera del destino. Reemplaza el `.htaccess` raíz antes del inventario y exige confirmar la lista completa antes de borrar. Un fallo de entrada permite continuar con las demás; al final, **Pendientes de borrar** identifica los restos y si se han podido verificar. **Volver a enumerar para reintentar** prepara una lista nueva que hay que confirmar. Conserva la raíz SFTP y no elimina recursos externos ni el almacén local. No requiere build ni runtime preparado. El [procedimiento de Dinahosting](../../docs/dinahosting.md#desinstalación) concentra alcance, protecciones y recuperación.
 
 ## Gestor de secretos independiente
 
@@ -147,7 +161,7 @@ Formato v1 AES-256-GCM/scrypt compatible con la [CLI](../../scripts/secrets.mjs)
 
 No hay migración automática de secretos reales. Abrir antiguos `.local/deployment.enc.json` y sobres por destino como archivos adicionales, copiar entradas necesarias al maestro, revisar conflictos/nombres y actualizar referencias YAML. Conservar originales/copias hasta aceptar la instalación.
 
-**Preparar traslado al YAML privado** produce un borrador revisable y puede perder comentarios. El formulario SFTP antiguo `sftp.uri/fingerprint` se conserva para migración; preferir `infrastructure.sftp.url/password/fingerprint` en YAML. Los campos AWS CLI/SSO son todavía tentativos.
+**Preparar traslado al YAML privado** produce un borrador revisable para ajustes antiguos de runtime y puede perder comentarios. Para el acceso SFTP, trasladar las referencias antiguas `sftp.uri/fingerprint` a `infrastructure.sftp.url/password/fingerprint` en Montaje/YAML privado: Local/Dinahosting ya no muestran el formulario antiguo. Guardar las capas y aplicar el acceso desde Proceso. Los campos AWS CLI/SSO son todavía tentativos.
 
 ## Protección y pruebas
 

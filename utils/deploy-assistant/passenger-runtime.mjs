@@ -183,6 +183,32 @@ export async function configurePassenger(client, target, runtime, password) {
   );
 }
 
+const httpBlock =
+  'RewriteEngine On\nRewriteRule ^ - [F,END]\nRequire all denied\nErrorDocument 403 default\n';
+export async function blockDirectoryHttp(client, target) {
+  await safeRemote(client, target.remoteDir, 'd');
+  await save(client, posix.join(target.remoteDir, '.htaccess'), () => httpBlock);
+}
+export async function verifyDirectoryHttpBlock(client, target) {
+  const path = posix.join(target.remoteDir, '.htaccess');
+  if ((await read(client, path)).text !== httpBlock)
+    throw new LocalError(
+      'El bloqueo HTTP de .htaccess falta o cambió. Repite Bloquear acceso HTTP antes de borrar.',
+    );
+  await permissions(client, path, 0o644);
+}
+export async function verifyPassengerSelection(client, target, runtime) {
+  const text = (await read(client, posix.join(target.remoteDir, '.htaccess'))).text;
+  const expected = `SetEnv WEB_TEMPLATE_RUNTIME_CONFIG ${quote(runtime.serverRuntimeFile ?? runtime.runtimeFile)}`;
+  const selections = text
+    .split(/\r?\n/)
+    .filter((line) => /^\s*SetEnv\s+WEB_TEMPLATE_RUNTIME_CONFIG\b/i.test(line));
+  if (selections.length !== 1 || selections[0] !== expected)
+    throw new LocalError(
+      'Passenger no selecciona la generación publicada. No se limpian runtimes antiguos.',
+    );
+}
+
 export async function verifyProtectedPaths(request, baseUrl, paths) {
   for (const path of paths) {
     let response;
