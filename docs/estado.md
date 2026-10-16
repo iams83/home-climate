@@ -1,12 +1,12 @@
 # Estado y próximos pasos
 
-Actualizado el **17 de octubre de 2026**; última suite de aplicación en main: **17 de octubre**. Para retomar el trabajo, empieza por la fila del destino y su siguiente acción. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); el historial está en Git.
+Actualizado el **17 de octubre de 2026**; última verificación integral en dev/main: **17 de octubre**. Para retomar el trabajo, empieza por la fila del destino y su siguiente acción. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); el historial está en Git.
 
-| Destino     | Estado real                                                                                                                                  | Siguiente acción                                                                                                    |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Local       | Validado por el usuario: Google, nota, fichero, HMAC y reutilización tras reiniciar servidor/launcher.                                       | Mantener regresiones; completar persistencia de la demo con MariaDB.                                                |
-| Dinahosting | **Actuación fallida, publicación no aceptada.** Retirada main incompleta: 84/87 entradas, pendientes `tmp/restart.txt`, `tmp` y `.htaccess`. | Recuperar la retirada, reinstalar y aceptar main; después verificar dev. [Checklist](deployment/dinahosting.md).    |
-| AWS         | CDK y CodePipeline implementados; ninguna publicación real aceptada. Launcher con editor y Git local reales, resto del proceso simulado.     | Implementar el [proceso acordado](aws.md#estado-recuperación-y-fases-de-implementación); aceptar dev antes de main. |
+| Destino     | Estado real                                                                                                                              | Siguiente acción                                                                                                    |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Local       | **Instalación, actualización y desinstalación depuradas, probadas varias veces y funcionando correctamente**, según el usuario.          | Mantener regresiones; completar persistencia de la demo con MariaDB.                                                |
+| Dinahosting | **Instalación, actualización y desinstalación depuradas, probadas varias veces y funcionando correctamente**, según el usuario.          | Mantener regresiones y repetir el [checklist](deployment/dinahosting.md) en nuevas publicaciones.                   |
+| AWS         | CDK y CodePipeline implementados; ninguna publicación real aceptada. Launcher con editor y Git local reales, resto del proceso simulado. | Implementar el [proceso acordado](aws.md#estado-recuperación-y-fases-de-implementación); aceptar dev antes de main. |
 
 ## Disponible
 
@@ -22,15 +22,17 @@ Actualizado el **17 de octubre de 2026**; última suite de aplicación en main: 
 
 ## Evidencia vigente
 
+**Validación operativa confirmada por el usuario el 17 de octubre de 2026:** los procesos de **instalación, actualización y desinstalación de Local y Dinahosting** ya se han depurado y probado varias veces, y **funcionan correctamente**. Esta confirmación corresponde a su uso real y se añade a la evidencia automatizada siguiente. En Local se mantiene además la validación de Google, nota, fichero, HMAC y reutilización tras reiniciar servidor/launcher.
+
 Node **24.19.0**, npm **11.17.0**. TypeScript y suites de aplicación, infraestructura y empaquetado completadas en dev/main con revisión fija por ejecución, sin perfiles privados y con SQL externo desactivado. Las pruebas que necesitan sockets/procesos se ejecutaron fuera del aislamiento. Los protocolos usan perfiles ficticios; también se validan las seis composiciones públicas. Simulación OIDC/AWS/Passenger y síntesis no acreditan servicios remotos.
 
-| Comprobación          | Resultado por entorno                                                                                                                         |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Aplicación y launcher | **Main: 272 correctas y 1 integración SQL real omitida**; TypeScript del asistente correcto. Última evidencia dev: 271 correctas y 1 omitida. |
-| Infraestructura       | **8 correctas**; `aws:synth` genera los cuatro stacks en dev y main. Sin IAM efectivo ni despliegue verificados.                              |
-| Empaquetado           | **7 correctas**: Node/Passenger simulado y Lambda; identidad, health, HMAC, OIDC y diagnósticos sin exposición HTTP.                          |
-| Dependencias          | Último `npm audit --package-lock-only --ignore-scripts`: **0 vulnerabilidades conocidas** en raíz y launcher. Sin reinstalación.              |
-| Documentación         | Guías contrastadas con código, comandos y pruebas; enlaces locales/anclajes y formato comprobados.                                            |
+| Comprobación          | Resultado por entorno                                                                                                                     |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Aplicación y launcher | **Dev y main: 272 correctas y 1 integración SQL real omitida por entorno**; TypeScript del asistente correcto.                            |
+| Infraestructura       | **8 correctas**; `aws:synth` genera los cuatro stacks en dev y main. Sin IAM efectivo ni despliegue verificados.                          |
+| Empaquetado           | **7 correctas**: Node/Passenger simulado y Lambda; identidad, health, HMAC, OIDC y diagnósticos sin exposición HTTP.                      |
+| Dependencias          | Último `npm audit --package-lock-only --ignore-scripts`: **0 vulnerabilidades conocidas** en raíz y launcher. Sin reinstalación.          |
+| Documentación         | 13 documentos y 242 enlaces locales/anclajes comprobados, sin errores; formato Prettier correcto y guías contrastadas con código/pruebas. |
 
 Las regresiones cubren consentimiento Git y huella de fuentes; sesión/CSRF, conflictos y respuestas tardías; generaciones, recuperación y renovación SFTP; omisiones sin acreditar recursos; catálogo exclusivo de AWS; y retención del bucket junto con su política HTTPS. Los detalles ejecutables están en las pruebas enlazadas desde [AGENTS.md](../AGENTS.md).
 
@@ -38,17 +40,15 @@ Launcher con DOM simulado: generación desde los pasos, espera al switch sin arr
 
 SFTP con fixtures: bloqueo raíz antes del inventario y rechazo del borrado si cambia; continuación tras fallos por entrada y conservación de `.htaccess` con restos; resumen final verificado o marcado como no verificable; reintento con inventario/confirmación nuevos. La limpieza de Actualización conserva la generación seleccionada, acepta carpetas cortas/UUID y registra fallos parciales sin leer sobres/claves. API/snapshots conservan los IDs cortos. No acredita el efecto HTTP en Apache ni la recuperación del hosting real.
 
-Activación de Dinahosting: 65 regresiones del destino y TypeScript del asistente correctos tras distinguir alta inicial y reinicio; el diálogo usa los metadatos reales del plan y conserva la confirmación manual. Sin operaciones sobre el panel real.
+Activación de Dinahosting: 65 regresiones del destino y TypeScript del asistente correctos tras distinguir alta inicial y reinicio; el diálogo usa los metadatos reales del plan y conserva la confirmación manual. Estas regresiones no realizan operaciones sobre el panel real.
 
 MariaDB: caducidad, persistencia, CAS entre pools, revisiones y consumo atómico comprobados con base real; falta persistencia de la demo tras reiniciar. Versión **11.8** comunicada por el usuario.
 
-En Dinahosting el usuario había confirmado MariaDB, Google, Node 22.23, SFTP y reinicio Passenger; hello/health mostraron main/dinahosting y `18e8953-dirty`. Eso **no acredita la recuperación actual**. La comprobación HTTP previa obtuvo 200 para código/configuración físicos y 403 para diagnósticos privados y `.htaccess`, sin leer cuerpos. El bloqueo está probado con fixtures, pendiente de comprobar en el hosting. La retirada incompleta se observó mediante metadatos del launcher, sin leer archivos.
-
 ## Siguiente trabajo
 
-1. **Recuperar Dinahosting.** Reiniciar el launcher, enumerar los restos, revisar ruta/código del fallo y confirmar un inventario nuevo. Reinstalar, comprobar 403/404 para archivos físicos y aceptar Google, nota, fichero, HMAC, persistencia, TLS y recuperación en main; repetir en dev y comprobar aislamiento. Revisar identidad/permisos de Passenger y sustituir cualquier escritura temporal para todos en `.local` por usuario/grupo o ACL. [Checklist](deployment/dinahosting.md).
+1. **Mantener Local y Dinahosting.** Conservar las regresiones de instalación, actualización y desinstalación ya validadas. Repetir el [checklist](deployment/dinahosting.md) en nuevas publicaciones y mantener permisos, protección HTTP, copias y aislamiento por entorno.
 2. **Completar el launcher AWS.** Controlador/identidad, plataformas y pipelines, seguimiento por SHA, generaciones en Secrets Manager, control previo a Publish y Desmantelamiento; conservar publicación automática desde dev/main. [Fases](aws.md#estado-recuperación-y-fases-de-implementación).
-3. **Aceptar AWS real: dev y después main.** Personalizar cuenta/zona/repositorio y verificar IAM, DNS/TLS, Cognito, datos, coexistencia y aislamiento. [Checklist](deployment/aws.md).
-4. **Verificar recuperación y retirada.** Probar restauración, retención/eliminación y reinstalación con datos ficticios, incluida política HTTPS retenida. La retirada real de Dinahosting sigue pendiente. Fijar las bases Docker por digest tras construirlas.
+3. **Aceptar AWS real: dev y después main.** Personalizar cuenta/zona/repositorio y verificar IAM, DNS/TLS, Cognito, datos, coexistencia y aislamiento. Resolver la política de caché HTML/retención de assets y las cabeceras de seguridad del frontend CloudFront; las carencias están confirmadas por código/síntesis, sin reproducción remota. [Publicación y límites actuales](aws.md#comandos). [Checklist](deployment/aws.md).
+4. **Verificar recuperación y retirada AWS.** Probar restauración, retención/eliminación y reinstalación con datos ficticios, incluida política HTTPS retenida. Fijar las bases Docker por digest tras construirlas.
 
 También pendientes: persistencia local de la demo con MariaDB y revisión visual/accesible de Secretos, switch, guardado, arrastre, conflictos y responsive. Mejoras no bloqueantes: OpenAPI con cookie/CSRF/413 y diagnósticos operativos saneados más completos.

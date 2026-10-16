@@ -8,7 +8,7 @@ Ejecuta los comandos desde la raíz del repositorio. Los ejemplos usan PowerShel
 | Dinahosting | [Dinahosting](dinahosting.md) | Node/Passenger, MySQL/MariaDB, disco, secretos cifrados y Google        |
 | AWS         | [AWS](aws.md)                 | Ramas dev/main, Lambda Docker, DynamoDB, S3, Secrets Manager y Cognito  |
 
-Los checklists describen instalación, actualización y aceptación. Los contratos y detalles de proveedores permanecen en [configuración](../configuracion.md), [desarrollo local](../desarrollo-local.md), [Dinahosting](../dinahosting.md) y [AWS](../aws.md). [Estado](../estado.md) concentra la evidencia: Dinahosting y AWS todavía requieren verificación real.
+Los checklists describen instalación, actualización y aceptación. Los contratos y detalles de proveedores permanecen en [configuración](../configuracion.md), [desarrollo local](../desarrollo-local.md), [Dinahosting](../dinahosting.md) y [AWS](../aws.md). [Estado](../estado.md) concentra la evidencia: el usuario confirma que instalación, actualización y desinstalación de Local y Dinahosting están depuradas, probadas varias veces y funcionando correctamente. AWS todavía requiere verificación real.
 
 ## Revisión que se publica
 
