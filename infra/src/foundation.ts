@@ -17,24 +17,30 @@ export class FoundationStack extends Stack {
     super(scope, id, props);
     Tags.of(this).add('Project', c.project.name);
     Tags.of(this).add('Environment', c.environment);
-    const files = new s3.Bucket(this, 'Files', {
-      bucketName: c.names.files,
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      enforceSSL: true,
-      versioned: true,
-      removalPolicy: RemovalPolicy.RETAIN,
-    });
+    const files =
+      c.providers.files === 's3'
+        ? new s3.Bucket(this, 'Files', {
+            bucketName: c.names.files,
+            encryption: s3.BucketEncryption.S3_MANAGED,
+            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+            enforceSSL: true,
+            versioned: true,
+            removalPolicy: RemovalPolicy.RETAIN,
+          })
+        : undefined;
     // Retained data must keep its HTTPS policy when the stack is removed/replaced.
-    files.policy!.applyRemovalPolicy(RemovalPolicy.RETAIN);
-    const table = new dynamodb.Table(this, 'Records', {
-      tableName: c.names.table,
-      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
-      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-      timeToLiveAttribute: 'expiresAt',
-      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-      removalPolicy: RemovalPolicy.RETAIN,
-    });
+    files?.policy!.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    const table =
+      c.providers.database === 'dynamodb'
+        ? new dynamodb.Table(this, 'Records', {
+            tableName: c.names.table,
+            partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+            billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+            timeToLiveAttribute: 'expiresAt',
+            pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+            removalPolicy: RemovalPolicy.RETAIN,
+          })
+        : undefined;
     const secrets = new sm.Secret(this, 'Secrets', {
       secretName: c.names.secret,
       generateSecretString: {
@@ -45,16 +51,19 @@ export class FoundationStack extends Stack {
       },
     });
     secrets.applyRemovalPolicy(RemovalPolicy.RETAIN);
-    const pool = new cognito.UserPool(this, 'Identity', {
-      userPoolName: `${c.names.stem}-identity`,
-      selfSignUpEnabled: true,
-      signInAliases: { email: true },
-      autoVerify: { email: true },
-      standardAttributes: { email: { required: true, mutable: true } },
-      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
-      removalPolicy: RemovalPolicy.RETAIN,
-    });
-    pool.addDomain('LoginDomain', {
+    const pool =
+      c.providers.auth === 'cognito'
+        ? new cognito.UserPool(this, 'Identity', {
+            userPoolName: `${c.names.stem}-identity`,
+            selfSignUpEnabled: true,
+            signInAliases: { email: true },
+            autoVerify: { email: true },
+            standardAttributes: { email: { required: true, mutable: true } },
+            accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+            removalPolicy: RemovalPolicy.RETAIN,
+          })
+        : undefined;
+    pool?.addDomain('LoginDomain', {
       cognitoDomain: { domainPrefix: `${c.names.stem}-${c.aws.accountId}` },
     });
     const callbacks = [
@@ -62,7 +71,7 @@ export class FoundationStack extends Stack {
       ...c.aws.cognitoCallbacks,
       ...(c.environment === 'dev' ? ['http://localhost:3000/api/auth/callback'] : []),
     ];
-    const client = pool.addClient('Web', {
+    const client = pool?.addClient('Web', {
       userPoolClientName: `${c.names.stem}-web`,
       generateSecret: false,
       preventUserExistenceErrors: true,
@@ -83,10 +92,12 @@ export class FoundationStack extends Stack {
         destination: 'aws',
         resources: {
           ...(Object.keys(productCatalog).length ? { product: productCatalog } : {}),
-          files: { bucket: files.bucketName },
-          database: { table: table.tableName },
+          ...(files ? { files: { bucket: files.bucketName } } : {}),
+          ...(table ? { database: { table: table.tableName } } : {}),
           secrets: { application: secrets.secretName },
-          auth: { issuer: pool.userPoolProviderUrl, clientId: client.userPoolClientId },
+          ...(pool && client
+            ? { auth: { issuer: pool.userPoolProviderUrl, clientId: client.userPoolClientId } }
+            : {}),
         },
       }),
     });

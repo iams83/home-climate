@@ -464,7 +464,7 @@ select {
   gap: 15px;
 }
 .panel {
-  border: 1px solid #363d48;
+  border: 0;
   border-radius: 5px;
   background: #1d222a;
   overflow: hidden;
@@ -1516,11 +1516,66 @@ dialog .dialog-actions {
     flex-wrap: wrap;
   }
 }
-.step-operations ol {
-  padding-left: 1.5rem;
-  line-height: 1.6;
+.runtime-summary {
+  margin-bottom: 18px;
+}
+.runtime-paths {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+.runtime-paths > div {
+  min-width: 0;
+}
+.runtime-paths dt {
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 6px;
+}
+.runtime-paths dd {
+  margin: 0;
+}
+.runtime-paths code {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: #171c23;
+  color: #cbd6e6;
+  font: 11px/1.6 var(--mono);
   overflow-wrap: anywhere;
 }
+.runtime-summary .workflow-note {
+  margin-bottom: 0;
+}
+.step-operations {
+  margin: 16px 0;
+  padding: 12px 14px;
+  border-radius: 4px;
+  background: #191e25;
+  color: #b7c4d5;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.step-operations h3 {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+.step-operations ol {
+  margin: 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+.step-operations li::marker {
+  color: var(--accent);
+  font: 11px var(--mono);
+}
 .step-operations li + li {
-  margin-top: 0.65rem;
+  margin-top: 8px;
+}
+.step-operations .workflow-note {
+  margin: 12px 0 0;
 }

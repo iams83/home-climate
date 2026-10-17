@@ -81,6 +81,35 @@ test('rutas de configuración: perfil local, ramas, capas aplicadas y proveedore
   assert.equal(configurationPaths(remoteOnly).filesDirectory, null);
 });
 
+test('worker local: recursos desactivados no exigen OAuth ni SQL y no tienen rutas de datos', async (t) => {
+  const root = await fixture(t);
+  await writeFile(
+    resolve(root, 'config/deployments/dev/local.yaml'),
+    JSON.stringify({
+      app: { publicUrl: 'http://localhost:3000' },
+      services: {
+        database: { provider: 'none' },
+        files: { provider: 'none' },
+        auth: { provider: 'none' },
+      },
+    }),
+  );
+  const { stdout } = await exec(
+    process.execPath,
+    [resolve(repository, 'utils/deploy-assistant/config-worker.mjs'), root],
+    {
+      cwd: root,
+      env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' },
+    },
+  );
+  const config = JSON.parse(stdout);
+  assert.equal(config.authConfigured, true);
+  assert.deepEqual(config.requiredSecrets, []);
+  assert.equal(config.paths.databaseFile, null);
+  assert.equal(config.paths.filesDirectory, null);
+  assert.equal(config.providers.auth, 'none');
+});
+
 test('worker local: rutas del perfil privado sin catálogo ni valores privados', async (t) => {
   const root = await fixture(t);
   const privateFile = resolve(root, 'fixture-private.yaml');

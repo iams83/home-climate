@@ -10,6 +10,7 @@ export const createProductBackend: ProductBackend = ({
   secrets,
   project,
   environment,
+  capabilities,
 }) => {
   registerDemo(routes, {
     documents,
@@ -17,6 +18,7 @@ export const createProductBackend: ProductBackend = ({
     signingSecret: () => secrets.get('signingKey'),
     project,
     environment,
+    capabilities,
   });
   routes.register(
     {
@@ -28,14 +30,15 @@ export const createProductBackend: ProductBackend = ({
     },
     () => ({ message: (configuration.public as { title: string }).title }),
   );
-  routes.register(
-    {
-      method: 'get',
-      path: '/identity',
-      access: 'session',
-      description: 'Identidad autenticada',
-      output: z.object({ issuer: z.string(), subject: z.string() }),
-    },
-    ({ principal }) => ({ issuer: principal!.issuer, subject: principal!.subject }),
-  );
+  if (capabilities.auth)
+    routes.register(
+      {
+        method: 'get',
+        path: '/identity',
+        access: 'session',
+        description: 'Identidad autenticada',
+        output: z.object({ issuer: z.string(), subject: z.string() }),
+      },
+      ({ principal }) => ({ issuer: principal!.issuer, subject: principal!.subject }),
+    );
 };

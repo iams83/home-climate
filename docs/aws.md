@@ -37,6 +37,8 @@ Cada entorno posee cuatro stacks:
 
 Los buckets llevan además el ID de cuenta para evitar colisiones entre cuentas. Se validan nombres; no se truncan ni se inventa un generador de nombres. La zona y el toolkit son dependencias compartidas. Los identificadores que asigna AWS aparecen en los outputs y en el catálogo.
 
+Foundation crea los recursos de datos e identidad según sus proveedores: `files.provider: none` omite S3 de datos; `database.provider: none` omite DynamoDB y exige `auth.provider: none`, que omite Cognito. También se omiten sus entradas del catálogo y permisos. El bucket del frontend y el de artefactos permanecen. Desactivar conserva los datos previamente retenidos; no equivale a borrarlos. Declara la selección en el YAML versionado del producto para que plataforma, foundation y aplicación usen los mismos proveedores en el pipeline. Consulta [recursos opcionales](configuracion.md#recursos-opcionales).
+
 Secuencia de pipeline, para las ramas homónimas `dev` y `main`:
 
 1. **Source** obtiene Git desde CodeConnections.

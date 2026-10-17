@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { Config } from '@web-template-project/config';
-import { loadProductMetadata } from '@web-template-project/config';
+import { loadProductMetadata, serviceCapabilities } from '@web-template-project/config';
 import type {
   ProductBackend,
   ProductBackendContext,
@@ -49,6 +49,7 @@ export async function prepareProduct(
       return filesPrefix + key;
     };
     const context: ProductBackendContext = {
+      capabilities: serviceCapabilities(config.services),
       routes: routeRegistry(`${config.app.apiBase}/product`, routes),
       documents: {
         get: (key) => services.repository.get(namespace + key),

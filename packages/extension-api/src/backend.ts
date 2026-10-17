@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { ServiceCapabilities } from '@web-template-project/contracts';
 export type RecordValue<T> = { value: T; revision: number; expiresAt?: number };
 export interface DocumentStore {
   get<T>(key: string): Promise<RecordValue<T> | undefined>;
@@ -41,6 +42,7 @@ export interface RouteRegistry {
   ): void;
 }
 export type ProductBackendContext = {
+  capabilities: ServiceCapabilities;
   routes: RouteRegistry;
   documents: DocumentStore;
   files: FileStore;

@@ -1,4 +1,5 @@
 import { sessionSchema, type SessionInfo } from '@web-template-project/contracts';
+import type { ServiceCapabilities } from '@web-template-project/contracts';
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -72,6 +73,7 @@ export class PlatformClient {
   }
 }
 export type ProductFrontendContext = {
+  capabilities?: ServiceCapabilities;
   client: PlatformClient;
   publicConfiguration: unknown;
   project: string;

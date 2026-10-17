@@ -35,13 +35,17 @@ if (layer === 'all' || layer === 'application') {
         environment: c.environment,
         destination: 'aws',
         resources: {
-          files: { bucket: c.names.files },
-          database: { table: c.names.table },
+          ...(c.providers.files === 's3' ? { files: { bucket: c.names.files } } : {}),
+          ...(c.providers.database === 'dynamodb' ? { database: { table: c.names.table } } : {}),
           secrets: { application: c.names.secret },
-          auth: {
-            issuer: `https://cognito-idp.${c.aws.region}.amazonaws.com/synthesis-only-pool`,
-            clientId: 'synthesis-only-client',
-          },
+          ...(c.providers.auth === 'cognito'
+            ? {
+                auth: {
+                  issuer: `https://cognito-idp.${c.aws.region}.amazonaws.com/synthesis-only-pool`,
+                  clientId: 'synthesis-only-client',
+                },
+              }
+            : {}),
         },
       };
   new ApplicationStack(

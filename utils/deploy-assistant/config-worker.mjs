@@ -51,7 +51,7 @@ try {
         files: c.services.files.provider,
         secrets: c.services.secrets.provider,
       },
-      authConfigured: Boolean(c.services.auth.clientId),
+      authConfigured: c.services.auth.provider === 'none' || Boolean(c.services.auth.clientId),
       requiredSecrets: [
         ...collectSecretReferences(c.product?.secrets),
         ...(c.demo?.enabled === false

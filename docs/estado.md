@@ -1,6 +1,6 @@
 # Estado y próximos pasos
 
-Evidencia vigente al **17 de octubre de 2026**. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); el historial de cambios pertenece a Git.
+Evidencia vigente al **18 de octubre de 2026**. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); el historial de cambios pertenece a Git.
 
 ## Operación real
 
@@ -12,21 +12,25 @@ Evidencia vigente al **17 de octubre de 2026**. Los contratos están en [arquite
 
 Comprobación actual del frontend en Local/main: «Backend conectado», saludo, cuatro recursos OK, recomprobación y lectura privada con la sesión existente. La UI se actualiza con Lit y mantiene la CSP sin scripts inline ni intentos de `eval`. Regresiones en [frontend-health](../tests/frontend-health.test.mjs) y [frontend-runtime](../tests/frontend-runtime.test.mjs).
 
+Estilos del launcher comprobados en navegador: «Operaciones previstas» usa el componente compartido de Local/Dinahosting/AWS, y «Runtime local seleccionado» presenta las rutas con tipografía monoespaciada y ajuste de línea. El resumen se revisó con datos ficticios y rutas largas, sin leer secretos reales; TypeScript del asistente correcto.
+
+Se han retirado los marcos exteriores de los paneles, las operaciones y las rutas del runtime, conservando fondos y separadores internos. El formato CSS está comprobado; falta revisar visualmente este último ajuste, ya que el navegador no pudo conectar con el launcher.
+
 MariaDB **11.8**: caducidad, persistencia del adaptador, CAS entre pools, revisiones y consumo atómico comprobados con una base real. Falta verificar la demo tras reiniciar.
 
 ## Comprobaciones automatizadas
 
-Node **24.19.0**, npm **11.17.0**, sin perfiles privados y con SQL externo desactivado. Las pruebas de sockets/procesos se ejecutaron fuera del aislamiento de Windows; la última suite completa de main utilizó dos procesos simultáneos por el límite de memoria virtual.
+Node **24.19.0**, npm **11.17.0**, sin perfiles privados y con SQL externo desactivado. Las pruebas de sockets/procesos se ejecutaron fuera del aislamiento de Windows.
 
-| Comprobación                  | Resultado                                                                                                                                                          |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Aplicación y launcher         | Dev: **280 correctas**; main: **283 correctas**. Una integración SQL real omitida por entorno.                                                                     |
-| TypeScript del launcher       | Correcto.                                                                                                                                                          |
-| Passenger y planes            | **76 regresiones correctas**: reinstalación retira solo el bloqueo global generado por Desinstalación; conserva reglas propias, protección privada e idempotencia. |
-| Build y regresiones afectadas | Build correcto y **17 pruebas** de UI, cliente, proxy, Swagger e inicialización del fork correctas.                                                                |
-| Infraestructura               | **10 correctas** y cuatro stacks sintetizados en dev/main.                                                                                                         |
-| Empaquetado                   | **7 correctas** en dev/main; main repetido tras la corrección del frontend.                                                                                        |
-| Documentación                 | Enlaces y anclajes locales, formato y comandos contrastados con las fuentes.                                                                                       |
+| Comprobación            | Resultado                                                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Aplicación y launcher   | **292 correctas en dev y en main**; una integración SQL real omitida en cada entorno.                                                                              |
+| TypeScript del launcher | Correcto.                                                                                                                                                          |
+| Passenger y planes      | **76 regresiones correctas**: reinstalación retira solo el bloqueo global generado por Desinstalación; conserva reglas propias, protección privada e idempotencia. |
+| Recursos opcionales     | Configuración/snapshot, runtime, health, UI y smoke con `provider: none` correctos; sin accesos a recursos desactivados ni fallback en memoria.                    |
+| Infraestructura         | **11 correctas**, incluidas combinaciones opcionales en dev/main; cuatro stacks sintetizados.                                                                      |
+| Empaquetado             | **8 correctas en dev y en main**, incluido Lambda sin base de datos, ficheros ni Cognito, sin llamadas AWS.                                                        |
+| Documentación           | Enlaces y anclajes locales, formato y comandos contrastados con las fuentes.                                                                                       |
 
 Cobertura relevante:
 

@@ -6,14 +6,15 @@ export const helloSchema = z.object({
   destination: z.enum(['local', 'dinahosting', 'aws']),
   revision: z.string(),
 });
-export const resourceStatusSchema = z.enum(['OK', 'ERROR']);
+export type ServiceCapabilities = { database: boolean; files: boolean; auth: boolean };
+export const resourceStatusSchema = z.enum(['OK', 'ERROR', 'DISABLED']);
 export const healthSchema = z
   .object({
     ok: z.boolean(),
     revision: z.string(),
     resources: z
       .object({
-        secrets: resourceStatusSchema,
+        secrets: z.enum(['OK', 'ERROR']),
         files: resourceStatusSchema,
         database: resourceStatusSchema,
         auth: resourceStatusSchema,
@@ -22,7 +23,7 @@ export const healthSchema = z
   })
   .strict()
   .refine(
-    (health) => health.ok === Object.values(health.resources).every((status) => status === 'OK'),
+    (health) => health.ok === Object.values(health.resources).every((status) => status !== 'ERROR'),
   );
 export const noteSchema = z.object({ text: z.string().max(2000) }).strict();
 export const fileSchema = z.object({ text: z.string().max(16384) }).strict();

@@ -171,8 +171,8 @@ const definitions = {
     id: 'accept',
     title: 'Aceptar el flujo funcional',
     description:
-      'Abre la aplicación. Comprueba login, nota, fichero y HMAC; detén y arranca con los controles del asistente y confirma persistencia, logout y nuevo login. La confirmación se registra como evidencia manual.',
-    command: 'Login → nota → fichero → HMAC → reinicio',
+      'Abre la aplicación y comprueba sus funciones habilitadas. Si hay login, verifica sesión y logout; si hay datos o ficheros, confirma persistencia tras detener y arrancar con los controles del asistente. La confirmación se registra como evidencia manual.',
+    command: 'Funciones habilitadas → reinicio → comprobación',
     manual: true,
     checks: ['Smoke público correcto', 'Comprobación manual del usuario'],
   },
@@ -807,7 +807,7 @@ export function createLocalController({
         fetcher,
       );
       log(
-        'Smoke público correcto: recursos, identidad y assets coherentes. El flujo privado queda pendiente.',
+        'Smoke público correcto: recursos, identidad y assets coherentes. La aceptación funcional queda pendiente.',
         'success',
       );
     } else if (id === 'accept') {
@@ -822,10 +822,13 @@ export function createLocalController({
         );
       if (body.confirmation !== 'verified')
         throw new LocalError(
-          'Confirma el flujo privado y la persistencia después del reinicio.',
+          'Confirma las funciones habilitadas y su persistencia después del reinicio.',
           400,
         );
-      log('Usuario: flujo privado y persistencia confirmados. Evidencia manual.', 'success');
+      log(
+        'Usuario: funciones habilitadas y persistencia confirmadas. Evidencia manual.',
+        'success',
+      );
     }
   }
   function launch(id, body = {}, control = false) {

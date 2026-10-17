@@ -2,6 +2,8 @@
 
 [Índice](README.md) · [Proveedores y secretos](../desarrollo-local.md)
 
+Si has desactivado recursos con `provider: none`, omite sus pasos de configuración/prueba y acepta las funciones habilitadas del producto. Sin base de datos, desactiva también auth. [Recursos opcionales](../configuracion.md#recursos-opcionales).
+
 Por defecto: destino **local**, entorno inferido de Git (**main → main; otras ramas → dev**), URL `http://localhost:3000`, Node, NeDB embebida, disco privado, sobre cifrado y Google directo. Prepara Google y los secretos antes de arrancar. El saludo, health y Swagger son rutas públicas de la aplicación encendida.
 
 Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor-local): instalar/actualizar genera `runtime.yaml` y un subconjunto cifrado en `.local/<entorno>/local/deployments/<UUID>/`. El plan espera en **Arrancar el servidor manualmente**: encender **Servidor local** con el switch de la cabecera. Al confirmar el arranque, avanza a **Comprobar la publicación** y después pide **Aceptar el flujo funcional**. Cada arranque, incluido el forzado, exige esa generación y el almacén unificado desbloqueado. El checklist siguiente utiliza terminal. En ambos casos, smoke y aceptación se realizan con el servidor encendido.

@@ -79,3 +79,71 @@ test('bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)
     assert.ok(asset.body.length > 100);
   }
 });
+
+test('bundle Lambda: arranca sin base de datos, ficheros ni Cognito y sin sus entradas de catálogo', async () => {
+  const root = resolve(import.meta.dirname, '../..');
+  const environment = (await readFile(resolve(root, 'release/aws/ENVIRONMENT'), 'utf8')).trim();
+  const { name: project } = JSON.parse(
+    await readFile(resolve(root, 'release/aws/package.json'), 'utf8'),
+  );
+  const catalog = {
+    project,
+    environment,
+    destination: 'aws',
+    resources: { secrets: { application: 'fixture-secret' } },
+  };
+  const config = loadConfig({
+    rootDir: root,
+    environment,
+    destination: 'aws',
+    env: {},
+    catalog,
+    layerContents: {
+      [resolve(root, `config/deployments/${environment}/aws.yaml`)]: JSON.stringify({
+        app: { publicUrl: 'https://example.invalid' },
+        services: {
+          database: { provider: 'none' },
+          files: { provider: 'none' },
+          auth: { provider: 'none' },
+        },
+      }),
+    },
+  });
+  const snapshot = runtimeSnapshot(config);
+  process.env.WEB_TEMPLATE_ROOT = resolve(root, 'release/aws');
+  delete process.env.WEB_TEMPLATE_ENVIRONMENT;
+  process.env.WEB_TEMPLATE_DESTINATION = 'aws';
+  delete process.env.APP_REVISION;
+  process.env.WEB_TEMPLATE_RESOURCES = JSON.stringify(catalog);
+  process.env.WEB_TEMPLATE_RUNTIME_CONFIGURATION = JSON.stringify(snapshot);
+  const { handler } = await import(
+    pathToFileURL(resolve(root, 'release/aws/index.mjs')).href + '?optional'
+  );
+  const request = async (path) =>
+    handler(
+      {
+        version: '2.0',
+        routeKey: '$default',
+        rawPath: path,
+        rawQueryString: '',
+        headers: {
+          host: 'api.example',
+          cookie: 'wts_' + catalog.project + '_' + catalog.environment + '=' + 's'.repeat(43),
+        },
+        requestContext: { http: { method: 'GET', path, protocol: 'HTTP/1.1' } },
+        isBase64Encoded: false,
+      },
+      {},
+    );
+  assert.equal((await request('/api/hello')).statusCode, 200);
+  assert.deepEqual(JSON.parse((await request('/api/auth/session')).body), { authenticated: false });
+  assert.deepEqual(JSON.parse((await request('/api/config')).body).capabilities, {
+    database: false,
+    files: false,
+    auth: false,
+  });
+  assert.equal((await request('/api/auth/login')).statusCode, 404);
+  const spec = JSON.parse((await request('/api/openapi.json')).body);
+  assert.equal(spec.paths['/api/product/file'], undefined);
+  assert.equal(spec.paths['/api/product/note'], undefined);
+});

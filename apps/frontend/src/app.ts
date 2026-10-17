@@ -27,6 +27,7 @@ class ApplicationHost extends HTMLElement {
             publicConfiguration: configuration.product ?? {},
             project: configuration.project,
             basePath: configuration.basePath,
+            capabilities: configuration.capabilities,
           }),
         );
       await client.refreshSession().catch(() => {});

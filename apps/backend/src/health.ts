@@ -8,7 +8,7 @@ import { healthDiagnostic } from './health-diagnostics.js';
 export function createHealthCheck(
   config: Config,
   services: Services,
-  provider: IdentityProvider,
+  provider: IdentityProvider | undefined,
   revision: string,
   reportFailure: FailureReporter = console.error,
   timeoutMs = 12000,
@@ -28,15 +28,19 @@ export function createHealthCheck(
     for (const name of secretNames(config.services.database.connectionSecret)) names.add(name);
   const checks = {
     secrets: () => services.secrets.check([...names]),
-    files: () => services.files.check(),
-    database: () => services.repository.get('health:database'),
-    auth: () => provider.check(),
+    files: config.services.files.provider === 'none' ? undefined : () => services.files.check(),
+    database:
+      config.services.database.provider === 'none'
+        ? undefined
+        : () => services.repository.get('health:database'),
+    auth: config.services.auth.provider === 'none' ? undefined : () => provider!.check(),
   };
   let running: Promise<{ health: Health; diagnosticStatus?: string }> | undefined;
   return () => {
     running ??= (async () => {
       const results = await Promise.all(
         Object.entries(checks).map(async ([resource, action]) => {
+          if (!action) return { resource, status: 'DISABLED' as const };
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             await Promise.race([
@@ -60,7 +64,7 @@ export function createHealthCheck(
         }),
       );
       const health: Health = {
-        ok: results.every((result) => result.status === 'OK'),
+        ok: results.every((result) => result.status !== 'ERROR'),
         revision,
         resources: Object.fromEntries(
           results.map(({ resource, status }) => [resource, status]),

@@ -2,6 +2,8 @@
 
 [Índice](README.md) · [Contrato y diagnóstico](../dinahosting.md)
 
+Si has desactivado recursos con `provider: none`, omite la preparación de SQL/Google/ficheros y sus pruebas cuando no correspondan. La protección del runtime sigue siendo obligatoria. [Recursos opcionales](../configuracion.md#recursos-opcionales).
+
 Flujo: **preparar hosting → publicar con el launcher → dar de alta la aplicación (Primera instalación) o reiniciar (Actualización) → aceptar → limpiar runtimes si es Actualización**. El bundle se compila localmente y no requiere instalar dependencias en el servidor.
 
 ## Preparación del hosting — una vez por entorno

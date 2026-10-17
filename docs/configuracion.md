@@ -132,11 +132,14 @@ Este fragmento muestra los campos comunes; un perfil completo también necesita 
 | secrets            | `aws-secrets-manager` | `secretId`                                                                       |
 | files              | `local`               | `directory`                                                                      |
 | files              | `s3`                  | `bucket`                                                                         |
+| files              | `none`                | Ninguno; sin almacenamiento de ficheros                                          |
 | database           | `nedb`                | `file`                                                                           |
 | database           | `mysql`               | `connectionSecret`, `database`; `connectionLimit` opcional (1–20, por defecto 5) |
 | database           | `dynamodb`            | `table`                                                                          |
+| database           | `none`                | Ninguno; sin repositorio de documentos                                           |
 | auth               | `google`              | `clientId`, `clientSecret`                                                       |
 | auth               | `cognito`             | `issuer`, `clientId`                                                             |
+| auth               | `none`                | Ninguno; sin login ni sesiones                                                   |
 
 Los campos de texto de los servicios, `demo.signingSecret` y el bloque `deployment` admiten `${secret.nombre}`, completa o dentro de otros strings. El usuario elige los nombres: no existe un espacio obligatorio por destino. `services.secrets` y los selectores `provider` no admiten estas referencias, porque permiten abrir el proveedor. Los campos numéricos siguen siendo numéricos; los valores públicos de app/proyecto no admiten secretos.
 
@@ -170,6 +173,38 @@ La contraseña separada se codifica como componente URL antes de conectar. Si in
 La configuración se valida al cargarla, pero algunas conexiones y secretos se abren al primer uso. `config:check` no acredita proveedores operativos. `/health` comprueba secretos, ficheros, base de datos e identidad sin iniciar sesión; devuelve estados individuales y 503 si falla alguno. Smoke y la página principal utilizan ese contrato; consulta [alcance de las comprobaciones](arquitectura.md#hello-world-y-contrato-http). No hay fallback silencioso entre proveedores.
 
 Los bloques completos están en [local](../config/destinations/local.yaml), [Dinahosting](../config/destinations/dinahosting.yaml) y [AWS](../config/destinations/aws.yaml).
+
+### Recursos opcionales
+
+Los perfiles iniciales conservan todos los recursos de la demo. Cada proyecto puede desactivar base de datos y ficheros por separado mediante `provider: none`, en su capa de destino o montaje. Cambiar de proveedor reemplaza el bloque completo: no conserva rutas, tabla, bucket ni referencias a secretos del proveedor anterior. `none` no admite parámetros adicionales; omitir el bloque en una capa conserva el valor heredado.
+
+Una web sin ficheros mantiene la base de datos y el login:
+
+```yaml
+services:
+  files:
+    provider: none
+```
+
+Una web sin base de datos ni ficheros:
+
+```yaml
+services:
+  database:
+    provider: none
+  files:
+    provider: none
+  auth:
+    provider: none
+```
+
+El login necesita un repositorio persistente para sesiones y consumo atómico de estado OAuth. `database: {provider: none}` con Google o Cognito se rechaza al validar; no existe sustitución en memoria. `auth: {provider: none}` conserva `/auth/session` con `authenticated: false`, sin consultar cookies ni proveedores, y retira login/callback/logout de OpenAPI. La demo privada de la plantilla y su secreto HMAC quedan desactivados. Las rutas públicas del producto, hello, health y Swagger continúan disponibles. También se admite una web con ficheros y sin base de datos/login; el producto utiliza su puerto de ficheros desde el servidor.
+
+Health devuelve `DISABLED` para cada servicio desactivado y no lo consulta; responde 200 si los recursos habilitados están `OK`. El frontend y smoke aceptan ese estado. `/config` y los contextos de producto exponen `capabilities: {database, files, auth}` como booleanos. La demo oculta los controles desactivados y no intenta cargarlos. El contexto mantiene los puertos de documentos y ficheros; usarlos estando desactivados falla explícitamente con `DATABASE_DISABLED` o `FILES_DISABLED`, sin descartar escrituras ni crear almacenamiento alternativo.
+
+AWS omite la tabla DynamoDB y el bucket S3 de datos desactivados, sus entradas del catálogo y sus permisos de runtime/aprovisionamiento; también omite Cognito si auth es `none`. El bucket S3 del frontend sigue siendo necesario. Los recursos persistentes creados antes de desactivarlos mantienen la política de retención: desactivar no borra sus datos ni migra información. En Local/Dinahosting tampoco se eliminan bases o directorios existentes.
+
+En un fork, declara estos cambios bajo `product/config/` y adapta sus rutas según `capabilities`. Si has conservado código de la demo, actualiza su registro condicional o retíralo; elimina también el alias/referencia `signingKey` de tu producto si ya no utiliza HMAC. El launcher permite aceptar una configuración con auth desactivado; verifica únicamente las funciones y la persistencia de los recursos habilitados. El almacén de secretos continúa configurándose con su proveedor habitual.
 
 Dinahosting selecciona `mysql` en su capa de destino con nombre `${project.name}_${environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
 
@@ -225,6 +260,6 @@ La carga de infraestructura resuelve solo `infrastructure` y los campos público
 
 `infrastructure.aws` contiene `accountId`, `region`, `dns.zoneName`, `dns.hostedZoneId`, `repository.owner`, `repository.name`, `repository.connectionArn` opcional, `toolsVersion` y `cognitoCallbacks`. Cuenta/región deben coincidir entre dev/main. No almacenes secretos en esos campos; los valores iniciales de cuenta/zona/repositorio son marcadores de preparación.
 
-`GET <apiBase>/config` expone únicamente proyecto, entorno, destino, basePath, apiBase y proveedor de identidad. No devuelve credenciales, rutas privadas ni catálogo. La UI actual obtiene el saludo y la sesión mediante sus rutas; no necesita descargar toda la configuración.
+`GET <apiBase>/config` expone proyecto, entorno, destino, basePath, apiBase, proveedor de identidad, `demoEnabled`, capacidades y configuración pública del producto si existe. No devuelve credenciales, rutas privadas ni catálogo. La UI obtiene el saludo y la sesión mediante sus rutas.
 
 Tras compilar, `npm run config:check` valida el perfil seleccionado y muestra solo la proyección pública y los nombres de proveedores. Para preparar credenciales consulta [desarrollo local](desarrollo-local.md), [Dinahosting](dinahosting.md) o [AWS](aws.md).

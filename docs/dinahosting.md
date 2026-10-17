@@ -4,9 +4,11 @@ Destino Node/Passenger con Google directo, MySQL/MariaDB, disco y secretos cifra
 
 ## Requisitos
 
-Node **>= 22.16**, HTTPS, SFTP con huella SSH verificada y una base InnoDB propia por entorno. La cuenta utilizada tiene Node 22.23 según el usuario. Confirma permisos SQL y conectividad/TLS siguiendo [operación MySQL/MariaDB](desarrollo-local.md#mysql-y-mariadb-desde-local).
+MySQL/MariaDB y ficheros son opcionales con `provider: none`. Sin base de datos desactiva también auth; el launcher no necesitará la conexión SQL ni el secreto Google. La protección del runtime y de sus secretos sigue siendo necesaria. Consulta [recursos opcionales](configuracion.md#recursos-opcionales) y acepta solo los recursos habilitados en el checklist.
 
-Dev/main necesitan aplicaciones Passenger, bases y directorios de datos distintos. El entorno se guarda al compilar: rama `main` → main; cualquier otra rama con nombre → dev. Copiar el paquete a otra carpeta no cambia su entorno.
+Node **>= 22.16**, HTTPS y SFTP con huella SSH verificada. Si seleccionas MySQL/MariaDB, necesitas una base InnoDB propia por entorno. La cuenta utilizada tiene Node 22.23 según el usuario. Confirma permisos SQL y conectividad/TLS siguiendo [operación MySQL/MariaDB](desarrollo-local.md#mysql-y-mariadb-desde-local).
+
+Dev/main necesitan aplicaciones Passenger distintas, y bases/directorios de datos distintos cuando estén habilitados. El entorno se guarda al compilar: rama `main` → main; cualquier otra rama con nombre → dev. Copiar el paquete a otra carpeta no cambia su entorno.
 
 ## Configuración de la instalación
 
@@ -122,7 +124,7 @@ Si falla el arranque, `start.cjs` informa una categoría fija de configuración,
 
 Abre `<publicUrl>/api/health`, sin iniciar sesión. En main: [comprobar recursos](https://lavandadev.com/web-template/api/health). **Comprobar la publicación**, `npm run smoke -- URL` y la página principal utilizan esta ruta; sustituye a `/api/health/database`.
 
-Devuelve `ok`, `revision` y `resources` con `secrets`, `files`, `database` y `auth`, cada uno `OK` o `ERROR`. HTTP 200 indica que todos están disponibles; HTTP 503 conserva el JSON completo para identificar los fallos. El [contrato de health](arquitectura.md#hello-world-y-contrato-http) especifica qué verifica cada recurso. No acredita escrituras SQL/S3 ni un login completo con Google.
+Devuelve `ok`, `revision` y `resources` con `secrets`, `files`, `database` y `auth`: `OK` o `ERROR` para los habilitados, `DISABLED` para los desactivados. HTTP 200 indica que todos los habilitados están disponibles; HTTP 503 conserva el JSON completo para identificar los fallos. El [contrato de health](arquitectura.md#hello-world-y-contrato-http) especifica qué verifica cada recurso. No acredita escrituras SQL/S3 ni un login completo con Google.
 
 Consultar los fallos por SFTP en `<app.homeDir>/.local/diagnostics/health.log`: última comprobación fallida, fecha UTC y una línea `[health/check] HEALTH_<RECURSO>_UNAVAILABLE` por recurso fallido con un código permitido. No guarda valores, rutas ni mensajes originales. `X-Health-Diagnostics` indica `file`, `write-failed`, `stderr` o `reporter-failed`, con el significado de la tabla de login siguiente. Un éxito no borra el último fallo: comprobar su fecha. `database.log` de versiones anteriores ya no se actualiza.
 

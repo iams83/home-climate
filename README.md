@@ -2,6 +2,8 @@
 
 Plantilla Node/TypeScript con Hono, Lit/Vite y proveedores configurables de identidad, documentos, ficheros y secretos. Local y Dinahosting funcionan sin cuenta AWS; AWS utiliza CDK y CodePipeline. Requiere **Node >= 22.16**. Ejecuta los comandos desde la raíz; en PowerShell puedes usar `npm.cmd`.
 
+La base de datos y los ficheros son opcionales: selecciona `provider: none` en su bloque de `services`. Una web sin base de datos debe desactivar también el login, que guarda allí sus sesiones. Consulta los [ejemplos de configuración](docs/configuracion.md#recursos-opcionales).
+
 ## Crear un proyecto desde un fork
 
 Conserva el historial Git y elige un nombre Unix de hasta 27 caracteres:

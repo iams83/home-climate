@@ -22,14 +22,14 @@
     <a href="{{docs}}">Swagger · documentación de la API</a>
     <a href="{{schema}}">Contrato OpenAPI JSON</a>
   </section>
-  <section>
+  <section ?hidden="{{authHidden}}">
     <h2>Identidad</h2>
     <p>{{identity}}</p>
     <a class="button" href="{{login}}" ?hidden="{{authenticated}}">Iniciar sesión</a
     ><button @click="{{logout}}" ?hidden="{{anonymous}}" ?disabled="{{busy}}">Cerrar sesión</button>
   </section>
   <div ?hidden="{{anonymous}}">
-    <section>
+    <section ?hidden="{{noteHidden}}">
       <h2>NoSQL · dato privado</h2>
       <p role="status" aria-live="polite">{{noteStatus}}</p>
       <button
@@ -64,7 +64,7 @@
         </div>
       </div>
     </section>
-    <section>
+    <section ?hidden="{{fileHidden}}">
       <h2>Ficheros · texto privado</h2>
       <p role="status" aria-live="polite">{{fileStatus}}</p>
       <button

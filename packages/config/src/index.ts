@@ -68,10 +68,12 @@ const secrets = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('aws-secrets-manager'), secretId: nonempty }).strict(),
 ]);
 const files = z.discriminatedUnion('provider', [
+  z.object({ provider: z.literal('none') }).strict(),
   z.object({ provider: z.literal('local'), directory: nonempty }).strict(),
   z.object({ provider: z.literal('s3'), bucket: nonempty }).strict(),
 ]);
 const database = z.discriminatedUnion('provider', [
+  z.object({ provider: z.literal('none') }).strict(),
   z.object({ provider: z.literal('nedb'), file: nonempty }).strict(),
   z
     .object({
@@ -84,6 +86,7 @@ const database = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('dynamodb'), table: nonempty }).strict(),
 ]);
 const auth = z.discriminatedUnion('provider', [
+  z.object({ provider: z.literal('none') }).strict(),
   z
     .object({ provider: z.literal('google'), clientId: z.string(), clientSecret: nonempty })
     .strict(),
@@ -298,9 +301,10 @@ export function runtimeSnapshot(config: Config) {
     configuration.services.database.connectionSecret = reference(
       configuration.services.database.connectionSecret,
     );
-  configuration.demo.signingSecret = config.demo.enabled
-    ? reference(configuration.demo.signingSecret)
-    : 'disabled';
+  configuration.demo.signingSecret =
+    config.demo.enabled && config.services.auth.provider !== 'none'
+      ? reference(configuration.demo.signingSecret)
+      : 'disabled';
   return {
     deployment: {
       environment: config.deployment.environment,
@@ -701,6 +705,10 @@ export function loadConfig(options: LoadOptions = {}): Config {
       `Configuración inválida: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.code}`).join('; ')}`,
     );
   const c = parsed.data;
+  if (c.services.database.provider === 'none' && c.services.auth.provider !== 'none')
+    throw new Error(
+      'El login necesita base de datos para sesiones y estado OAuth; configura services.auth.provider: none o habilita database',
+    );
   const definition = loaded.definition;
   if (definition) {
     c.demo.enabled = false;
@@ -708,6 +716,7 @@ export function loadConfig(options: LoadOptions = {}): Config {
       throw new Error('PRODUCT_DESTINATION_UNSUPPORTED');
     c.product = validateProduct(c.product, definition);
   } else if (c.product) throw new Error('PRODUCT_DEFINITION_REQUIRED');
+  if (c.services.auth.provider === 'none') c.demo.enabled = false;
   if (!c.demo.enabled) c.demo.signingSecret = 'disabled';
   if (loaded.destination === 'dinahosting') {
     if (
@@ -857,7 +866,25 @@ export function loadAwsDeployment(options: LoadOptions = {}) {
     `${c.project.name}${c.environment === 'dev' ? '-dev' : ''}.${aws.dns.zoneName}`
   )
     throw new Error('publicUrl no coincide con el subdominio de proyecto y entorno configurado');
-  return c;
+  const providers = z
+    .object({
+      database: z.object({ provider: z.enum(['none', 'nedb', 'mysql', 'dynamodb']) }),
+      files: z.object({ provider: z.enum(['none', 'local', 's3']) }),
+      auth: z.object({ provider: z.enum(['none', 'google', 'cognito']) }),
+    })
+    .parse(c.raw.services);
+  if (providers.database.provider === 'none' && providers.auth.provider !== 'none')
+    throw new Error(
+      'El login necesita base de datos para sesiones y estado OAuth; configura services.auth.provider: none o habilita database',
+    );
+  return {
+    ...c,
+    providers: {
+      database: providers.database.provider,
+      files: providers.files.provider,
+      auth: providers.auth.provider,
+    },
+  };
 }
 export function publicConfig(c: Config) {
   return {
@@ -867,8 +894,17 @@ export function publicConfig(c: Config) {
     basePath: c.app.basePath,
     apiBase: c.app.apiBase,
     authProvider: c.services.auth.provider,
+    capabilities: serviceCapabilities(c.services),
     demoEnabled: c.demo.enabled,
     ...(c.product ? { product: c.product.public } : {}),
+  };
+}
+
+export function serviceCapabilities(services: Config['services']) {
+  return {
+    database: services.database.provider !== 'none',
+    files: services.files.provider !== 'none',
+    auth: services.auth.provider !== 'none',
   };
 }
 

@@ -83,6 +83,8 @@ Las rutas son relativas a `/product`. `access` es obligatorio: `session` protege
 
 El contexto de arranque entrega documentos, ficheros, lector de secretos por alias, configuración, proyecto/entorno y `onDispose`. Los documentos y ficheros tienen prefijos propios de proyecto/entorno; el producto no obtiene el repositorio de sesiones ni su operación `close`. Los recursos propios deben registrar su cierre con `onDispose` al crearse. La fábrica admite inicialización asíncrona.
 
+`context.capabilities` indica si `database`, `files` y `auth` están habilitados; también llega a `mountProduct`. Registra y muestra solo las funciones que necesitan los recursos disponibles. Los puertos desactivados rechazan operaciones con `DATABASE_DISABLED` o `FILES_DISABLED`. Configura `provider: none` bajo `product/config/` según [recursos opcionales](configuracion.md#recursos-opcionales); no necesitas modificar el núcleo para una web sin persistencia. Sin base de datos, auth también debe ser `none`.
+
 `Repository` no ofrece listados, consultas ni transacciones entre documentos. Si el negocio necesita otra semántica, crea puertos y adaptadores propios bajo `product/backend/`. No asumas que NeDB, DynamoDB y MySQL ofrecen una API más amplia que el puerto común.
 
 ## Usar frontend y configuración

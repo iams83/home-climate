@@ -46,6 +46,9 @@ class TemplateApp extends LitElement {
   declare private proof: string;
   declare private busy: boolean;
   private revision = 0;
+  private get capabilities() {
+    return this.context.capabilities ?? { database: true, files: true, auth: true };
+  }
   constructor() {
     super();
     this.healthChecking = true;
@@ -115,7 +118,10 @@ class TemplateApp extends LitElement {
       this.session = this.context.client.state;
       if (this.session.authenticated) {
         const session = this.session;
-        const loaded = await Promise.all([this.loadDemo('note'), this.loadDemo('file')]);
+        const loaded = await Promise.all([
+          ...(this.capabilities.database ? [this.loadDemo('note')] : []),
+          ...(this.capabilities.files ? [this.loadDemo('file')] : []),
+        ]);
         if (this.session !== session) return;
         if (loaded.some((ready) => !ready)) {
           this.notice = 'Hay datos sin cargar. Reintenta su lectura antes de modificarlos.';
@@ -133,6 +139,7 @@ class TemplateApp extends LitElement {
     }
   }
   private async loadDemo(resource: 'note' | 'file') {
+    if (!(resource === 'note' ? this.capabilities.database : this.capabilities.files)) return true;
     const state = resource === 'note' ? 'noteState' : 'fileState';
     const session = this.session;
     if (this.busy || !session.authenticated || this[state] === 'loading') return false;
@@ -150,7 +157,10 @@ class TemplateApp extends LitElement {
         this.revision = value.revision;
       } else this.file = value.text;
       this[state] = 'ready';
-      if (this.noteState === 'ready' && this.fileState === 'ready')
+      if (
+        (!this.capabilities.database || this.noteState === 'ready') &&
+        (!this.capabilities.files || this.fileState === 'ready')
+      )
         this.notice = 'Comunicación lista.';
       return true;
     } catch (error) {
@@ -210,6 +220,9 @@ class TemplateApp extends LitElement {
   render() {
     return view({
       project: this.hello?.project ?? this.context.project,
+      authHidden: !this.capabilities.auth,
+      noteHidden: !this.capabilities.database,
+      fileHidden: !this.capabilities.files,
       status: this.hello ? 'Backend conectado' : 'Conectando',
       hello: this.hello?.message ?? 'Esperando respuesta…',
       deployment: this.hello
@@ -231,7 +244,7 @@ class TemplateApp extends LitElement {
                   >${({ secrets: 'Secretos', files: 'Ficheros', database: 'Base de datos', auth: 'Identidad' } as Record<string, string>)[resource]}</span
                 >
                 <strong class=${status === 'ERROR' ? 'resource-error' : 'resource-ok'}
-                  >${status}</strong
+                  >${status === 'DISABLED' ? 'Desactivado' : status}</strong
                 >
               </li>
             `,

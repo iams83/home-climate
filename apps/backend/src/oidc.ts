@@ -13,7 +13,7 @@ export interface IdentityProvider {
 export class OidcProvider implements IdentityProvider {
   private configuration?: Promise<oidc.Configuration>;
   constructor(
-    private auth: Config['services']['auth'],
+    private auth: Exclude<Config['services']['auth'], { provider: 'none' }>,
     private secrets: SecretStore,
     private transport?: oidc.CustomFetch,
   ) {}

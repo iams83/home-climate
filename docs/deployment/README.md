@@ -2,6 +2,8 @@
 
 Ejecuta los comandos desde la raíz del repositorio. Los ejemplos usan PowerShell y `npm.cmd`; en Linux/macOS usa `npm` y la sintaxis de variables de tu shell. Node mínimo: **22.16**. Producción se llama **main**.
 
+Los pasos de aprovisionamiento y aceptación de base de datos, ficheros y login se aplican solo si están habilitados. Puedes elegir `provider: none` según [recursos opcionales](../configuracion.md#recursos-opcionales); sin base de datos también debes desactivar auth. Verifica las funciones del producto y la persistencia de sus recursos habilitados.
+
 | Destino     | Checklist                     | Configuración predeterminada                                            |
 | ----------- | ----------------------------- | ----------------------------------------------------------------------- |
 | Local       | [local](local.md)             | main → main; otras → dev, Node, NeDB, disco, secretos cifrados y Google |
@@ -20,7 +22,7 @@ La revisión describe el código **en el momento de construir**. Guarda la revis
 
 El launcher distingue además las ediciones sucesivas mediante una huella de fuentes públicas y entradas de build/pruebas. Se guarda en `.generated/SOURCE_FINGERPRINT`, se comprueba antes y después de construir y se contrasta al validar Local/Dinahosting. Un build fallido retira esa huella; los builds anteriores a este contrato requieren reconstruir. Una edición posterior invalida preparación, paquete y contexto aunque el SHA y el estado dirty no cambien. No recorre datos privados, secretos, montajes, documentación ni salidas generadas; las capas de runtime conservan su validación independiente. La huella es local y no cambia la revisión pública ni se publica en los paquetes.
 
-El smoke exige 200 en `<basePath>/api/health`, la misma revisión que `/api/hello` y todos los recursos en `OK`. Health comprueba secretos, ficheros, base de datos e identidad sin iniciar sesión; un fallo devuelve 503 con estados por recurso. El [contrato de health](../arquitectura.md#hello-world-y-contrato-http) define alcance y límites; no acredita escrituras ni el flujo privado.
+El smoke exige 200 en `<basePath>/api/health`, la misma revisión que `/api/hello` y los recursos habilitados en `OK`; los desactivados responden `DISABLED`. Health comprueba secretos, ficheros, base de datos e identidad sin iniciar sesión; un fallo devuelve 503 con estados por recurso. El [contrato de health](../arquitectura.md#hello-world-y-contrato-http) define alcance y límites; no acredita escrituras ni el flujo privado.
 
 `APP_REVISION` es una entrada explícita para CI/archivos sin `.git` y pruebas. CodeBuild la fija al SHA de origen. Para obtener el Git local automáticamente, elimina una variable heredada antes del build:
 

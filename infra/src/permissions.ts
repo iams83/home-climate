@@ -10,15 +10,23 @@ export function runtimePermissions(c: InfraConfig) {
   const regional = `:${c.aws.region}:${c.aws.accountId}:`;
   return [
     ...productPermissions(c, 'runtime'),
-    statement(['s3:ListBucket'], [`arn:aws:s3:::${c.names.files}`]),
-    statement(
-      ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
-      [`arn:aws:s3:::${c.names.files}/*`],
-    ),
-    statement(
-      ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
-      [`arn:aws:dynamodb${regional}table/${c.names.table}`],
-    ),
+    ...(c.providers.files === 's3'
+      ? [
+          statement(['s3:ListBucket'], [`arn:aws:s3:::${c.names.files}`]),
+          statement(
+            ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
+            [`arn:aws:s3:::${c.names.files}/*`],
+          ),
+        ]
+      : []),
+    ...(c.providers.database === 'dynamodb'
+      ? [
+          statement(
+            ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
+            [`arn:aws:dynamodb${regional}table/${c.names.table}`],
+          ),
+        ]
+      : []),
     statement(
       ['secretsmanager:GetSecretValue'],
       [`arn:aws:secretsmanager${regional}secret:${c.names.secret}-*`],
@@ -44,31 +52,39 @@ export function executionPermissions(
     return [
       ...productPermissions(c, 'foundation'),
       bootstrapRead,
-      statement(
-        [
-          's3:CreateBucket',
-          's3:Get*',
-          's3:List*',
-          's3:PutBucket*',
-          's3:PutEncryptionConfiguration',
-          's3:PutLifecycleConfiguration',
-          's3:PutBucketPublicAccessBlock',
-        ],
-        [`arn:aws:s3:::${c.names.files}`],
-      ),
-      statement(
-        [
-          'dynamodb:CreateTable',
-          'dynamodb:Describe*',
-          'dynamodb:UpdateTable',
-          'dynamodb:UpdateContinuousBackups',
-          'dynamodb:UpdateTimeToLive',
-          'dynamodb:TagResource',
-          'dynamodb:UntagResource',
-          'dynamodb:ListTagsOfResource',
-        ],
-        [`arn:aws:dynamodb${regional}table/${c.names.table}`],
-      ),
+      ...(c.providers.files === 's3'
+        ? [
+            statement(
+              [
+                's3:CreateBucket',
+                's3:Get*',
+                's3:List*',
+                's3:PutBucket*',
+                's3:PutEncryptionConfiguration',
+                's3:PutLifecycleConfiguration',
+                's3:PutBucketPublicAccessBlock',
+              ],
+              [`arn:aws:s3:::${c.names.files}`],
+            ),
+          ]
+        : []),
+      ...(c.providers.database === 'dynamodb'
+        ? [
+            statement(
+              [
+                'dynamodb:CreateTable',
+                'dynamodb:Describe*',
+                'dynamodb:UpdateTable',
+                'dynamodb:UpdateContinuousBackups',
+                'dynamodb:UpdateTimeToLive',
+                'dynamodb:TagResource',
+                'dynamodb:UntagResource',
+                'dynamodb:ListTagsOfResource',
+              ],
+              [`arn:aws:dynamodb${regional}table/${c.names.table}`],
+            ),
+          ]
+        : []),
       statement(
         [
           'secretsmanager:CreateSecret',
@@ -82,49 +98,53 @@ export function executionPermissions(
         [`arn:aws:secretsmanager${regional}secret:${c.names.secret}-*`],
       ),
       statement(['secretsmanager:GetRandomPassword'], ['*']),
-      statement(['cognito-idp:CreateUserPool'], ['*'], {
-        StringEquals: {
-          'aws:RequestTag/Project': c.project.name,
-          'aws:RequestTag/Environment': c.environment,
-        },
-      }),
-      statement(
-        [
-          'cognito-idp:DescribeUserPool',
-          'cognito-idp:UpdateUserPool',
-          'cognito-idp:TagResource',
-          'cognito-idp:UntagResource',
-          'cognito-idp:ListTagsForResource',
-        ],
-        [`arn:aws:cognito-idp${regional}userpool/*`],
-        {
-          StringEquals: {
-            'aws:ResourceTag/Project': c.project.name,
-            'aws:ResourceTag/Environment': c.environment,
-          },
-        },
-      ),
-      // Clientes y dominios heredan la pertenencia del pool. El servicio asigna el ID.
-      statement(
-        [
-          'cognito-idp:CreateUserPoolClient',
-          'cognito-idp:DescribeUserPoolClient',
-          'cognito-idp:UpdateUserPoolClient',
-          'cognito-idp:DeleteUserPoolClient',
-          'cognito-idp:CreateUserPoolDomain',
-          'cognito-idp:UpdateUserPoolDomain',
-          'cognito-idp:DeleteUserPoolDomain',
-        ],
-        [`arn:aws:cognito-idp${regional}userpool/*`],
-        {
-          StringEqualsIfExists: {
-            'aws:ResourceTag/Project': c.project.name,
-            'aws:ResourceTag/Environment': c.environment,
-          },
-        },
-      ),
-      // Esta consulta no admite ARN de recurso ni condiciones de etiquetas.
-      statement(['cognito-idp:DescribeUserPoolDomain'], ['*']),
+      ...(c.providers.auth === 'cognito'
+        ? [
+            statement(['cognito-idp:CreateUserPool'], ['*'], {
+              StringEquals: {
+                'aws:RequestTag/Project': c.project.name,
+                'aws:RequestTag/Environment': c.environment,
+              },
+            }),
+            statement(
+              [
+                'cognito-idp:DescribeUserPool',
+                'cognito-idp:UpdateUserPool',
+                'cognito-idp:TagResource',
+                'cognito-idp:UntagResource',
+                'cognito-idp:ListTagsForResource',
+              ],
+              [`arn:aws:cognito-idp${regional}userpool/*`],
+              {
+                StringEquals: {
+                  'aws:ResourceTag/Project': c.project.name,
+                  'aws:ResourceTag/Environment': c.environment,
+                },
+              },
+            ),
+            // Clientes y dominios heredan la pertenencia del pool. El servicio asigna el ID.
+            statement(
+              [
+                'cognito-idp:CreateUserPoolClient',
+                'cognito-idp:DescribeUserPoolClient',
+                'cognito-idp:UpdateUserPoolClient',
+                'cognito-idp:DeleteUserPoolClient',
+                'cognito-idp:CreateUserPoolDomain',
+                'cognito-idp:UpdateUserPoolDomain',
+                'cognito-idp:DeleteUserPoolDomain',
+              ],
+              [`arn:aws:cognito-idp${regional}userpool/*`],
+              {
+                StringEqualsIfExists: {
+                  'aws:ResourceTag/Project': c.project.name,
+                  'aws:ResourceTag/Environment': c.environment,
+                },
+              },
+            ),
+            // Esta consulta no admite ARN de recurso ni condiciones de etiquetas.
+            statement(['cognito-idp:DescribeUserPoolDomain'], ['*']),
+          ]
+        : []),
     ];
   const dns = statement(
     ['route53:ChangeResourceRecordSets'],

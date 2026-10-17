@@ -2,6 +2,8 @@
 
 [Índice](README.md) · [Arquitectura y operación AWS](../aws.md)
 
+Los recursos con `provider: none` se omiten de foundation, catálogo y permisos; sus pasos de aceptación no se aplican. Sin base de datos, auth también debe ser `none`. El frontend conserva su bucket S3. [Recursos opcionales](../configuracion.md#recursos-opcionales).
+
 Perfil predeterminado: Lambda Docker **linux/amd64**, DynamoDB, S3, Secrets Manager y Cognito; frontend S3 privado/CloudFront y API `/api` bajo el mismo dominio. Cada rama dev/main tiene plataforma, pipeline, imágenes y datos propios; cuenta/región, zona DNS y toolkit CDK se comparten. La primera publicación real sigue pendiente.
 
 Este checklist describe los comandos existentes. El [proceso diseñado para el launcher](../aws.md#diseño-del-proceso-aws-del-launcher), todavía pendiente de implementación, coordinará el aprovisionamiento de todos los recursos propios, incluidos ambos CodePipeline, y conservará la publicación automática desde dev/main. Añadirá [Desmantelamiento](../aws.md#desmantelamiento) por entorno, con inventario y elección entre conservar o eliminar datos; no hay todavía un comando de retirada del proyecto. Preparar los dos entornos no implica publicarlos simultáneamente: se acepta dev antes de continuar con main.

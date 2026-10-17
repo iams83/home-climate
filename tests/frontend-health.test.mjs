@@ -71,6 +71,40 @@ test('frontend: las respuestas actualizan los accesores reactivos de Lit con cam
   assert.equal(app.render().healthSummary, 'Todos los recursos están disponibles.');
 });
 
+test('frontend: oculta controles opcionales y no intenta leer ficheros desactivados', async () => {
+  const calls = [];
+  const app = await component(async (url) => {
+    calls.push(url);
+    if (url.endsWith('/auth/session'))
+      return Response.json({ authenticated: true, csrfToken: 'fixture' });
+    if (url.endsWith('/hello'))
+      return Response.json({
+        message: 'Hola',
+        project: 'fixture',
+        environment: 'dev',
+        destination: 'local',
+        revision: 'fixture',
+      });
+    if (url.endsWith('/health'))
+      return Response.json({
+        ok: true,
+        revision: 'fixture',
+        resources: { secrets: 'OK', database: 'OK', files: 'DISABLED', auth: 'OK' },
+      });
+    if (url.endsWith('/note')) return Response.json({ text: 'nota', revision: 1 });
+    assert.fail('No debe leer ' + url);
+  });
+  app.context.capabilities = { database: true, files: false, auth: true };
+  await app.load();
+  assert.ok(!calls.some((url) => url.endsWith('/file')));
+  assert.equal(app.render().fileHidden, true);
+  assert.equal(app.render().noteHidden, false);
+  assert.equal(app.render().healthFailed, false);
+  assert.equal(app.render().notice, 'Comunicación lista.');
+  app.context.capabilities = { database: false, files: false, auth: false };
+  assert.equal(app.render().authHidden, true);
+});
+
 test('frontend: muestra recursos fallidos de un 503 aunque falle la carga de sesión, y permite reintentar', async () => {
   let failed = true;
   const calls = [];

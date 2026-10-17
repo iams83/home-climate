@@ -6,7 +6,12 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, sep, extname } from 'node:path';
 import type { Context } from 'hono';
-import { publicConfig, loadRevision, type Config } from '@web-template-project/config';
+import {
+  publicConfig,
+  loadRevision,
+  serviceCapabilities,
+  type Config,
+} from '@web-template-project/config';
 import {
   helloSchema,
   healthSchema,
@@ -65,7 +70,9 @@ export function createApp(
   const revision = options.revision ?? loadRevision(config.rootDir);
   const services = options.services ?? createServices(config);
   const provider =
-    options.identityProvider ?? new OidcProvider(config.services.auth, services.secrets);
+    config.services.auth.provider === 'none'
+      ? undefined
+      : (options.identityProvider ?? new OidcProvider(config.services.auth, services.secrets));
   const checkHealth = createHealthCheck(
     config,
     services,
@@ -99,6 +106,7 @@ export function createApp(
       signingSecret: () => resolveSecret(config.demo.signingSecret, services.secrets),
       project: config.project.name,
       environment: config.deployment.environment,
+      capabilities: serviceCapabilities(config.services),
     });
   app.use('*', async (c, next) => {
     await next();
@@ -127,7 +135,7 @@ export function createApp(
         (route) => route.spec.access === 'session' && route.matches(c.req.path, c.req.method),
       );
     const id = getCookie(c, cookieName);
-    if (usesSession && id && /^[a-zA-Z0-9_-]{43}$/.test(id)) {
+    if (provider && usesSession && id && /^[a-zA-Z0-9_-]{43}$/.test(id)) {
       const key = `session:${hash(id)}`;
       const found = await services.repository.get<Session>(key);
       if (found && found.expiresAt && found.expiresAt > Date.now() / 1000) {
@@ -206,88 +214,93 @@ export function createApp(
       );
     },
   );
-  app.openapi(
-    createRoute({
-      method: 'get',
-      path: `${api}/auth/login`,
-      responses: { 302: { description: 'Redirección OIDC' }, ...errors },
-    }),
-    async (c) => {
-      const transaction: LoginTransaction = { state: token(), nonce: token(), verifier: token() };
-      const url = await provider.authorization(transaction, redirectUri).catch((cause) => {
-        throw cause instanceof AuthProviderError
-          ? cause
-          : new AuthProviderError('AUTH_AUTHORIZATION_UNAVAILABLE', cause);
-      });
-      await services.repository
-        .put(`oauth:${hash(transaction.state)}`, transaction, {
-          expiresAt: Math.floor(Date.now() / 1000) + 600,
-        })
-        .catch((cause) => {
-          throw new AuthProviderError('AUTH_STATE_STORAGE_UNAVAILABLE', cause);
+  if (provider) {
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: `${api}/auth/login`,
+        responses: { 302: { description: 'Redirección OIDC' }, ...errors },
+      }),
+      async (c) => {
+        const transaction: LoginTransaction = { state: token(), nonce: token(), verifier: token() };
+        const url = await provider.authorization(transaction, redirectUri).catch((cause) => {
+          throw cause instanceof AuthProviderError
+            ? cause
+            : new AuthProviderError('AUTH_AUTHORIZATION_UNAVAILABLE', cause);
         });
-      setCookie(c, stateCookie, transaction.state, {
-        ...cookieOptions,
-        path: `${api}/auth`,
-        maxAge: 600,
-      });
-      return c.redirect(url, 302);
-    },
-  );
-  app.openapi(
-    createRoute({
-      method: 'get',
-      path: callbackPath,
-      responses: { 302: { description: 'Sesión creada y retorno a aplicación' }, ...errors },
-    }),
-    async (c) => {
-      const state = c.req.query('state') ?? '',
-        saved = getCookie(c, stateCookie) ?? '';
-      deleteCookie(c, stateCookie, { ...cookieOptions, path: `${api}/auth` });
-      if (!/^[a-zA-Z0-9_-]{43}$/.test(state) || !equal(state, saved))
-        throw new HttpError(400, 'INVALID_OAUTH_STATE');
-      const t = await services.repository.consume<LoginTransaction>(`oauth:${hash(state)}`);
-      if (!t?.expiresAt || t.expiresAt <= Date.now() / 1000)
-        throw new HttpError(400, 'EXPIRED_OAUTH_STATE');
-      let identity: Identity;
-      try {
-        identity = identitySchema.parse(
-          await provider.callback(
-            new URL(`${redirectUri}${new URL(c.req.url).search}`),
-            t.value,
-            redirectUri,
-          ),
-        );
-      } catch {
-        throw new HttpError(400, 'INVALID_OIDC_CALLBACK');
-      }
-      const previous = c.get('sessionKey');
-      if (previous) await services.repository.delete(previous);
-      const id = token(),
-        session: Session = { identity, csrfToken: token() };
-      await services.repository.put(`session:${hash(id)}`, session, {
-        expiresAt: Math.floor(Date.now() / 1000) + config.app.sessionSeconds,
-      });
-      setCookie(c, cookieName, id, { ...cookieOptions, maxAge: config.app.sessionSeconds });
-      return c.redirect(`${base}/`, 302);
-    },
-  );
-  app.openapi(
-    createRoute({
-      method: 'post',
-      path: `${api}/auth/logout`,
-      responses: {
-        200: { description: 'Sesión invalidada', content: json(z.object({ ok: z.literal(true) })) },
-        ...errors,
+        await services.repository
+          .put(`oauth:${hash(transaction.state)}`, transaction, {
+            expiresAt: Math.floor(Date.now() / 1000) + 600,
+          })
+          .catch((cause) => {
+            throw new AuthProviderError('AUTH_STATE_STORAGE_UNAVAILABLE', cause);
+          });
+        setCookie(c, stateCookie, transaction.state, {
+          ...cookieOptions,
+          path: `${api}/auth`,
+          maxAge: 600,
+        });
+        return c.redirect(url, 302);
       },
-    }),
-    async (c) => {
-      required(c);
-      await services.repository.delete(c.get('sessionKey')!);
-      deleteCookie(c, cookieName, cookieOptions);
-      return c.json({ ok: true as const }, 200);
-    },
-  );
+    );
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: callbackPath,
+        responses: { 302: { description: 'Sesión creada y retorno a aplicación' }, ...errors },
+      }),
+      async (c) => {
+        const state = c.req.query('state') ?? '',
+          saved = getCookie(c, stateCookie) ?? '';
+        deleteCookie(c, stateCookie, { ...cookieOptions, path: `${api}/auth` });
+        if (!/^[a-zA-Z0-9_-]{43}$/.test(state) || !equal(state, saved))
+          throw new HttpError(400, 'INVALID_OAUTH_STATE');
+        const t = await services.repository.consume<LoginTransaction>(`oauth:${hash(state)}`);
+        if (!t?.expiresAt || t.expiresAt <= Date.now() / 1000)
+          throw new HttpError(400, 'EXPIRED_OAUTH_STATE');
+        let identity: Identity;
+        try {
+          identity = identitySchema.parse(
+            await provider.callback(
+              new URL(`${redirectUri}${new URL(c.req.url).search}`),
+              t.value,
+              redirectUri,
+            ),
+          );
+        } catch {
+          throw new HttpError(400, 'INVALID_OIDC_CALLBACK');
+        }
+        const previous = c.get('sessionKey');
+        if (previous) await services.repository.delete(previous);
+        const id = token(),
+          session: Session = { identity, csrfToken: token() };
+        await services.repository.put(`session:${hash(id)}`, session, {
+          expiresAt: Math.floor(Date.now() / 1000) + config.app.sessionSeconds,
+        });
+        setCookie(c, cookieName, id, { ...cookieOptions, maxAge: config.app.sessionSeconds });
+        return c.redirect(`${base}/`, 302);
+      },
+    );
+    app.openapi(
+      createRoute({
+        method: 'post',
+        path: `${api}/auth/logout`,
+        responses: {
+          200: {
+            description: 'Sesión invalidada',
+            content: json(z.object({ ok: z.literal(true) })),
+          },
+          ...errors,
+        },
+      }),
+      async (c) => {
+        required(c);
+        await services.repository.delete(c.get('sessionKey')!);
+        deleteCookie(c, cookieName, cookieOptions);
+        return c.json({ ok: true as const }, 200);
+      },
+    );
+  }
   mountExtensionRoutes(app, routes, (identity) => hash(`${identity.issuer}\0${identity.subject}`));
   app.doc(`${api}/openapi.json`, {
     openapi: '3.1.0',

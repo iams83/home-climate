@@ -4,6 +4,8 @@ El perfil local selecciona NeDB embebida (`@seald-io/nedb`), disco, fichero cifr
 
 ## Arranque y desarrollo
 
+Base de datos y ficheros pueden desactivarse con `provider: none`; sin base de datos hay que desactivar también auth. No se crean bases ni directorios de ficheros para esos servicios. Consulta [recursos opcionales](configuracion.md#recursos-opcionales) para el YAML y el comportamiento de health/demo. Los perfiles iniciales conservan todos los recursos.
+
 Sigue el [inicio local del README](../README.md) desde la raíz, con Node 22.16 o superior. Prepara la configuración y los secretos antes de arrancar; saludo, health y Swagger son públicos una vez encendido el servidor. Para HMR de frontend, ejecuta `npm run dev:frontend` en otra terminal. Inicia OAuth desde la URL canónica del backend, por defecto `http://localhost:3000`, donde termina el retorno del proveedor.
 
 Vite utiliza el montaje efectivo del runtime: si `app.publicUrl` termina en `/demo`, abre `http://localhost:5173/demo/`; su proxy atiende `/demo/api`. La compilación comprueba también `vite.config.ts` y utiliza únicamente la configuración pública del build.

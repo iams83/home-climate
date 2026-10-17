@@ -14,7 +14,7 @@ El nombre Unix del proyecto es el prefijo de recursos. `npm run fork:init -- mi-
 
 Solo existen `dev` y `main`; producción se llama main. AWS publica desde sus ramas homónimas. Local/Dinahosting infieren main de la rama main y dev de cualquier otra rama con nombre; HEAD separado exige selección explícita para CI/pruebas. El build guarda el entorno en `ENVIRONMENT` y lo conserva sin Git en el servidor. Las ramas auxiliares comparten dev: no hay previews ni pipelines de PR. Cambiar de rama exige reconstruir; el [launcher](../utils/deploy-assistant/README.md#rama-y-entorno) gestiona el cambio y la invalidación del proceso.
 
-Varios proyectos y ambos entornos conviven en la misma cuenta/región AWS. Cada pareja proyecto/entorno tiene base de datos, archivos, secretos, User Pool Cognito, ECR de herramientas/backend, imágenes y pipeline propios. La zona Route 53 existente y el toolkit CDK estándar se comparten. Las imágenes de diferentes proyectos pueden contener versiones distintas.
+Varios proyectos y ambos entornos conviven en la misma cuenta/región AWS. Cada pareja proyecto/entorno tiene recursos propios: base de datos, archivos y User Pool Cognito cuando están habilitados, además de secretos, ECR de herramientas/backend, imágenes y pipeline. La zona Route 53 existente y el toolkit CDK estándar se comparten. Las imágenes de diferentes proyectos pueden contener versiones distintas.
 
 El esquema general acepta nombres de hasta 32 caracteres; AWS limita el prefijo `<proyecto>-<entorno>` a 32, por lo que un proyecto que utilice también `main` debe tener **hasta 27 caracteres**.
 
@@ -26,16 +26,18 @@ Backend Node/TypeScript con Hono, Zod y OpenAPI. Frontend Lit/TypeScript con Vit
 
 La aplicación depende de tres puertos pequeños: repositorio de documentos, almacén de ficheros y almacén de secretos. [runtime.ts](../apps/backend/src/runtime.ts) construye sus adaptadores a partir del YAML. La identidad tiene un proveedor OIDC separado.
 
-| Servicio   | Local por defecto | Dinahosting por defecto | AWS por defecto         | Opciones implementadas    |
-| ---------- | ----------------- | ----------------------- | ----------------------- | ------------------------- |
-| Ejecución  | Node              | Node/Passenger          | Lambda Docker           | node, passenger, lambda   |
-| Frontend   | Servido por Node  | Servido por Passenger   | S3 privado + CloudFront | Mismo frontend compilado  |
-| Ficheros   | Disco privado     | Disco privado           | S3                      | local, s3                 |
-| Documentos | NeDB embebida     | MySQL/MariaDB           | DynamoDB                | nedb, dynamodb, mysql     |
-| Secretos   | Fichero cifrado   | Fichero cifrado         | Secrets Manager         | file, aws-secrets-manager |
-| Login      | Google directo    | Google directo          | Cognito                 | google, cognito           |
+| Servicio   | Local por defecto | Dinahosting por defecto | AWS por defecto         | Opciones implementadas      |
+| ---------- | ----------------- | ----------------------- | ----------------------- | --------------------------- |
+| Ejecución  | Node              | Node/Passenger          | Lambda Docker           | node, passenger, lambda     |
+| Frontend   | Servido por Node  | Servido por Passenger   | S3 privado + CloudFront | Mismo frontend compilado    |
+| Ficheros   | Disco privado     | Disco privado           | S3                      | none, local, s3             |
+| Documentos | NeDB embebida     | MySQL/MariaDB           | DynamoDB                | none, nedb, dynamodb, mysql |
+| Secretos   | Fichero cifrado   | Fichero cifrado         | Secrets Manager         | file, aws-secrets-manager   |
+| Login      | Google directo    | Google directo          | Cognito                 | none, google, cognito       |
 
-La selección de los servicios es independiente del hosting, con los límites de persistencia de cada runtime. NeDB sirve para conjuntos pequeños y un proceso por fichero; no se admite en Lambda. El perfil AWS exige almacenamiento remoto de ficheros. No se migra automáticamente información entre proveedores.
+La selección de los servicios es independiente del hosting, con los límites de persistencia de cada runtime. NeDB sirve para conjuntos pequeños y un proceso por fichero; no se admite en Lambda. AWS exige almacenamiento remoto cuando se habilitan ficheros. No se migra automáticamente información entre proveedores.
+
+Base de datos y ficheros admiten `provider: none` de forma independiente. No se crea adaptador persistente, recurso AWS ni permiso para el servicio desactivado. El login puede desactivarse con `auth.provider: none` y necesita base de datos cuando está habilitado, porque las sesiones y el estado OAuth siguen siendo persistentes y atómicos. Una web sin base de datos debe desactivar el login. Los valores iniciales mantienen la demo completa; los [ejemplos de recursos opcionales](configuracion.md#recursos-opcionales) detallan composición, capacidades y retención.
 
 El perfil versionado Dinahosting selecciona `mysql`; configura el nombre real de la base en la capa privada. El adaptador conserva el contrato de documentos sobre una tabla InnoDB con claves binarias, valores JSON, revisión y caducidad. Usa SQL común a ambos motores con el conector MariaDB; implementa las operaciones del puerto, sin reproducir funcionalidades adicionales de DynamoDB. [Estado](estado.md) concentra la evidencia de integración y [la guía del destino](dinahosting.md) explica la publicación.
 
@@ -100,7 +102,7 @@ JSON malformado devuelve 400 y un cuerpo demasiado grande devuelve 413. Hello, c
 
 La UI carga nota y fichero de forma independiente y conserva cada respuesta correcta aunque falle la otra. Cada recurso mantiene su edición, guardado y borrado bloqueados hasta completar una lectura válida, y ofrece reintentar si falla. Un fichero vacío recibido correctamente sí se puede editar; una lectura fallida no se interpreta como contenido vacío. Las respuestas pendientes no restauran datos privados después del logout.
 
-El contrato de `GET <apiBase>/health` está en [health.ts](../apps/backend/src/health.ts) y el esquema compartido. Devuelve 200 si todos los recursos responden `OK`, o 503 con el mismo JSON si alguno devuelve `ERROR`:
+El contrato de `GET <apiBase>/health` está en [health.ts](../apps/backend/src/health.ts) y el esquema compartido. Devuelve `DISABLED` sin consultar servicios desactivados, 200 si todos los recursos habilitados responden `OK`, o 503 con el mismo JSON si alguno devuelve `ERROR`:
 
 ```json
 {

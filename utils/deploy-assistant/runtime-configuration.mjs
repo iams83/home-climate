@@ -513,7 +513,11 @@ export function createRuntimeConfiguration({
             );
           }
         }
-        if (loadProductMetadata(root) || merged.demo?.enabled === false)
+        if (
+          loadProductMetadata(root) ||
+          merged.demo?.enabled === false ||
+          merged.services?.auth?.provider === 'none'
+        )
           merged = { ...merged, demo: { enabled: false } };
         const names = new Set(collectSecretReferences(merged));
         const logicalName = (value) => {

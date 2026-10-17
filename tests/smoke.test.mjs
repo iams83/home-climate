@@ -78,3 +78,15 @@ test('smoke rechaza otra identidad/revisión, assets ausentes y HTML en lugar de
     await assert.rejects(smoke('https://example.test/demo', identity, fixture(options).fetcher));
   assert.throws(() => assertFrontendIdentity('<head></head>', identity));
 });
+
+test('smoke acepta servicios opcionales desactivados y rechaza estados desconocidos', async () => {
+  await smoke(
+    'https://example.test/demo',
+    identity,
+    fixture({ resources: { files: 'DISABLED', database: 'DISABLED', auth: 'DISABLED' } }).fetcher,
+  );
+  for (const resources of [{ files: 'UNKNOWN' }, { database: null }, { secrets: 'DISABLED' }])
+    await assert.rejects(
+      smoke('https://example.test/demo', identity, fixture({ resources }).fetcher),
+    );
+});

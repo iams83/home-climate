@@ -6,6 +6,8 @@ Para operar, sigue Arranque y el recorrido mínimo. Consulta después solo el ap
 
 ## Arranque
 
+Base de datos y ficheros son [recursos opcionales](../../docs/configuracion.md#recursos-opcionales): puedes seleccionar `provider: none` en el editor YAML. Sin base de datos desactiva también auth. El worker no exige OAuth/SQL para esos servicios y la aceptación manual comprueba las funciones habilitadas; el almacén unificado y las generaciones de secretos conservan su flujo habitual.
+
 Desde la raíz, con Node **>= 22.16** y dependencias de la aplicación instaladas:
 
 ```sh

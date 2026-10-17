@@ -48,7 +48,9 @@ export async function smoke(origin, expected = {}, fetcher = fetch) {
   if (health.ok !== true || health.revision !== hello.revision)
     throw new Error('Health no corresponde a la revisión del backend');
   for (const resource of ['secrets', 'files', 'database', 'auth'])
-    if (health.resources?.[resource] !== 'OK')
+    if (
+      !(resource === 'secrets' ? ['OK'] : ['OK', 'DISABLED']).includes(health.resources?.[resource])
+    )
       throw new Error(`Recurso no disponible en health: ${resource}`);
   await json('/api/auth/session');
   await json('/api/unknown', 404);

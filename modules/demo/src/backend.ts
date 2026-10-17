@@ -1,6 +1,7 @@
 import { randomBytes, createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { noteSchema, fileSchema } from '@web-template-project/contracts';
+import type { ServiceCapabilities } from '@web-template-project/contracts';
 import type {
   RouteRegistry,
   DocumentStore,
@@ -14,78 +15,86 @@ export function registerDemo(
     signingSecret(): Promise<string>;
     project: string;
     environment: string;
+    capabilities?: ServiceCapabilities;
   },
 ) {
-  routes.register(
-    {
-      method: 'get',
-      path: '/note',
-      access: 'session',
-      description: 'Dato aislado por usuario',
-      output: noteSchema.extend({ revision: z.number() }),
-    },
-    async ({ principal }) => {
-      const record = await services.documents.get<{ text: string }>(`note:${principal!.ownerKey}`);
-      return { text: record?.value.text ?? '', revision: record?.revision ?? 0 };
-    },
-  );
-  routes.register(
-    {
-      method: 'put',
-      path: '/note',
-      access: 'session',
-      description: 'Dato guardado',
-      input: noteSchema.extend({ expectedRevision: z.number().int().min(0) }),
-      output: z.object({ revision: z.number() }),
-    },
-    async ({ principal, input }) => ({
-      revision: await services.documents.put(
-        `note:${principal!.ownerKey}`,
-        { text: input.text },
-        { expectedRevision: input.expectedRevision },
-      ),
-    }),
-  );
-  routes.register(
-    {
-      method: 'get',
-      path: '/file',
-      access: 'session',
-      description: 'Fichero privado',
-      output: fileSchema,
-    },
-    async ({ principal }) => {
-      const bytes = await services.files.get(`${principal!.ownerKey}/demo.txt`);
-      return { text: bytes ? Buffer.from(bytes).toString('utf8') : '' };
-    },
-  );
-  routes.register(
-    {
-      method: 'put',
-      path: '/file',
-      access: 'session',
-      description: 'Fichero guardado',
-      input: fileSchema,
-      output: z.object({ ok: z.literal(true) }),
-    },
-    async ({ principal, input }) => {
-      await services.files.put(`${principal!.ownerKey}/demo.txt`, Buffer.from(input.text));
-      return { ok: true as const };
-    },
-  );
-  routes.register(
-    {
-      method: 'delete',
-      path: '/file',
-      access: 'session',
-      description: 'Fichero eliminado',
-      output: z.object({ ok: z.literal(true) }),
-    },
-    async ({ principal }) => {
-      await services.files.delete(`${principal!.ownerKey}/demo.txt`);
-      return { ok: true as const };
-    },
-  );
+  if (services.capabilities?.auth === false) return;
+  if (services.capabilities?.database !== false) {
+    routes.register(
+      {
+        method: 'get',
+        path: '/note',
+        access: 'session',
+        description: 'Dato aislado por usuario',
+        output: noteSchema.extend({ revision: z.number() }),
+      },
+      async ({ principal }) => {
+        const record = await services.documents.get<{ text: string }>(
+          `note:${principal!.ownerKey}`,
+        );
+        return { text: record?.value.text ?? '', revision: record?.revision ?? 0 };
+      },
+    );
+    routes.register(
+      {
+        method: 'put',
+        path: '/note',
+        access: 'session',
+        description: 'Dato guardado',
+        input: noteSchema.extend({ expectedRevision: z.number().int().min(0) }),
+        output: z.object({ revision: z.number() }),
+      },
+      async ({ principal, input }) => ({
+        revision: await services.documents.put(
+          `note:${principal!.ownerKey}`,
+          { text: input.text },
+          { expectedRevision: input.expectedRevision },
+        ),
+      }),
+    );
+  }
+  if (services.capabilities?.files !== false) {
+    routes.register(
+      {
+        method: 'get',
+        path: '/file',
+        access: 'session',
+        description: 'Fichero privado',
+        output: fileSchema,
+      },
+      async ({ principal }) => {
+        const bytes = await services.files.get(`${principal!.ownerKey}/demo.txt`);
+        return { text: bytes ? Buffer.from(bytes).toString('utf8') : '' };
+      },
+    );
+    routes.register(
+      {
+        method: 'put',
+        path: '/file',
+        access: 'session',
+        description: 'Fichero guardado',
+        input: fileSchema,
+        output: z.object({ ok: z.literal(true) }),
+      },
+      async ({ principal, input }) => {
+        await services.files.put(`${principal!.ownerKey}/demo.txt`, Buffer.from(input.text));
+        return { ok: true as const };
+      },
+    );
+    routes.register(
+      {
+        method: 'delete',
+        path: '/file',
+        access: 'session',
+        description: 'Fichero eliminado',
+        output: z.object({ ok: z.literal(true) }),
+      },
+      async ({ principal }) => {
+        await services.files.delete(`${principal!.ownerKey}/demo.txt`);
+        return { ok: true as const };
+      },
+    );
+  }
   routes.register(
     {
       method: 'post',

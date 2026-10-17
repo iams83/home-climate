@@ -7,6 +7,9 @@ import { PlatformStack } from '../../infra/dist/platform.js';
 import { FoundationStack } from '../../infra/dist/foundation.js';
 import { ApplicationStack } from '../../infra/dist/application.js';
 import { CertificateStack } from '../../infra/dist/certificate.js';
+import { runtimePermissions, executionPermissions } from '../../infra/dist/permissions.js';
+import { loadConfig } from '../../packages/config/dist/index.js';
+import { configurationLayers } from '../config-fixture.mjs';
 import { resolve } from 'node:path';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -15,6 +18,82 @@ import { tmpdir } from 'node:os';
 import { configurationFixture, writeConfiguration } from '../config-fixture.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const configRoot = await configurationFixture({ after });
+
+test('recursos opcionales: CDK, catálogo y permisos omiten los servicios desactivados en dev/main', () => {
+  for (const environment of ['dev', 'main'])
+    for (const [database, files, auth] of [
+      ['none', 'none', 'none'],
+      ['dynamodb', 'none', 'cognito'],
+      ['none', 's3', 'none'],
+    ]) {
+      const services = Object.fromEntries(
+        Object.entries({ database, files, auth })
+          .filter(([, provider]) => provider === 'none')
+          .map(([key, provider]) => [key, { provider }]),
+      );
+      const layerContents = {
+        ...configurationLayers(configRoot),
+        [resolve(configRoot, 'config/deployments', environment, 'aws.yaml')]: JSON.stringify({
+          services,
+          app: {
+            publicUrl: `https://web-template-project${environment === 'dev' ? '-dev' : ''}.lavandadev.net`,
+          },
+        }),
+      };
+      const c = infrastructureConfig({ rootDir: configRoot, environment, env: {}, layerContents });
+      const app = new App();
+      const props = { env: { account: c.aws.accountId, region: c.aws.region } };
+      const foundation = Template.fromStack(new FoundationStack(app, c.names.foundation, c, props));
+      foundation.resourceCountIs('AWS::DynamoDB::Table', database === 'none' ? 0 : 1);
+      foundation.resourceCountIs('AWS::S3::Bucket', files === 'none' ? 0 : 1);
+      foundation.resourceCountIs('AWS::S3::BucketPolicy', files === 'none' ? 0 : 1);
+      foundation.resourceCountIs('AWS::Cognito::UserPool', auth === 'none' ? 0 : 1);
+      foundation.resourceCountIs('AWS::Cognito::UserPoolClient', auth === 'none' ? 0 : 1);
+      const output = foundation.toJSON().Outputs.ResourceCatalog.Value;
+      const catalog = JSON.parse(
+        typeof output === 'string'
+          ? output
+          : output['Fn::Join'][1]
+              .map((value) => (typeof value === 'string' ? value : 'synthetic-output'))
+              .join(''),
+      );
+      for (const [resource, provider] of Object.entries({ database, files, auth }))
+        assert.equal(Object.hasOwn(catalog.resources, resource), provider !== 'none');
+      // Disabled providers need no catalog entry to load the exact Lambda snapshot.
+      const configuration = loadConfig({
+        rootDir: configRoot,
+        environment,
+        destination: 'aws',
+        env: {},
+        layerContents,
+        catalog,
+      });
+      assert.equal(configuration.services.files.provider, files);
+      const runtime = runtimePermissions(c).map((p) => p.toStatementJson());
+      const execution = executionPermissions(c, 'foundation').map((p) => p.toStatementJson());
+      for (const statements of [runtime, execution]) {
+        const serialized = JSON.stringify(statements);
+        if (files === 'none') assert.ok(!serialized.includes(c.names.files));
+        if (database === 'none') assert.ok(!serialized.includes('dynamodb:'));
+        if (auth === 'none') assert.ok(!serialized.includes('cognito-idp:'));
+      }
+      const application = Template.fromStack(
+        new ApplicationStack(
+          new App(),
+          c.names.application,
+          c,
+          {
+            catalog,
+            certificateArn: `arn:aws:acm:us-east-1:${c.aws.accountId}:certificate/test`,
+            imageTag: 'synthesis-only',
+          },
+          props,
+        ),
+      );
+      application.resourceCountIs('AWS::S3::Bucket', 1);
+      application.hasResourceProperties('AWS::S3::Bucket', { BucketName: c.names.web });
+    }
+});
 test('rechaza cuentas AWS distintas entre dev y main', async (t) => {
   const directory = await mkdtemp(resolve(tmpdir(), 'template-infra-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
