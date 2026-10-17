@@ -4,11 +4,11 @@ Evidencia vigente al **17 de octubre de 2026**. Los contratos están en [arquite
 
 ## Operación real
 
-| Destino     | Verificado                                                                                                                             | Pendiente                                                                                                       |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Local       | El usuario confirma instalación, actualización y desinstalación repetidas. Google, nota, fichero, HMAC y reutilización tras reiniciar. | Persistencia de la demo con MariaDB.                                                                            |
-| Dinahosting | El usuario confirma instalación, actualización y desinstalación repetidas.                                                             | Repetir el [checklist](deployment/dinahosting.md) en cada publicación.                                          |
-| AWS         | Infraestructura y pipelines implementados; editor y comprobación Git del launcher reales.                                              | Proceso del launcher y publicación de subconjuntos de secretos; primera publicación real y aceptación dev/main. |
+| Destino     | Verificado                                                                                                                                                                                                | Pendiente                                                                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Local       | El usuario confirma instalación, actualización y desinstalación repetidas. Google, nota, fichero, HMAC y reutilización tras reiniciar.                                                                    | Persistencia de la demo con MariaDB.                                                                                             |
+| Dinahosting | Instalación, actualización y desinstalación previamente confirmadas por el usuario. Nueva instalación main con 403 de Apache: identificado un resto del bloqueo de Desinstalación en el `.htaccess` raíz. | Corrección del launcher implementada; pendiente confirmar recuperación HTTP y repetir el [checklist](deployment/dinahosting.md). |
+| AWS         | Infraestructura y pipelines implementados; editor y comprobación Git del launcher reales.                                                                                                                 | Proceso del launcher y publicación de subconjuntos de secretos; primera publicación real y aceptación dev/main.                  |
 
 Comprobación actual del frontend en Local/main: «Backend conectado», saludo, cuatro recursos OK, recomprobación y lectura privada con la sesión existente. La UI se actualiza con Lit y mantiene la CSP sin scripts inline ni intentos de `eval`. Regresiones en [frontend-health](../tests/frontend-health.test.mjs) y [frontend-runtime](../tests/frontend-runtime.test.mjs).
 
@@ -18,14 +18,15 @@ MariaDB **11.8**: caducidad, persistencia del adaptador, CAS entre pools, revisi
 
 Node **24.19.0**, npm **11.17.0**, sin perfiles privados y con SQL externo desactivado. Las pruebas de sockets/procesos se ejecutaron fuera del aislamiento de Windows; la última suite completa de main utilizó dos procesos simultáneos por el límite de memoria virtual.
 
-| Comprobación                  | Resultado                                                                                           |
-| ----------------------------- | --------------------------------------------------------------------------------------------------- |
-| Aplicación y launcher         | Dev: **280 correctas**; main: **283 correctas**. Una integración SQL real omitida por entorno.      |
-| TypeScript del launcher       | Correcto.                                                                                           |
-| Build y regresiones afectadas | Build correcto y **17 pruebas** de UI, cliente, proxy, Swagger e inicialización del fork correctas. |
-| Infraestructura               | **10 correctas** y cuatro stacks sintetizados en dev/main.                                          |
-| Empaquetado                   | **7 correctas** en dev/main; main repetido tras la corrección del frontend.                         |
-| Documentación                 | Enlaces y anclajes locales, formato y comandos contrastados con las fuentes.                        |
+| Comprobación                  | Resultado                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Aplicación y launcher         | Dev: **280 correctas**; main: **283 correctas**. Una integración SQL real omitida por entorno.                                                                     |
+| TypeScript del launcher       | Correcto.                                                                                                                                                          |
+| Passenger y planes            | **76 regresiones correctas**: reinstalación retira solo el bloqueo global generado por Desinstalación; conserva reglas propias, protección privada e idempotencia. |
+| Build y regresiones afectadas | Build correcto y **17 pruebas** de UI, cliente, proxy, Swagger e inicialización del fork correctas.                                                                |
+| Infraestructura               | **10 correctas** y cuatro stacks sintetizados en dev/main.                                                                                                         |
+| Empaquetado                   | **7 correctas** en dev/main; main repetido tras la corrección del frontend.                                                                                        |
+| Documentación                 | Enlaces y anclajes locales, formato y comandos contrastados con las fuentes.                                                                                       |
 
 Cobertura relevante:
 

@@ -1866,6 +1866,69 @@ test('Passenger SFTP: conserva directivas, migra SetEnv, rota la generación y p
   assert.ok(![...memory.files.keys()].some((name) => name.includes('.htaccess.runtime-')));
 });
 
+test('Passenger SFTP: reinstalar retira solo el bloqueo de desinstalación y conserva la protección privada', async () => {
+  for (const newline of ['\n', '\r\n']) {
+    const memory = memorySftp();
+    const rootFile = '/app/dev/.htaccess';
+    await blockDirectoryHttp(memory.client, settings);
+    const removalBlock = memory.files.get(rootFile).toString();
+    // Existing runtime markers reproduce the failed installation reported on the hosting.
+    memory.files.set(
+      rootFile,
+      Buffer.from(
+        [
+          'PassengerAppRoot /server/dev',
+          'PassengerStartupFile start.cjs',
+          '# BEGIN web-template runtime',
+          'SetEnv WEB_TEMPLATE_DESTINATION dinahosting',
+          '# END web-template runtime',
+          removalBlock.trimEnd(),
+        ]
+          .join('\n')
+          .replaceAll('\n', newline),
+      ),
+    );
+    const runtime = {
+      runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+      serverRuntimeFile: '/server/dev/.local/runtime/id/runtime.yaml',
+      keyEnv: 'FIXTURE_KEY',
+    };
+    await configurePassenger(memory.client, settings, runtime, 'fixture-generation-key-16');
+    const text = memory.files.get(rootFile).toString();
+    assert.doesNotMatch(
+      text,
+      /^Require all denied$|^RewriteRule \^ - \[F,END\]$|^ErrorDocument 403 default$/m,
+    );
+    assert.match(text, /PassengerAppRoot \/server\/dev/);
+    assert.match(text, /PassengerStartupFile start\.cjs/);
+    assert.match(text, /RewriteRule \^\(\?:apps\|config\|product\|_product\|swagger-ui\)/);
+    assert.match(memory.files.get('/app/dev/.local/.htaccess').toString(), /^Require all denied$/m);
+    const writes = memory.writes.length;
+    await configurePassenger(memory.client, settings, runtime, 'fixture-generation-key-16');
+    assert.equal(memory.writes.length, writes, 'Reconfigurar es idempotente');
+  }
+});
+
+test('Passenger SFTP: no retira bloqueos de acceso propios del usuario', async () => {
+  const memory = memorySftp();
+  memory.files.set(
+    '/app/dev/.htaccess',
+    Buffer.from('Require all denied\nRewriteRule ^ - [F,END]\n'),
+  );
+  await configurePassenger(
+    memory.client,
+    settings,
+    {
+      runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+      keyEnv: 'FIXTURE_KEY',
+    },
+    'fixture-generation-key-16',
+  );
+  const text = memory.files.get('/app/dev/.htaccess').toString();
+  assert.match(text, /^Require all denied$/m);
+  assert.match(text, /^RewriteRule \^ - \[F,END\]$/m);
+});
+
 test('Passenger Apache: bloquea rutas físicas del paquete antes de reglas previas, conservando API, assets y SPA', async () => {
   const memory = memorySftp();
   memory.files.set(

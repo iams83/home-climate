@@ -79,6 +79,8 @@ Las rutas son las vistas por Passenger bajo `app.homeDir`. El navegador entrega 
 
 Los `.htaccess` tienen **0644** para que Apache los lea y no contienen contraseñas. `.local/.htaccess` utiliza `Require all denied`. Snapshot, sobre y clave conservan **0600**; Node debe poder leerlos. El paso preserva directivas existentes, rechaza enlaces/conflictos, reemplaza atómicamente y verifica contenido/permisos. Un fallo bloquea la activación de la aplicación. La cuenta debe admitir [SetEnv](https://httpd.apache.org/docs/2.4/mod/mod_env.html#setenv), mod_rewrite y la protección de `.local`; si los rechaza, consultar soporte. No se genera `PassengerFriendlyErrorPages` porque el hosting lo rechaza en `.htaccess`.
 
+Al reinstalar, **Configurar Passenger automáticamente** retira del `.htaccess` raíz únicamente el bloque completo de denegación que generó la Desinstalación. Conserva las demás reglas del usuario y la protección de `.local`; añadir el bloque de runtime sin retirar aquel bloqueo dejaba toda la aplicación en 403.
+
 Apache puede servir archivos físicos antes de que la petición llegue a Passenger. El bloque gestionado se coloca al principio del `.htaccess` raíz y utiliza [RewriteRule con F/END](https://httpd.apache.org/docs/2.4/rewrite/flags.html#flag_f) para bloquear `apps/`, `config/`, `product/`, `_product/`, `swagger-ui/`, rutas ocultas y los archivos raíz `start.cjs`, `package.json`, `package-lock.json`, `REVISION`, `ENVIRONMENT` y `APPLICATION`. No cambia sus permisos de lectura para Node. La API, `/assets/`, Swagger bajo `/api/docs` y las rutas SPA siguen pasando a la aplicación.
 
 En una instalación anterior, reinicia el launcher para cargar el código nuevo y vuelve a ejecutar **Configurar Passenger automáticamente** desde el plan de actualización; después repite **Comprobar la publicación**. El bloqueo de `.local` por sí solo no protege el código ni el YAML del paquete.
@@ -100,6 +102,19 @@ La limpieza consulta nombres/metadatos, sin leer sobres ni claves; borra secuenc
 Conservar fuera de `.local/runtime` las copias que se necesiten para recuperación: después de limpiar solo queda la generación vigente entre los directorios inventariados. Primera instalación y Test no ejecutan esta limpieza. Omitirla conserva las generaciones antiguas y registra la omisión; no equivale a una limpieza completada.
 
 ## Diagnóstico
+
+### Forbidden en todas las rutas
+
+Si tanto la web como `/api/hello` devuelven un 403 HTML de Apache, la petición no ha llegado a Node. Comprueba el alta y arranque de la aplicación y las reglas del `.htaccess` raíz. Un resto de Desinstalación tiene exactamente estas cuatro líneas contiguas, fuera del bloque `web-template runtime`:
+
+```apache
+RewriteEngine On
+RewriteRule ^ - [F,END]
+Require all denied
+ErrorDocument 403 default
+```
+
+Reinicia el launcher con la corrección y ejecuta el proceso de instalación/actualización desde el inicio hasta **Configurar Passenger automáticamente**. Como recuperación inmediata sin generar otro runtime, guarda una copia protegida del `.htaccess` raíz y retira solo ese bloque completo. Conserva el bloque de runtime, sus rutas protegidas y `.local/.htaccess`; no añadas un permiso global ni amplíes permisos de ficheros. Repite la comprobación pública y el smoke antes de aceptar la instalación. No compartas líneas `SetEnv` con valores privados.
 
 Si falla el arranque, `start.cjs` informa una categoría fija de configuración, clave, secretos o escucha y termina con código 1 bajo Passenger. No imprime mensajes originales ni valores privados. El aviso `padLevels` no identifica por sí solo la causa.
 

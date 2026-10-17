@@ -10,7 +10,7 @@ const common = {
   ],
   smoke: [
     'Consultar <URL>/api/hello y /api/health: comprobar proyecto, entorno, revisión y estado de secretos, ficheros, documentos e identidad.',
-    'Comprobar JSON en /api/auth/session, 404 en /api/unknown y 401 en /api/demo/note sin sesión.',
+    'Comprobar JSON en /api/auth/session y 404 en /api/unknown.',
     'Descargar el HTML y sus scripts/hojas de estilo; contrastar identidad frontend/backend, origen, tipo de contenido y assets no vacíos. Rechazar redirecciones.',
   ],
   accept: [

@@ -9,6 +9,18 @@ const end = '# END web-template runtime';
 const limit = 256 * 1024;
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const quote = (value) => '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+const httpBlock =
+  'RewriteEngine On\nRewriteRule ^ - [F,END]\nRequire all denied\nErrorDocument 403 default\n';
+
+function removeDirectoryHttpBlock(text) {
+  const lines = text.split(/\r?\n/);
+  const block = httpBlock.trimEnd().split('\n');
+  const start = lines.findIndex((_, index) =>
+    block.every((line, offset) => lines[index + offset] === line),
+  );
+  if (start >= 0) lines.splice(start, block.length);
+  return lines.join('\n');
+}
 
 function managed(original, block, variables = [], prepend = false) {
   const lines = original.split(/\r?\n/);
@@ -179,12 +191,10 @@ export async function configurePassenger(client, target, runtime, password) {
     `SetEnv WEB_TEMPLATE_SECRETS_KEY_FILE ${quote(serverKeyFile)}`,
   ].join('\n');
   await save(client, posix.join(target.remoteDir, '.htaccess'), (text) =>
-    managed(text, block, variables, true),
+    managed(removeDirectoryHttpBlock(text), block, variables, true),
   );
 }
 
-const httpBlock =
-  'RewriteEngine On\nRewriteRule ^ - [F,END]\nRequire all denied\nErrorDocument 403 default\n';
 export async function blockDirectoryHttp(client, target) {
   await safeRemote(client, target.remoteDir, 'd');
   await save(client, posix.join(target.remoteDir, '.htaccess'), () => httpBlock);
