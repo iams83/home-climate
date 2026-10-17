@@ -8,30 +8,33 @@
   },
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "modules/*",
+    "product/*"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "build:workspaces": "npm run build -w @web-template-project/contracts && npm run build -w @web-template-project/config && npm run build -w @web-template-project/backend && npm run build -w @web-template-project/frontend",
+    "build:workspaces": "npm run build -w @web-template-project/contracts && npm run build -w @web-template-project/extension-api && npm run build -w @web-template-project/config && npm run build -w @web-template-project/demo && node scripts/product.mjs build && npm run build -w @web-template-project/backend && npm run build -w @web-template-project/frontend",
     "start": "node start.cjs",
     "dev": "npm run build && node --watch start.cjs",
     "dev:frontend": "npm run dev -w @web-template-project/frontend",
     "test": "npm run build && node scripts/test.mjs app",
     "secrets": "node scripts/secrets.mjs",
     "release": "npm run build && node scripts/release.mjs",
-    "build:infra": "npm run build -w @web-template-project/config && tsc -p infra/tsconfig.json",
+    "build:infra": "npm run build -w @web-template-project/contracts && npm run build -w @web-template-project/extension-api && npm run build -w @web-template-project/config && node scripts/product.mjs build && tsc -p infra/tsconfig.json",
     "aws:synth": "npm run build:infra && node scripts/aws.mjs synth",
     "aws:platform": "npm run build:infra && node scripts/aws.mjs platform",
     "aws:deploy": "npm run build:infra && node scripts/aws.mjs deploy",
     "test:infra": "npm run build:infra && node scripts/test.mjs infra",
     "test:release": "npm run release && node scripts/test.mjs release",
     "typecheck:assistant": "tsc -p utils/deploy-assistant/tsconfig.json",
-    "check": "npm run typecheck:assistant && npm test && npm run test:infra && npm run test:release",
+    "check": "npm run check:boundaries && npm run typecheck:assistant && npm test && npm run test:infra && npm run test:release",
     "smoke": "node scripts/smoke.mjs",
-    "fork:name": "node scripts/fork-name.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "config:check": "node scripts/config-check.mjs"
+    "config:check": "node scripts/config-check.mjs",
+    "fork:init": "node scripts/product.mjs init",
+    "check:boundaries": "node scripts/product.mjs check"
   },
   "devDependencies": {
     "@aws-sdk/client-cloudformation": "3.1149.0",

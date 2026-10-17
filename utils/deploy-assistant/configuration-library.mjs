@@ -9,6 +9,7 @@ const library = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
 export const {
+  loadProductMetadata,
   loadConfig,
   loadLayers,
   mergeLayers,

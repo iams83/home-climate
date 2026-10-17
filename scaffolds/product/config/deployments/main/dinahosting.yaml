@@ -1,0 +1,7 @@
+app:
+  homeDir: /REPLACE_PASSENGER_HOME/__PROJECT_NAME__-main
+  publicUrl: https://example.invalid/__PROJECT_NAME__-main
+infrastructure:
+  provider: sftp_copy
+  sftp:
+    url: sftp://REPLACE_USER@example.invalid:22/REPLACE_SFTP_HOME/__PROJECT_NAME__-main

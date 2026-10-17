@@ -21,6 +21,17 @@ const files = new Set([
     `packages/${name}/tsconfig.json`,
   ]),
   'infra/tsconfig.json',
+  'product/template.json',
+  'product/tsconfig.json',
+  ...['modules/demo', 'packages/extension-api'].flatMap((p) => [
+    p + '/package.json',
+    p + '/tsconfig.json',
+  ]),
+  ...[
+    'base.yaml',
+    ...['dev', 'main'].map((e) => `environments/${e}.yaml`),
+    ...['local', 'dinahosting', 'aws'].map((d) => `destinations/${d}.yaml`),
+  ].map((p) => 'product/config/' + p),
   'config/base.yaml',
   ...['dev', 'main'].map((name) => `config/environments/${name}.yaml`),
   ...['local', 'dinahosting', 'aws'].map((name) => `config/destinations/${name}.yaml`),
@@ -29,6 +40,14 @@ const files = new Set([
   ),
 ]);
 const directories = [
+  'modules/demo/src',
+  'packages/extension-api/src',
+  'product/backend',
+  'product/frontend',
+  'product/contracts',
+  'product/definition',
+  'product/infra',
+  'product/tests',
   'apps/backend/src',
   'apps/frontend/src',
   'packages/config/src',
@@ -53,7 +72,9 @@ const excluded = (path) =>
 const source = (path) =>
   files.has(path) ||
   (directories.some((dir) => path.startsWith(dir + '/')) &&
-    /\.(?:ts|mts|mjs|cjs|html|css|svg|Dockerfile)$/.test(path));
+    (path.startsWith('product/frontend/public/') ||
+      /\.(?:ts|mts|mjs|cjs|html|css|svg|png|jpg|jpeg|webp|ico|Dockerfile)$/.test(path) ||
+      /product\/[^/]+\/(?:package|tsconfig)\.json$/.test(path)));
 const ancestor = (path) =>
   [...files, ...directories].some((entry) => entry === path || entry.startsWith(path + '/'));
 

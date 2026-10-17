@@ -1,5 +1,10 @@
 import { defineConfig } from 'vite';
-import { loadConfig, loadBuildConfig, loadRevision } from '@web-template-project/config';
+import {
+  loadConfig,
+  loadBuildConfig,
+  loadRevision,
+  loadProductMetadata,
+} from '@web-template-project/config';
 import { fileURLToPath } from 'node:url';
 export default defineConfig(({ command }) => {
   const rootDir = fileURLToPath(new URL('../../', import.meta.url));
@@ -16,8 +21,29 @@ export default defineConfig(({ command }) => {
     );
   return {
     envDir: false,
+    publicDir: loadProductMetadata(rootDir)
+      ? fileURLToPath(new URL('../../product/frontend/public', import.meta.url))
+      : false,
     base: base ? `${base}/` : './',
     plugins: [
+      {
+        name: 'product-entry',
+        resolveId(id: string) {
+          if (id === 'virtual:product-frontend') return '\0product-frontend';
+        },
+        load(id: string) {
+          if (id === '\0product-frontend')
+            return loadProductMetadata(rootDir)
+              ? 'export {mountProduct} from ' +
+                  JSON.stringify(
+                    fileURLToPath(
+                      new URL('../../product/frontend/src/index.ts', import.meta.url),
+                    ).replaceAll('\\', '/'),
+                  ) +
+                  ';'
+              : "export { mountProduct } from '@web-template-project/demo/frontend';";
+        },
+      },
       {
         name: 'public-build-identity',
         transformIndexHtml: {

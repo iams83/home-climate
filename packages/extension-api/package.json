@@ -1,0 +1,19 @@
+{
+  "name": "@web-template-project/extension-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./backend": "./dist/backend.js",
+    "./frontend": "./dist/frontend.js",
+    "./definition": "./dist/definition.js",
+    "./infra": "./dist/infra.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@web-template-project/contracts": "0.1.0",
+    "zod": "4.6.5"
+  }
+}

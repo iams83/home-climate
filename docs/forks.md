@@ -1,0 +1,131 @@
+# Crear y mantener un proyecto derivado
+
+El flujo es **crear el fork → probar la demo con los proveedores reales → reemplazar la demo por el negocio**. Todo el código y la configuración propios quedan en `product/`. La plantilla mantiene identidad, sesión, seguridad HTTP, proveedores, build y publicación.
+
+## Crear el fork y probar la demo
+
+Conserva el historial Git y trabaja desde la raíz de un clon, con Node compatible según el README:
+
+```sh
+npm ci
+npm run fork:init -- mi-proyecto
+npm install
+npm ci --prefix utils/deploy-assistant
+npm run check
+```
+
+Usa un nombre Unix de hasta **27 caracteres**, válido también para AWS. El inicializador crea `product/` una sola vez y rechaza sobrescribirlo. Mantiene los nombres de los paquetes internos y los archivos del núcleo; la identidad de la aplicación se declara en `product/config/base.yaml`. `npm install` enlaza los nuevos workspaces y actualiza el lockfile compartido. Revisa y guarda el resultado en un commit.
+
+El fork recibe una copia editable de la demo, no una dependencia de ella: frontend, nota, fichero, HMAC y rutas HTTP pertenecen al producto. Las rutas funcionales están bajo `/api/product` o `<basePath>/api/product`. La demo incluye también un saludo público `/product/hello` y una consulta privada `/product/identity`.
+
+Inicializar un producto selecciona su composición: el núcleo no activa otra demo en paralelo ni exige conservar sus secretos cuando sustituyes la inicial.
+
+1. Configura los proveedores en `product/config/`, siguiendo [configuración](configuracion.md) y la guía de tu destino. Revisa cliente Google, cuenta/región/zona/repositorio AWS, URLs y rutas del hosting. Los marcadores de Dinahosting son ejemplos que debes sustituir antes de publicar.
+2. Introduce los secretos en el launcher o una terminal privada. La demo usa el alias `signingKey`, cuya referencia inicial es `${secret.demo.signingKey}`. No incluyas valores secretos en código/YAML versionado ni los pegues en chats.
+3. Sigue el [checklist del destino](deployment/README.md): login real, lectura/guardado de nota, conflicto de revisión, fichero, prueba HMAC, logout y persistencia tras reiniciar. Comprueba health y smoke. Las suites simuladas no acreditan tus proveedores reales.
+4. Registra la evidencia de tu instalación en `product/docs/`. Ese es el punto de partida antes de añadir negocio; la evidencia de web-template no valida automáticamente tu fork.
+
+Local y Dinahosting pueden funcionar sin AWS. `dev` y `main` son los únicos entornos; producción se llama `main`. Datos y recursos deben pertenecer a tu proyecto y entorno. Para secretos, rutas privadas y funcionamiento del launcher, consulta [desarrollo local](desarrollo-local.md) y su [guía](../utils/deploy-assistant/README.md).
+
+## Reemplazar la demo
+
+Después de aceptar la demo, sustituye estos archivos según las necesidades del producto. Las carpetas `apps/`, `packages/`, `modules/`, `config/`, `infra/`, `scripts/`, `docker/` y `utils/` pertenecen al núcleo y se actualizan desde upstream.
+
+| Ruta del fork                                                      | Para qué se modifica                                                                                                                                                                    |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `product/backend/src/index.ts`                                     | Entrada `createProductBackend`: registra tus rutas y conecta casos de uso con los puertos recibidos.                                                                                    |
+| `product/backend/src/demo.ts`                                      | Implementación inicial de nota/fichero/HMAC. Sustitúyela por dominio, casos de uso y adaptadores propios; retira su import del punto de entrada cuando la elimines.                     |
+| `product/frontend/src/index.ts`                                    | Entrada `mountProduct`: componente raíz, estado y composición del producto. Inicialmente contiene la UI de la demo.                                                                     |
+| `product/frontend/src/app.html`, `app.css`, `external-template.ts` | Vista, estilos y helper de la demo. Puedes reemplazarlos por tus componentes Lit y assets.                                                                                              |
+| `product/frontend/public/`                                         | Favicon, imágenes y otros archivos públicos copiados a la raíz del frontend. Nunca configuración privada ni secretos.                                                                   |
+| `product/contracts/src/index.ts`                                   | Esquemas Zod y tipos compartidos por frontend/backend. No contiene secretos ni SDK de servidor.                                                                                         |
+| `product/definition/index.cjs`                                     | Esquemas estrictos `publicSchema`/`serverSchema`, versión de configuración, alias de secretos y destinos admitidos. Es código declarativo sin disco, red o inicialización de servicios. |
+| `product/config/base.yaml`                                         | `project.name`, configuración pública/del servidor y referencias de secretos del producto.                                                                                              |
+| `product/config/environments/{dev,main}.yaml`                      | Políticas y valores que cambian por entorno.                                                                                                                                            |
+| `product/config/destinations/{local,dinahosting,aws}.yaml`         | Proveedores y particularidades del destino; cambiar `provider` reemplaza su bloque completo.                                                                                            |
+| `product/config/deployments/<entorno>/<destino>.yaml`              | URLs, montaje, rutas y acceso de publicación de cada instalación. No se incluye en el paquete.                                                                                          |
+| `product/infra/src/index.ts`                                       | Hooks y permisos de recursos AWS adicionales, si hacen falta.                                                                                                                           |
+| `product/tests/app/`, `infra/`, `release/`                         | Pruebas funcionales y de aceptación propias. Declara las suites utilizadas en `product/template.json`.                                                                                  |
+| `product/docs/`                                                    | Reglas de negocio, operación, migraciones y aceptación del proyecto.                                                                                                                    |
+| `product/*/package.json`, `product/tsconfig.json`                  | Dependencias y comprobación TypeScript del código propio. Instala las dependencias en el workspace que las utiliza.                                                                     |
+| `product/template.json`                                            | API de plantilla requerida, revisión de origen, revisión incorporada y suites de pruebas. No contiene secretos.                                                                         |
+
+Retira también el alias `signingKey` de la definición y su referencia del YAML cuando dejes de usar HMAC. No añadas reglas funcionales a los adaptadores de la plantilla ni modifiques las rutas técnicas de sesión, hello, health o Swagger. Mantén la cobertura de permisos, revisión y sesión de los nuevos casos de uso.
+
+La identidad de un usuario procede de `issuer + subject` (`sub` OIDC). El backend recibe el principal validado; comprueba allí la propiedad y los permisos de cada recurso. El email y los identificadores enviados por el navegador no sustituyen esa autorización.
+
+## Usar la API de backend
+
+Importa exclusivamente la API pública, por ejemplo:
+
+```ts
+import { z } from 'zod';
+import type { ProductBackend } from '@web-template-project/extension-api/backend';
+
+export const createProductBackend: ProductBackend = ({ routes, documents }) => {
+  routes.register(
+    {
+      method: 'get',
+      path: '/profile',
+      access: 'session',
+      description: 'Perfil propio',
+      output: z.object({ text: z.string() }),
+    },
+    async ({ principal }) => {
+      const record = await documents.get<{ text: string }>(`profile:${principal!.ownerKey}`);
+      return { text: record?.value.text ?? '' };
+    },
+  );
+};
+```
+
+Las rutas son relativas a `/product`. `access` es obligatorio: `session` protege lecturas y escrituras; `public` solo admite GET. La plantilla carga/valida sesión, aplica Origin/CSRF en escrituras, valida JSON y conserva los errores API JSON. `input` declara el esquema del cuerpo JSON y `output` el de la respuesta 200; ambos se incorporan a OpenAPI. No registres un router raíz ni escribas middleware para sustituir esos controles.
+
+El contexto de arranque entrega documentos, ficheros, lector de secretos por alias, configuración, proyecto/entorno y `onDispose`. Los documentos y ficheros tienen prefijos propios de proyecto/entorno; el producto no obtiene el repositorio de sesiones ni su operación `close`. Los recursos propios deben registrar su cierre con `onDispose` al crearse. La fábrica admite inicialización asíncrona.
+
+`Repository` no ofrece listados, consultas ni transacciones entre documentos. Si el negocio necesita otra semántica, crea puertos y adaptadores propios bajo `product/backend/`. No asumas que NeDB, DynamoDB y MySQL ofrecen una API más amplia que el puerto común.
+
+## Usar frontend y configuración
+
+`mountProduct(context)` devuelve el elemento raíz de tu UI. `context.client` proporciona `request`, `state`, `subscribe`, `login` y `logout`. El cliente mantiene cookies de mismo origen y CSRF, y rechaza respuestas pendientes de una sesión anterior. Un 401 o logout cambia la generación de sesión y el host vuelve a montar el producto. Las cachés externas propias deben limpiarse al cambiar sesión.
+
+En componentes Lit, declara los campos reactivos con `declare` e inicialízalos mediante asignaciones en el constructor, después de `super()`. Así no se ocultan los accesores de Lit al compilar con campos ES2022, incluso desde otro workspace. El host configura Zod sin JIT antes de cargar los contratos o el producto; conserva la CSP `script-src 'self'` y utiliza módulos externos para el código del navegador.
+
+El frontend solo recibe configuración pública. Su estructura versionada es:
+
+```yaml
+product:
+  configVersion: 1
+  public:
+    title: Mi proyecto
+  server: {}
+  secrets:
+    signingKey: '${secret.demo.signingKey}'
+```
+
+La definición valida `public` y `server`; sus campos desconocidos deben rechazarse con esquemas estrictos. `secrets` contiene exactamente los alias declarados y referencias completas `${secret.nombre}`. El backend los lee mediante `secrets.get(alias)`. No se admiten referencias secretas en `public` o `server`, tampoco indirectamente mediante `${config.*}`.
+
+Las capas del producto se intercalan después de las de plantilla en cada nivel. El launcher muestra ambas, valida los borradores, recoge los alias para el sobre selectivo y exporta la misma configuración que consume el runtime. La definición CJS permite validación síncrona y se recarga al editarla; no importes backend o infraestructura desde ella. Escribe esquemas sin efectos laterales ni acceso a variables privadas.
+
+`npm run check:boundaries` rechaza imports del producto hacia archivos internos, imports de servidor desde frontend y modificaciones del núcleo respecto a la revisión incorporada. El código del producto es código de confianza; esta comprobación no es un sandbox.
+
+## Actualizar web-template
+
+1. Guarda el trabajo en commits y conserva el artefacto anterior y las copias privadas de datos del destino. Mantén `origin` apuntando al fork y añade una vez `upstream` con la URL del repositorio original.
+2. Trae cambios y crea una rama auxiliar. Sustituye los marcadores por las revisiones completas de plantilla que vas a comparar/incorporar:
+
+   ```sh
+   git fetch --no-tags upstream
+   git switch -c template-update/AAAA-MM-DD
+   git diff SHA_ANTERIOR SHA_NUEVO -- apps packages modules config infra scripts docker utils
+   git merge --no-ff --no-commit SHA_NUEVO
+   ```
+
+3. Resuelve los cambios del núcleo y los manifiestos. Si hay conflicto en `package-lock.json`, deja un JSON válido y ejecuta `npm install` para reconciliarlo con **todos** los workspaces, incluidos los del producto. Revisa el resultado; no descartes las dependencias funcionales del fork.
+4. Actualiza `acceptedRevision` en `product/template.json` con el SHA de plantilla incorporado. `check:boundaries` comprueba que el núcleo coincide con esa revisión, exceptuando el lockfile. No uses ese campo para ocultar cambios propios en el núcleo; las correcciones genéricas deben incorporarse a upstream. Guarda el merge y los metadatos en un commit.
+5. Ejecuta `npm ci`, `npm ci --prefix utils/deploy-assistant` y `npm run check` en dev y main, manteniendo `APP_REVISION` durante cada ejecución. Comprueba también `aws:synth` si afecta a infraestructura y las pruebas del producto. Las suites declaradas vacías fallan.
+6. Publica y acepta primero dev y después main con el [checklist](deployment/README.md), smoke y el flujo funcional propio. El launcher publica el checkout actual: no integra versiones de upstream. Una reversión de código no revierte datos; las migraciones propias necesitan recuperación independiente.
+
+El objetivo de una actualización compatible es conservar las fuentes y configuración funcional de `product/`; solo cambian los metadatos de incorporación y, cuando corresponde, el lockfile. Una versión de API incompatible falla antes de arrancar/publicar y requiere una migración explícita. No se presupone compatibilidad entre versiones mayores ni ausencia de regresiones por haber obtenido un merge limpio.
+
+No edites `.generated/`, `release/`, `dist/` o `node_modules/`: los builds generan las entradas seleccionadas del producto y los paquetes las transportan. El paquete incluye solo sus seis YAML públicos; montajes, configuración privada, código de pruebas y datos no se copian como runtime.

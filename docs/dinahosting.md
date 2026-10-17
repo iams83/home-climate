@@ -10,7 +10,7 @@ Dev/main necesitan aplicaciones Passenger, bases y directorios de datos distinto
 
 ## Configuración de la instalación
 
-Las decisiones comunes viven en [el destino](../config/destinations/dinahosting.yaml). URL, acceso SFTP y particularidades del servidor pertenecen a `config/deployments/<entorno>/dinahosting.yaml` o al YAML privado explícito. El build no lee esas capas.
+En un fork, configura los servicios en `product/config/destinations/dinahosting.yaml`. URL, acceso SFTP y particularidades del servidor pertenecen a `product/config/deployments/<entorno>/dinahosting.yaml` o al YAML privado explícito. Las [capas de plantilla](../config/destinations/dinahosting.yaml) aportan los valores base; el build no lee montajes ni privados.
 
 - `app.publicUrl`: URL canónica, incluida la subcarpeta. Google debe autorizar su retorno `<publicUrl>/api/auth/callback`.
 - `app.homeDir`: directorio absoluto visto por Passenger, equivalente a la carpeta de `infrastructure.sftp.url` vista por SFTP. Pueden diferir por chroot. Solo se declara en Montaje/YAML privado.
@@ -79,7 +79,7 @@ Las rutas son las vistas por Passenger bajo `app.homeDir`. El navegador entrega 
 
 Los `.htaccess` tienen **0644** para que Apache los lea y no contienen contraseñas. `.local/.htaccess` utiliza `Require all denied`. Snapshot, sobre y clave conservan **0600**; Node debe poder leerlos. El paso preserva directivas existentes, rechaza enlaces/conflictos, reemplaza atómicamente y verifica contenido/permisos. Un fallo bloquea la activación de la aplicación. La cuenta debe admitir [SetEnv](https://httpd.apache.org/docs/2.4/mod/mod_env.html#setenv), mod_rewrite y la protección de `.local`; si los rechaza, consultar soporte. No se genera `PassengerFriendlyErrorPages` porque el hosting lo rechaza en `.htaccess`.
 
-Apache puede servir archivos físicos antes de que la petición llegue a Passenger. El bloque gestionado se coloca al principio del `.htaccess` raíz y utiliza [RewriteRule con F/END](https://httpd.apache.org/docs/2.4/rewrite/flags.html#flag_f) para bloquear `apps/`, `config/`, `swagger-ui/`, rutas ocultas y los archivos raíz `start.cjs`, `package.json`, `package-lock.json`, `REVISION` y `ENVIRONMENT`. No cambia sus permisos de lectura para Node. La API, `/assets/`, Swagger bajo `/api/docs` y las rutas SPA siguen pasando a la aplicación.
+Apache puede servir archivos físicos antes de que la petición llegue a Passenger. El bloque gestionado se coloca al principio del `.htaccess` raíz y utiliza [RewriteRule con F/END](https://httpd.apache.org/docs/2.4/rewrite/flags.html#flag_f) para bloquear `apps/`, `config/`, `product/`, `_product/`, `swagger-ui/`, rutas ocultas y los archivos raíz `start.cjs`, `package.json`, `package-lock.json`, `REVISION`, `ENVIRONMENT` y `APPLICATION`. No cambia sus permisos de lectura para Node. La API, `/assets/`, Swagger bajo `/api/docs` y las rutas SPA siguen pasando a la aplicación.
 
 En una instalación anterior, reinicia el launcher para cargar el código nuevo y vuelve a ejecutar **Configurar Passenger automáticamente** desde el plan de actualización; después repite **Comprobar la publicación**. El bloqueo de `.local` por sí solo no protege el código ni el YAML del paquete.
 

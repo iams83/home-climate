@@ -111,8 +111,17 @@ export async function packageManifest(root, expected) {
   if ((await lstat(base)).isSymbolicLink() || (await realpath(base)) !== base)
     fail('El paquete no puede estar enlazado a otra carpeta.');
   const files = [];
-  const topFiles = new Set(['start.cjs', 'package.json', 'REVISION', 'ENVIRONMENT']);
+  const topFiles = new Set(['start.cjs', 'package.json', 'REVISION', 'ENVIRONMENT', 'APPLICATION']);
   const roots = ['config', 'swagger-ui', 'apps/backend/dist', 'apps/frontend/dist'];
+  const productFiles = new Set([
+    '_product/backend.cjs',
+    '_product/definition.cjs',
+    ...[
+      'base.yaml',
+      ...['dev', 'main'].map((env) => `environments/${env}.yaml`),
+      ...['local', 'dinahosting', 'aws'].map((dest) => `destinations/${dest}.yaml`),
+    ].map((path) => 'product/config/' + path),
+  ]);
   const walk = async (dir, prefix = '') => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -124,8 +133,10 @@ export async function packageManifest(root, expected) {
       if (!path.startsWith(base + sep) || !(await realpath(path)).startsWith(base + sep))
         fail('Ruta de paquete fuera del artefacto.');
       const permitted =
-        topFiles.has(rel) || roots.some((r) => rel === r || rel.startsWith(r + '/'));
-      const ancestor = roots.some((r) => r.startsWith(rel + '/'));
+        topFiles.has(rel) ||
+        productFiles.has(rel) ||
+        roots.some((r) => rel === r || rel.startsWith(r + '/'));
+      const ancestor = [...roots, ...productFiles].some((r) => r.startsWith(rel + '/'));
       if (entry.isDirectory() && (permitted || ancestor)) await walk(path, rel);
       else if (entry.isFile() && permitted) {
         const stat = await lstat(path);
@@ -145,6 +156,16 @@ export async function packageManifest(root, expected) {
     ].some((p) => !files.some((f) => f.path === p))
   )
     fail('El paquete Node está incompleto.');
+  const application = JSON.parse(await readFile(resolve(base, 'APPLICATION'), 'utf8'));
+  if (application.templateApi !== 1 || !['demo', 'product'].includes(application.mode))
+    fail('API de producto no compatible.');
+  if (
+    application.mode === 'product' &&
+    [...productFiles].some((path) => !files.some((file) => file.path === path))
+  )
+    fail('El paquete del producto está incompleto.');
+  if (application.mode === 'demo' && files.some((file) => productFiles.has(file.path)))
+    fail('El paquete mezcla dos modos de aplicación.');
   const environment = (await readFile(resolve(base, 'ENVIRONMENT'), 'utf8')).trim();
   const revision = (await readFile(resolve(base, 'REVISION'), 'utf8')).trim();
   const { name: project } = JSON.parse(await readFile(resolve(base, 'package.json'), 'utf8'));

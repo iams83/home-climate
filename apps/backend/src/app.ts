@@ -2,7 +2,7 @@ import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
-import { createHash, randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, sep, extname } from 'node:path';
 import type { Context } from 'hono';
@@ -12,8 +12,6 @@ import {
   healthSchema,
   identitySchema,
   sessionSchema,
-  fileSchema,
-  noteSchema,
   type Identity,
 } from '@web-template-project/contracts';
 import { createServices, type Services } from './runtime.js';
@@ -23,6 +21,9 @@ import { OidcProvider, type IdentityProvider, type LoginTransaction } from './oi
 import { AuthProviderError } from './auth-errors.js';
 import type { FailureReporter } from './provider-diagnostics.js';
 import { createHealthCheck } from './health.js';
+import { registerDemo } from '@web-template-project/demo/backend';
+import { isProductHttpError } from '@web-template-project/extension-api/backend';
+import { mountExtensionRoutes, routeRegistry, type ExtensionRoute } from './extension-routes.js';
 import { swaggerHtml, swaggerInitializer, swaggerAsset } from './swagger.js';
 
 type Session = { identity: Identity; csrfToken: string };
@@ -56,6 +57,7 @@ export function createApp(
     serveFrontend?: boolean;
     frontendDir?: string;
     revision?: string;
+    routes?: ExtensionRoute[];
     reportAuthFailure?: FailureReporter;
     reportHealthFailure?: FailureReporter;
   } = {},
@@ -89,6 +91,15 @@ export function createApp(
         return Response.json({ error: { code: 'INVALID_REQUEST' } }, { status: 400 });
     },
   });
+  const routes = [...(options.routes ?? [])];
+  if (config.demo.enabled)
+    registerDemo(routeRegistry(`${api}/product`, routes), {
+      documents: services.repository,
+      files: services.files,
+      signingSecret: () => resolveSecret(config.demo.signingSecret, services.secrets),
+      project: config.project.name,
+      environment: config.deployment.environment,
+    });
   app.use('*', async (c, next) => {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
@@ -112,7 +123,9 @@ export function createApp(
   app.use(`${api}/*`, async (c, next) => {
     const usesSession =
       [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
-      c.req.path.startsWith(`${api}/demo/`);
+      routes.some(
+        (route) => route.spec.access === 'session' && route.matches(c.req.path, c.req.method),
+      );
     const id = getCookie(c, cookieName);
     if (usesSession && id && /^[a-zA-Z0-9_-]{43}$/.test(id)) {
       const key = `session:${hash(id)}`;
@@ -275,121 +288,7 @@ export function createApp(
       return c.json({ ok: true as const }, 200);
     },
   );
-  const owner = (c: Context<{ Variables: Variables }>) => {
-    const id = required(c).identity;
-    return hash(`${id.issuer}\0${id.subject}`);
-  };
-  app.openapi(
-    createRoute({
-      method: 'get',
-      path: `${api}/demo/note`,
-      responses: {
-        200: {
-          description: 'Dato aislado por usuario',
-          content: json(noteSchema.extend({ revision: z.number() })),
-        },
-        ...errors,
-      },
-    }),
-    async (c) => {
-      const r = await services.repository.get<{ text: string }>(`note:${owner(c)}`);
-      return c.json({ text: r?.value.text ?? '', revision: r?.revision ?? 0 }, 200);
-    },
-  );
-  app.openapi(
-    createRoute({
-      method: 'put',
-      path: `${api}/demo/note`,
-      request: {
-        body: {
-          required: true,
-          content: json(noteSchema.extend({ expectedRevision: z.number().int().min(0) })),
-        },
-      },
-      responses: {
-        200: { description: 'Dato guardado', content: json(z.object({ revision: z.number() })) },
-        ...errors,
-      },
-    }),
-    async (c) => {
-      const body = c.req.valid('json');
-      const revision = await services.repository.put(
-        `note:${owner(c)}`,
-        { text: body.text },
-        { expectedRevision: body.expectedRevision },
-      );
-      return c.json({ revision }, 200);
-    },
-  );
-  app.openapi(
-    createRoute({
-      method: 'get',
-      path: `${api}/demo/file`,
-      responses: {
-        200: { description: 'Fichero de texto privado', content: json(fileSchema) },
-        ...errors,
-      },
-    }),
-    async (c) => {
-      const bytes = await services.files.get(`${owner(c)}/demo.txt`);
-      return c.json({ text: bytes ? Buffer.from(bytes).toString('utf8') : '' }, 200);
-    },
-  );
-  app.openapi(
-    createRoute({
-      method: 'put',
-      path: `${api}/demo/file`,
-      request: { body: { required: true, content: json(fileSchema) } },
-      responses: {
-        200: { description: 'Fichero guardado', content: json(z.object({ ok: z.literal(true) })) },
-        ...errors,
-      },
-    }),
-    async (c) => {
-      await services.files.put(`${owner(c)}/demo.txt`, Buffer.from(c.req.valid('json').text));
-      return c.json({ ok: true as const }, 200);
-    },
-  );
-  app.openapi(
-    createRoute({
-      method: 'delete',
-      path: `${api}/demo/file`,
-      responses: {
-        200: { description: 'Fichero eliminado', content: json(z.object({ ok: z.literal(true) })) },
-        ...errors,
-      },
-    }),
-    async (c) => {
-      await services.files.delete(`${owner(c)}/demo.txt`);
-      return c.json({ ok: true as const }, 200);
-    },
-  );
-  app.openapi(
-    createRoute({
-      method: 'post',
-      path: `${api}/demo/secret`,
-      responses: {
-        200: {
-          description: 'Prueba de uso del secreto, sin devolverlo',
-          content: json(
-            z.object({ configured: z.literal(true), challenge: z.string(), proof: z.string() }),
-          ),
-        },
-        ...errors,
-      },
-    }),
-    async (c) => {
-      const user = owner(c),
-        challenge = token();
-      const proof = createHmac(
-        'sha256',
-        await resolveSecret(config.demo.signingSecret, services.secrets),
-      )
-        .update(`${config.project.name}:${config.deployment.environment}:${user}:${challenge}`)
-        .digest('hex');
-      return c.json({ configured: true as const, challenge, proof }, 200);
-    },
-  );
+  mountExtensionRoutes(app, routes, (identity) => hash(`${identity.issuer}\0${identity.subject}`));
   app.doc(`${api}/openapi.json`, {
     openapi: '3.1.0',
     info: { title: `${config.project.name} API`, version: '0.1.0' },
@@ -474,6 +373,7 @@ export function createApp(
       }
     });
   app.onError(async (error, c) => {
+    if (isProductHttpError(error)) return c.json({ error: { code: error.code } }, error.status);
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
     if (error instanceof HTTPException && error.status >= 400 && error.status < 500)
       return c.json({ error: { code: 'INVALID_REQUEST' } }, error.status);

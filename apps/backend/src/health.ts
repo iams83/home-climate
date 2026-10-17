@@ -13,8 +13,15 @@ export function createHealthCheck(
   reportFailure: FailureReporter = console.error,
   timeoutMs = 12000,
 ) {
-  const names = new Set(collectSecretReferences({ services: config.services, demo: config.demo }));
-  for (const name of secretNames(config.demo.signingSecret)) names.add(name);
+  const names = new Set(
+    collectSecretReferences({
+      services: config.services,
+      ...(config.demo.enabled ? { demo: config.demo } : {}),
+      product: config.product?.secrets,
+    }),
+  );
+  if (config.demo.enabled)
+    for (const name of secretNames(config.demo.signingSecret)) names.add(name);
   if (config.services.auth.provider === 'google')
     for (const name of secretNames(config.services.auth.clientSecret)) names.add(name);
   if (config.services.database.provider === 'mysql')

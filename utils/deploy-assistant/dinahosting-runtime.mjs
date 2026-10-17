@@ -1056,6 +1056,10 @@ export function createDinahostingController({
           'package.json',
           'REVISION',
           'ENVIRONMENT',
+          'APPLICATION',
+          '_product/backend.cjs',
+          '_product/definition.cjs',
+          'product/config/base.yaml',
           'swagger-ui/swagger-ui-bundle.js',
           '.htaccess',
         ];

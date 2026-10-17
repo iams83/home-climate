@@ -10,6 +10,7 @@ import {
   type StackProps,
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
+import { productInfrastructure, productContext } from './product.js';
 import type { InfraConfig } from './config.js';
 export class FoundationStack extends Stack {
   constructor(scope: Construct, id: string, c: InfraConfig, props: StackProps) {
@@ -72,12 +73,16 @@ export class FoundationStack extends Stack {
         logoutUrls: [`https://${c.names.hostname}/`],
       },
     });
+    const productCatalog = productInfrastructure(c).foundation?.(this, productContext(c)) ?? {};
+    if (JSON.stringify(productCatalog).includes('\${secret.'))
+      throw new Error('PRODUCT_CATALOG_SECRET_REFERENCE');
     new CfnOutput(this, 'ResourceCatalog', {
       value: this.toJsonString({
         project: c.project.name,
         environment: c.environment,
         destination: 'aws',
         resources: {
+          ...(Object.keys(productCatalog).length ? { product: productCatalog } : {}),
           files: { bucket: files.bucketName },
           database: { table: table.tableName },
           secrets: { application: secrets.secretName },

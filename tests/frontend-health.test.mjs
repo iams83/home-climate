@@ -4,11 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { PlatformClient } from '../packages/extension-api/dist/frontend.js';
 
 const require = createRequire(import.meta.url);
-async function component(fetcher) {
+async function component(fetcher, realLit = false) {
   const source = (
-    await readFile(new URL('../apps/frontend/src/app.ts', import.meta.url), 'utf8')
+    await readFile(new URL('../modules/demo/src/frontend.ts', import.meta.url), 'utf8')
   ).replaceAll('import.meta.url', JSON.stringify('https://example.test/demo/assets/app.js'));
   const code = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -22,19 +23,53 @@ async function component(fetcher) {
     customElements: {
       define(_name, value) {
         App = value;
+        if (realLit) App.finalize();
       },
     },
     require(name) {
       if (name === 'lit')
-        return { LitElement: class {}, unsafeCSS: (x) => x, html: (_strings, ...values) => values };
+        return {
+          LitElement: realLit ? require('lit').LitElement : class {},
+          unsafeCSS: (x) => x,
+          html: (_strings, ...values) => values,
+        };
       if (name.endsWith('?raw')) return { default: '' };
       if (name === './external-template.js')
         return { externalTemplate: () => (bindings) => bindings };
       return require(name);
     },
   });
-  return new App();
+  const app = new App();
+  const client = new PlatformClient('/demo/api', fetcher);
+  await client.refreshSession().catch(() => {});
+  app.context = { client, publicConfiguration: {}, project: 'fixture', basePath: '/demo' };
+  return app;
 }
+
+test('frontend: las respuestas actualizan los accesores reactivos de Lit con campos ES2022', async () => {
+  const app = await component(
+    async (url) =>
+      url.endsWith('/health')
+        ? Response.json({
+            ok: true,
+            revision: 'fixture',
+            resources: { secrets: 'OK', files: 'OK', database: 'OK', auth: 'OK' },
+          })
+        : Response.json({ authenticated: false }),
+    true,
+  );
+  const updates = [];
+  const requestUpdate = app.requestUpdate.bind(app);
+  app.requestUpdate = (...args) => {
+    updates.push(args[0]);
+    return requestUpdate(...args);
+  };
+  await app.loadHealth();
+  assert.ok(updates.includes('health'));
+  assert.ok(updates.includes('healthChecking'));
+  assert.equal(Object.hasOwn(app, 'health'), false);
+  assert.equal(app.render().healthSummary, 'Todos los recursos están disponibles.');
+});
 
 test('frontend: muestra recursos fallidos de un 503 aunque falle la carga de sesión, y permite reintentar', async () => {
   let failed = true;

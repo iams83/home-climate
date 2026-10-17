@@ -85,7 +85,7 @@ async function fixture(t, options = {}) {
         if(request.url==='/api/hello') response.end(JSON.stringify(identity));
         else if(request.url==='/api/health') response.end(JSON.stringify({ok:true,revision:identity.revision,resources:{secrets:'OK',files:'OK',database:'OK',auth:'OK'}}));
         else if(request.url==='/api/auth/session') response.end('{}');
-        else if(request.url==='/api/demo/note') {response.statusCode=401;response.end('{}');}
+        else if(request.url==='/api/product/note') {response.statusCode=401;response.end('{}');}
         else if(request.url==='/api/unknown') {response.statusCode=404;response.end('{}');}
         else if(request.url==='/fixture-crash') {response.end('{}');setTimeout(()=>process.exit(1),10);}
         else if(request.url==='/app.js') {response.setHeader('Content-Type','text/javascript');response.end('console.log("fixture")');}
@@ -684,7 +684,7 @@ test('config worker: proyección explícita sin secretos ni mensajes de parser p
   const file = resolve(root, 'packages/config/dist/index.js');
   await writeFile(
     file,
-    `export { secretNames } from ${JSON.stringify(new URL('../packages/config/dist/index.js', import.meta.url).href)}; export function loadConfig() {return ${JSON.stringify({ rootDir: root, privateDir: resolve(root, '.local/local'), deployment: { destination: 'local', environment: 'dev' }, project: { name: config.project }, app: { publicUrl: config.url, basePath: '/', apiBase: '/api', origin: config.url }, runtime: { mode: 'node', host: config.host, port: config.port }, privateValue: fakeSecret, services: { auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' }, database: { provider: 'nedb', file: 'fixture.db' }, files: { provider: 'local', directory: 'fixture-files' }, secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret } } })}}`,
+    `export { secretNames, collectSecretReferences } from ${JSON.stringify(new URL('../packages/config/dist/index.js', import.meta.url).href)}; export function loadConfig() {return ${JSON.stringify({ rootDir: root, privateDir: resolve(root, '.local/local'), deployment: { destination: 'local', environment: 'dev' }, project: { name: config.project }, app: { publicUrl: config.url, basePath: '/', apiBase: '/api', origin: config.url }, runtime: { mode: 'node', host: config.host, port: config.port }, privateValue: fakeSecret, services: { auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' }, database: { provider: 'nedb', file: 'fixture.db' }, files: { provider: 'local', directory: 'fixture-files' }, secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret } } })}}`,
   );
   const result = await exec(process.execPath, [worker, root], { env: publicEnvironment() });
   assert.equal(JSON.parse(result.stdout).project, config.project);

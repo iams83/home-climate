@@ -1,4 +1,5 @@
 import { aws_iam as iam } from 'aws-cdk-lib';
+import { productPermissions } from './product.js';
 import type { InfraConfig } from './config.js';
 const statement = (
   actions: string[],
@@ -8,6 +9,7 @@ const statement = (
 export function runtimePermissions(c: InfraConfig) {
   const regional = `:${c.aws.region}:${c.aws.accountId}:`;
   return [
+    ...productPermissions(c, 'runtime'),
     statement(['s3:ListBucket'], [`arn:aws:s3:::${c.names.files}`]),
     statement(
       ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
@@ -40,6 +42,7 @@ export function executionPermissions(
   );
   if (layer === 'foundation')
     return [
+      ...productPermissions(c, 'foundation'),
       bootstrapRead,
       statement(
         [
@@ -137,6 +140,7 @@ export function executionPermissions(
   );
   if (layer === 'certificate')
     return [
+      ...(layer === 'certificate' ? [] : productPermissions(c, layer)),
       bootstrapRead,
       statement(['acm:RequestCertificate'], ['*'], {
         StringEquals: {
@@ -166,6 +170,7 @@ export function executionPermissions(
   const appRoles = `arn:aws:iam::${c.aws.accountId}:role/${c.project.name}/${c.environment}/runtime/${c.names.stem}-*`;
   const boundary = `arn:aws:iam::${c.aws.accountId}:policy/${c.project.name}/${c.environment}/${c.names.stem}-runtime-boundary`;
   return [
+    ...productPermissions(c, 'application'),
     bootstrapRead,
     statement(
       [

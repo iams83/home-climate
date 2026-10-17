@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { getRequestListener } from '@hono/node-server';
 import { loadConfig } from '@web-template-project/config';
-import { createApp } from './app.js';
+import { createApplication } from './application.js';
 import { FileSecrets, AwsSecrets, resolveRuntimeConfiguration } from './secrets.js';
 import { createServices } from './runtime.js';
 import { createAuthFailureReporter } from './auth-diagnostics.js';
@@ -46,36 +46,44 @@ export async function startServer(
     () => resolveRuntimeConfiguration(config, secrets),
   );
   const application = await startupStage('APPLICATION_INITIALIZATION_FAILED', () =>
-    createApp(config, {
+    createApplication({
+      config,
       services: createServices(config, { secrets }),
-      reportAuthFailure: createAuthFailureReporter(
-        config.deployment.destination === 'dinahosting' ? config.app.homeDir : undefined,
-      ),
-      reportHealthFailure: createHealthFailureReporter(
-        config.deployment.destination === 'dinahosting' ? config.app.homeDir : undefined,
-      ),
+      appOptions: {
+        reportAuthFailure: createAuthFailureReporter(
+          config.deployment.destination === 'dinahosting' ? config.app.homeDir : undefined,
+        ),
+        reportHealthFailure: createHealthFailureReporter(
+          config.deployment.destination === 'dinahosting' ? config.app.homeDir : undefined,
+        ),
+      },
     }),
   );
-  await startupStage('LISTEN_FAILED', () =>
-    globalThis.PhusionPassenger?.configure({ autoInstall: false }),
-  );
-  const server = createServer(getRequestListener(application.app.fetch));
-  server.requestTimeout = 30000;
-  server.headersTimeout = 15000;
-  server.once('close', () => {
-    void application.close();
-  });
-  await startupStage(
-    'LISTEN_FAILED',
-    () =>
-      new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        if (globalThis.PhusionPassenger) server.listen('passenger', resolve);
-        else server.listen(config.runtime.port, config.runtime.host, resolve);
-      }),
-  );
-  console.log(
-    `Aplicación ${config.project.name} (${config.deployment.environment}/${config.deployment.destination}) iniciada`,
-  );
-  return server;
+  try {
+    await startupStage('LISTEN_FAILED', () =>
+      globalThis.PhusionPassenger?.configure({ autoInstall: false }),
+    );
+    const server = createServer(getRequestListener(application.app.fetch));
+    server.requestTimeout = 30000;
+    server.headersTimeout = 15000;
+    server.once('close', () => {
+      void application.close().catch(() => console.error('APPLICATION_CLOSE_FAILED'));
+    });
+    await startupStage(
+      'LISTEN_FAILED',
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          if (globalThis.PhusionPassenger) server.listen('passenger', resolve);
+          else server.listen(config.runtime.port, config.runtime.host, resolve);
+        }),
+    );
+    console.log(
+      `Aplicación ${config.project.name} (${config.deployment.environment}/${config.deployment.destination}) iniciada`,
+    );
+    return server;
+  } catch (error) {
+    await application.close().catch(() => {});
+    throw error;
+  }
 }

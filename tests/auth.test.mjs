@@ -66,7 +66,7 @@ function headers(s) {
 test('público, API 404 JSON y recursos protegidos', async () => {
   const { app } = setup();
   assert.equal((await app.request('/api/hello')).status, 200);
-  assert.equal((await app.request('/api/demo/note')).status, 401);
+  assert.equal((await app.request('/api/product/note')).status, 401);
   const r = await app.request('/api/no-such-route');
   assert.equal(r.status, 404);
   assert.ok(r.headers.get('content-type').includes('application/json'));
@@ -92,13 +92,13 @@ test('rutas públicas y Swagger no consultan sesión aunque llegue una cookie', 
     assert.equal(response.headers.get('cache-control'), 'no-store');
   }
   assert.equal((await app.request('/api/auth/session', { headers: { cookie } })).status, 503);
-  assert.equal((await app.request('/api/demo/note', { headers: { cookie } })).status, 503);
+  assert.equal((await app.request('/api/product/note', { headers: { cookie } })).status, 503);
 });
 
 test('JSON malformado y tamaño de cuerpo conservan errores de cliente JSON', async () => {
   const { app } = setup(),
     session = await login(app);
-  for (const path of ['/api/demo/note', '/api/demo/file']) {
+  for (const path of ['/api/product/note', '/api/product/file']) {
     const invalid = await app.request(path, {
       method: 'PUT',
       headers: headers(session),
@@ -122,7 +122,7 @@ test('413 sin caché antes de consultar proveedores o sesión', async () => {
     throw new Error('No debe consultar la sesión para un cuerpo rechazado');
   };
   const { app } = setup(services);
-  const response = await app.request('/api/demo/note', {
+  const response = await app.request('/api/product/note', {
     method: 'PUT',
     headers: { cookie: 'wts_web-template-project_dev=' + 'a'.repeat(43) },
     body: 'a'.repeat(65537),
@@ -142,7 +142,7 @@ test('cookie HttpOnly host-only; CSRF; aislamiento de dato, fichero y logout', a
   const body = JSON.stringify({ text: 'alice private', expectedRevision: 0 });
   assert.equal(
     (
-      await app.request('/api/demo/note', {
+      await app.request('/api/product/note', {
         method: 'PUT',
         headers: { cookie: a.cookie, 'Content-Type': 'application/json' },
         body,
@@ -151,20 +151,20 @@ test('cookie HttpOnly host-only; CSRF; aislamiento de dato, fichero y logout', a
     403,
   );
   assert.equal(
-    (await app.request('/api/demo/note', { method: 'PUT', headers: headers(a), body })).status,
+    (await app.request('/api/product/note', { method: 'PUT', headers: headers(a), body })).status,
     200,
   );
   assert.equal(
-    (await app.request('/api/demo/note', { method: 'PUT', headers: headers(a), body })).status,
+    (await app.request('/api/product/note', { method: 'PUT', headers: headers(a), body })).status,
     409,
   );
   assert.equal(
-    (await (await app.request('/api/demo/note', { headers: { cookie: b.cookie } })).json()).text,
+    (await (await app.request('/api/product/note', { headers: { cookie: b.cookie } })).json()).text,
     '',
   );
   assert.equal(
     (
-      await app.request('/api/demo/file', {
+      await app.request('/api/product/file', {
         method: 'PUT',
         headers: headers(a),
         body: JSON.stringify({ text: 'secret file' }),
@@ -173,10 +173,10 @@ test('cookie HttpOnly host-only; CSRF; aislamiento de dato, fichero y logout', a
     200,
   );
   assert.equal(
-    (await (await app.request('/api/demo/file', { headers: { cookie: b.cookie } })).json()).text,
+    (await (await app.request('/api/product/file', { headers: { cookie: b.cookie } })).json()).text,
     '',
   );
-  const proof = await app.request('/api/demo/secret', { method: 'POST', headers: headers(a) });
+  const proof = await app.request('/api/product/secret', { method: 'POST', headers: headers(a) });
   assert.equal(proof.status, 200);
   assert.ok(!(await proof.text()).includes('test-secret-never-exposed'));
   assert.equal(
@@ -184,7 +184,7 @@ test('cookie HttpOnly host-only; CSRF; aislamiento de dato, fichero y logout', a
     200,
   );
   assert.equal(
-    (await app.request('/api/demo/note', { headers: { cookie: a.cookie } })).status,
+    (await app.request('/api/product/note', { headers: { cookie: a.cookie } })).status,
     401,
   );
 });
@@ -256,7 +256,7 @@ test('NeDB real: login de uso único, nota y sesión persisten tras reiniciar, l
     const session = { cookie: sessionCookie, csrf: current.csrfToken };
     assert.equal(
       (
-        await instance.app.request('/api/demo/note', {
+        await instance.app.request('/api/product/note', {
           method: 'PUT',
           headers: headers(session),
           body: JSON.stringify({ text: 'persistent local note', expectedRevision: 0 }),
@@ -267,7 +267,7 @@ test('NeDB real: login de uso único, nota y sesión persisten tras reiniciar, l
     await instance.close();
     instance = setup(createServices(local));
     const saved = await (
-      await instance.app.request('/api/demo/note', { headers: { cookie: sessionCookie } })
+      await instance.app.request('/api/product/note', { headers: { cookie: sessionCookie } })
     ).json();
     assert.equal(saved.text, 'persistent local note');
     assert.equal(saved.revision, 1);
@@ -283,7 +283,8 @@ test('NeDB real: login de uso único, nota y sesión persisten tras reiniciar, l
     await instance.close();
     instance = setup(createServices(local));
     assert.equal(
-      (await instance.app.request('/api/demo/note', { headers: { cookie: sessionCookie } })).status,
+      (await instance.app.request('/api/product/note', { headers: { cookie: sessionCookie } }))
+        .status,
       401,
     );
   } finally {

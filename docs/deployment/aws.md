@@ -9,8 +9,8 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 ## Preparación — una vez por proyecto/cuenta
 
 - [ ] Personalizar el fork (hasta 27 caracteres), disponer de commits y ramas `dev` y `main` en el repositorio GitHub elegido.
-- [ ] Completar los datos públicos en [destino AWS](../../config/destinations/aws.yaml): cuenta, región, zona Route 53 existente, hostedZoneId, propietario/repositorio y conexión Git opcional. Los marcadores iniciales no permiten desplegar.
-- [ ] Revisar URL en [dev](../../config/deployments/dev/aws.yaml) y [main](../../config/deployments/main/aws.yaml). Se calculan desde `project.name` y la zona: `https://<proyecto>-dev.<zona>` y `https://<proyecto>.<zona>`, con montaje en raíz.
+- [ ] Completar `product/config/destinations/aws.yaml`: cuenta, región, zona Route 53 existente, hostedZoneId, propietario/repositorio y conexión Git opcional. Los marcadores iniciales no permiten desplegar.
+- [ ] Revisar `product/config/deployments/{dev,main}/aws.yaml`: URL desde `project.name` y zona, `https://<proyecto>-dev.<zona>` y `https://<proyecto>.<zona>`, con montaje en raíz.
 - [ ] Confirmar toolkit CDK estándar en la región principal y `us-east-1` para ACM. Si falta, prepararlo como tarea de administración de cuenta siguiendo el [bootstrap oficial](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html); los scripts del proyecto no lo crean.
 - [ ] Preparar AWS CLI y una identidad autorizada mediante perfil/SSO desde una terminal privada. No copiar credenciales a YAML/Git. Para construcción manual de imágenes: Docker linux/amd64 y ECR; el flujo habitual las construye en CodeBuild.
 - [ ] Instalar y revisar síntesis/pruebas desde un clon local, sin seleccionar YAML privado ni catálogo real:
@@ -51,11 +51,11 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 - [ ] Confirmar DNS/HTTPS, `/api/health`, `/api/docs`, `/api/openapi.json` y frontend. Exigir la revisión desde local:
 
   ```powershell
-  npm.cmd run smoke -- https://web-template-project-dev.lavandadev.net web-template-project dev SHA_COMPLETO_PUBLICADO
+  npm.cmd run smoke -- https://mi-proyecto-dev.example.com mi-proyecto dev SHA_COMPLETO_PUBLICADO
   ```
 
 - [ ] Probar registro/login/logout Cognito, nota, fichero, HMAC, persistencia y permisos IAM con los servicios reales. Foundation crea `demo.signingKey`; con proveedores predeterminados no hay que suministrar secreto Google/SQL. Si se cambian, provisionar sus entradas mediante Secrets Manager por canal privado.
-- [ ] Tras aceptar dev, repetir preparación de platform/conexión/publicación con `WEB_TEMPLATE_ENVIRONMENT=main` y rama main. Verificar recursos/usuarios/datos/imágenes separados y coexistencia de proyectos; registrar resultados en [estado](../estado.md).
+- [ ] Tras aceptar dev, repetir preparación de platform/conexión/publicación con `WEB_TEMPLATE_ENVIRONMENT=main` y rama main. Verificar recursos/usuarios/datos/imágenes separados y coexistencia de proyectos; registrar resultados propios en `product/docs/`.
 
 ## Cada actualización y recuperación
 

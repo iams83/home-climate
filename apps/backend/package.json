@@ -21,7 +21,9 @@
     "openid-client": "6.8.8",
     "proper-lockfile": "4.1.2",
     "swagger-ui-dist": "5.33.1",
-    "zod": "4.6.5"
+    "zod": "4.6.5",
+    "@web-template-project/extension-api": "0.1.0",
+    "@web-template-project/demo": "0.1.0"
   },
   "devDependencies": {
     "@types/proper-lockfile": "4.1.4"

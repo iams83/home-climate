@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
 import { mkdir, cp, writeFile, rm, readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
+import { packageProduct } from './product.mjs';
 import { copyPublicConfiguration } from './release-config.mjs';
 import { loadBuildConfig } from '../packages/config/dist/index.js';
 const root = resolve(import.meta.dirname, '..');
@@ -30,6 +31,7 @@ for (const kind of ['node', 'aws']) {
     recursive: true,
   });
   await copyPublicConfiguration(root, output);
+  await packageProduct(root, output);
   await writeFile(
     resolve(output, 'package.json'),
     JSON.stringify(

@@ -29,6 +29,17 @@ export function configurationPaths(config, { env = {}, portable = false, sourceS
   ];
   const mount = `config/deployments/${config.deployment.environment}/${config.deployment.destination}.yaml`;
   if (existsSync(resolve(root, mount))) sources.push(['YAML de montaje', mount]);
+  if (config.product) {
+    const layers = sources.flatMap(([label, file]) => [
+      [label, file],
+      [label + ' del producto', file.replace(/^config\//, 'product/config/')],
+    ]);
+    sources.splice(
+      0,
+      sources.length,
+      ...layers.filter(([, file]) => existsSync(resolve(root, file))),
+    );
+  }
   if (env.WEB_TEMPLATE_PRIVATE_CONFIG)
     sources.push(['YAML privado', resolve(env.WEB_TEMPLATE_PRIVATE_CONFIG)]);
   if (

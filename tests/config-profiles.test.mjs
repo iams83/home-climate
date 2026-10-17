@@ -43,6 +43,7 @@ test('perfiles versionados: configuración válida y dominio AWS derivado del pr
         'apiBase',
         'authProvider',
         'basePath',
+        'demoEnabled',
         'destination',
         'environment',
         'project',

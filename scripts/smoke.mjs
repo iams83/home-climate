@@ -52,7 +52,7 @@ export async function smoke(origin, expected = {}, fetcher = fetch) {
       throw new Error(`Recurso no disponible en health: ${resource}`);
   await json('/api/auth/session');
   await json('/api/unknown', 404);
-  await json('/api/demo/note', 401);
+
   const page = await request(base + '/', 200);
   if (!page.headers.get('content-type')?.includes('text/html')) throw new Error('Frontend no HTML');
   const html = await page.text();

@@ -35,7 +35,7 @@ async function fixture(t) {
   await writeFile(resolve(root, 'package.json'), '{"type":"module"}');
   await writeFile(
     resolve(root, 'packages/config/dist/index.js'),
-    `export { loadConfig, loadLayers, secretNames } from ${JSON.stringify(pathToFileURL(resolve(repository, 'packages/config/dist/index.js')).href)};`,
+    `export { loadConfig, loadLayers, secretNames, collectSecretReferences } from ${JSON.stringify(pathToFileURL(resolve(repository, 'packages/config/dist/index.js')).href)};`,
   );
   return root;
 }

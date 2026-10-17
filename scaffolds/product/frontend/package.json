@@ -1,0 +1,11 @@
+{
+  "name": "@project/frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@web-template-project/extension-api": "0.1.0",
+    "@project/contracts": "0.1.0",
+    "lit": "3.3.3"
+  }
+}

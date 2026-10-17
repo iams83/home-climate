@@ -1,0 +1,11 @@
+{
+  "name": "@project/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@web-template-project/extension-api": "0.1.0",
+    "@project/contracts": "0.1.0",
+    "zod": "4.6.5"
+  }
+}

@@ -57,14 +57,14 @@ Para ejecutar desde terminal una generación preparada por el launcher, seleccio
   ```powershell
   $revision = (Get-Content .generated/REVISION -Raw).Trim()
   $entorno = (Get-Content .generated/ENVIRONMENT -Raw).Trim()
-  npm.cmd run smoke -- http://localhost:3000 web-template-project $entorno $revision
+  npm.cmd run smoke -- http://localhost:3000 mi-proyecto $entorno $revision
   ```
 
-  Sustituye proyecto si has personalizado el fork. El entorno se comprueba desde el build. El SHA debe coincidir con `git rev-parse HEAD`; `-dirty` indica cambios al construir, según el [contrato de revisión](README.md#revisión-que-se-publica).
+  Sustituye `mi-proyecto` por `project.name` de tu fork; la plantilla sin inicializar utiliza `web-template`. El entorno se comprueba desde el build. El SHA debe coincidir con `git rev-parse HEAD`; `-dirty` indica cambios al construir, según el [contrato de revisión](README.md#revisión-que-se-publica).
 
 - [ ] Iniciar sesión con Google, guardar/recuperar la nota, escribir/leer/borrar un fichero y comprobar HMAC.
 - [ ] Detener con Ctrl+C, arrancar y confirmar persistencia de sesión, nota y fichero; comprobar logout/nuevo login. NeDB admite un único proceso por fichero.
-- [ ] Registrar evidencia y conservar copias de datos/secretos; detener Node antes de una copia consistente de NeDB.
+- [ ] Registrar evidencia en `product/docs/` y conservar copias de datos/secretos; detener Node antes de una copia consistente de NeDB.
 
 ## Cada actualización y desarrollo
 

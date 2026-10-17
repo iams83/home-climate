@@ -43,6 +43,9 @@ test('huella: ediciones de igual tamaño, altas y bajas de fuentes cambian el re
   assert.equal(sourceFingerprint(root), two);
   await rm(resolve(root, 'apps/frontend/src/app.ts'));
   assert.notEqual(sourceFingerprint(root), two);
+  const withoutProduct = sourceFingerprint(root);
+  await put('product/frontend/public/robots.txt', 'User-agent: *');
+  assert.notEqual(sourceFingerprint(root), withoutProduct);
 });
 
 test('huella: excluye datos, secretos, montajes y salidas sin seguir sus enlaces', async (t) => {
@@ -60,6 +63,9 @@ test('huella: excluye datos, secretos, montajes y salidas sin seguir sus enlaces
     'apps/backend/src/fixture.enc.json',
     'utils/deploy-assistant/node_modules/fixture/index.mjs',
     'docs/example.md',
+    'product/config/deployments/dev/local.yaml',
+    'product/frontend/public/.env',
+    'product/frontend/public/fixture.enc.json',
   ])
     await put(name, 'fictional fixture, never a real secret');
   await symlink(

@@ -206,7 +206,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
         const index = await fetch(url + '/');
         assert.equal(index.status, 200);
         const html = await index.text();
-        assert.ok(html.includes('template-app'));
+        assert.ok(html.includes('application-host'));
         const asset = html.match(/src="([^"]+\.js)"/)[1];
         assert.equal((await fetch(new URL(asset, url + '/'))).status, 200);
         await smoke(url, { project, environment, revision });
@@ -232,14 +232,14 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
           await fetch(url + '/api/auth/session', { headers: { cookie } })
         ).json();
         assert.equal(session.authenticated, true);
-        const signed = await fetch(url + '/api/demo/secret', {
+        const signed = await fetch(url + '/api/product/secret', {
           method: 'POST',
           headers: { cookie, Origin: 'http://localhost:3000', 'X-CSRF-Token': session.csrfToken },
         });
         assert.equal(signed.status, 200);
         assert.equal((await signed.json()).configured, true);
         assert.equal(process.env.WEB_TEMPLATE_SECRETS_KEY, undefined);
-        const saved = await fetch(url + '/api/demo/note', {
+        const saved = await fetch(url + '/api/product/note', {
           method: 'PUT',
           headers: {
             cookie,
@@ -251,7 +251,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
         });
         assert.equal(saved.status, 200);
         assert.equal(
-          (await (await fetch(url + '/api/demo/note', { headers: { cookie } })).json()).text,
+          (await (await fetch(url + '/api/product/note', { headers: { cookie } })).json()).text,
           'bundle persisted',
         );
       } finally {

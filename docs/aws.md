@@ -12,7 +12,7 @@ Para operar lo implementado, sigue [preparación del fork y de la cuenta](#prepa
 
 ## Preparación del fork y de la cuenta
 
-Personaliza el marcador antes de crear recursos. Usa un nombre de hasta 27 caracteres para que proyecto-main quepa en el límite de 32. En `config/destinations/aws.yaml` completa la cuenta de doce dígitos, región, zona Route 53 existente y repositorio GitHub. La cuenta/región son comunes a dev/main; la zona compartida predeterminada es `lavandadev.net`. Los montajes `config/deployments/{dev,main}/aws.yaml` calculan la URL desde `project.name` y `infrastructure.aws.dns.zoneName`.
+Inicializa el [fork](forks.md) antes de crear recursos. Su nombre admite hasta 27 caracteres para que `<proyecto>-main` quepa en el límite de 32. Completa cuenta de doce dígitos, región, zona Route 53 y repositorio GitHub en `product/config/destinations/aws.yaml`. La cuenta/región son comunes a dev/main; revisa la zona de partida `lavandadev.net`. Los montajes propios `product/config/deployments/{dev,main}/aws.yaml` calculan la URL desde `project.name` y `infrastructure.aws.dns.zoneName`.
 
 El primer destino CloudFront usa la raíz del dominio, con API en `/api`. Main publica `<proyecto>.<zona>`; dev publica `<proyecto>-dev.<zona>`. La API no tiene un subdominio adicional.
 

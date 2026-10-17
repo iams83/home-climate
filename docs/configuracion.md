@@ -18,6 +18,8 @@ Orden de menor a mayor prioridad:
 4. `config/deployments/<entorno>/<destino>.yaml`, opcional y exclusivo del despliegue.
 5. YAML privado seleccionado con `WEB_TEMPLATE_PRIVATE_CONFIG`, opcional y sin búsqueda automática.
 
+En un fork inicializado, cada nivel de plantilla se combina inmediatamente con su equivalente en `product/config/`: base, entorno, destino y montaje. El YAML privado sigue siendo el último nivel. Personaliza esas capas del producto para conservar el núcleo actualizable; el launcher muestra ambas raíces y sus orígenes. El [inicializador y la demo reemplazable](forks.md) describen el arranque del fork.
+
 Cada nivel contiene lo que conoce su ámbito:
 
 | Fichero                                       | Contenido inicial                                                                                                                                      |
@@ -40,13 +42,15 @@ El [asistente](../utils/deploy-assistant/README.md#configuración-yaml) edita es
 
 El [editor](../utils/deploy-assistant/README.md#configuración-yaml) permite previsualizar sin montaje y resolver secretos en el navegador. La vista parcial no acredita ejecución: guardar o generar runtime siempre valida todas las capas.
 
-La compilación usa `loadBuildConfig`: solo las capas 1–3 y los datos públicos necesarios para identidad y base del frontend. No lee montaje, YAML privado ni snapshots de runtime, ni necesita secretos o catálogo AWS. El despliegue compone todas las capas. `runtimeSnapshot` conserva referencias y exporta únicamente esquema, proyecto, app, runtime, servicios y demo; excluye infraestructura y acceso de publicación. En ejecución, `WEB_TEMPLATE_RUNTIME_CONFIG` selecciona ese YAML efectivo en lugar de recomponer las capas.
+La compilación usa `loadBuildConfig`: solo las capas 1–3 de ambas raíces y los datos públicos necesarios para identidad y base del frontend. No lee montaje, YAML privado ni snapshots de runtime, ni necesita secretos o catálogo AWS. El despliegue compone todas las capas. `runtimeSnapshot` conserva referencias y exporta esquema, proyecto, app, runtime, servicios, demo y el bloque `product` cuando existe; excluye infraestructura y acceso de publicación. En ejecución, `WEB_TEMPLATE_RUNTIME_CONFIG` selecciona ese YAML efectivo en lugar de recomponer las capas.
+
+La definición del fork en `product/definition/index.cjs` declara la API requerida, versión de configuración, esquemas estrictos `publicSchema`/`serverSchema`, alias de secretos y destinos soportados. El bloque YAML `product` contiene `configVersion`, `public`, `server` y `secrets`. Solo `public` aparece en la proyección HTTP; los valores secretos se referencian exclusivamente por alias en `secrets`, con una referencia completa `${secret.nombre}`. No se admiten referencias secretas en `public` o `server`, tampoco a través de `${config.*}`. El launcher, el runtime y la CLI validan la misma definición; los alias participan en el sobre selectivo y health.
 
 Local/Dinahosting generan `runtime.yaml` con referencias y un subconjunto cifrado. La preparación exige resolver las variables de configuración y disponer de todas las entradas de secretos, sin valores vacíos; un cambio de configuración exige regenerar y un cambio del almacén no altera generaciones existentes. Rutas, claves, arranque y recuperación están en [Secretos del runtime](../utils/deploy-assistant/README.md#secretos-del-runtime); el [gestor](../utils/deploy-assistant/README.md#gestor-de-secretos-independiente) enumera referencias pendientes para introducirlas.
 
 En AWS, el editor comprueba además las restricciones de despliegue compartidas con CDK: HTTPS en la raíz, dominio de proyecto/entorno, longitud de nombres y cuenta/región comunes a dev/main. No acredita permisos ni recursos reales.
 
-El empaquetado copia exclusivamente `base.yaml`, los dos entornos y los tres destinos. Omite montajes, YAML privados, catálogos y cualquier entrada adicional; rechaza enlaces en las rutas permitidas. Docker aplica la misma selección. Mantén las capas públicas sin valores secretos.
+El empaquetado copia exclusivamente `base.yaml`, los dos entornos y los tres destinos de plantilla, y los seis equivalentes del producto inicializado. Omite montajes, YAML privados, catálogos y cualquier entrada adicional; rechaza enlaces en las rutas permitidas. Docker admite solo fuentes públicas y esas capas. Las entradas del producto se compilan y transportan explícitamente en `_product`, con el modo/API registrado en `APPLICATION`. Mantén las capas públicas sin valores secretos.
 
 CDK entrega a Lambda la configuración compuesta con referencias mediante `WEB_TEMPLATE_RUNTIME_CONFIGURATION`, junto al catálogo `WEB_TEMPLATE_RESOURCES`. La imagen no incluye montaje ni valores secretos. Un YAML privado seleccionado al ejecutar CDK participa en esa composición: sus valores de configuración llegan al entorno de Lambda, por lo que debe contener referencias, nunca contraseñas en plano. Secrets Manager resuelve los valores en ejecución. La publicación de subconjuntos desde el launcher a AWS sigue pendiente.
 
@@ -103,7 +107,7 @@ Las variables específicas de CDK/publicación, como `WEB_TEMPLATE_BUILD_ARTIFAC
 ```yaml
 schemaVersion: 1
 project:
-  name: web-template-project
+  name: mi-proyecto
 app:
   publicUrl: http://localhost:3000
   apiPath: /api
@@ -198,7 +202,7 @@ La ruta calculada del sobre utiliza el ID: `.local/runtime/${deployment.id}/secr
 El catálogo contiene IDs reales asignados tras crear recursos. Ejemplo de forma, con valores ilustrativos:
 
 ```yaml
-project: web-template-project
+project: mi-proyecto
 environment: dev
 destination: aws
 resources:

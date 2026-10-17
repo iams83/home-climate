@@ -1,11 +1,6 @@
 FROM node:24.19.0-bookworm-slim AS build
 WORKDIR /build
-COPY package*.json tsconfig.base.json ./
-COPY apps ./apps
-COPY packages ./packages
-COPY config ./config
-COPY scripts ./scripts
-COPY start.cjs ./
+COPY . ./
 ARG APP_REVISION
 ARG WEB_TEMPLATE_ENVIRONMENT=dev
 RUN npm ci && APP_REVISION="$APP_REVISION" WEB_TEMPLATE_ENVIRONMENT="$WEB_TEMPLATE_ENVIRONMENT" npm run release

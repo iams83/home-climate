@@ -33,8 +33,8 @@ El runtime rechaza variables que contradigan revisión/entorno del paquete. En l
 
 ## Preparación común
 
-- [ ] Personalizar el fork antes de publicar recursos: `node scripts/fork-name.mjs mi-proyecto`; revisar el diff y renovar dependencias. Para AWS, nombre de hasta 27 caracteres.
+- [ ] Personalizar el fork antes de publicar recursos: `npm ci` y `npm run fork:init -- mi-proyecto`; revisar `product/`, ejecutar `npm install` y probar la demo antes de sustituirla. Nombre de hasta 27 caracteres.
 - [ ] Compilar desde la rama elegida: local/Dinahosting usan main para la rama `main` y dev para las demás; AWS conserva dev/main en Source. La variable explícita queda para CI/pruebas.
 - [ ] Mantener cada proyecto/entorno con datos y directorios privados propios. Los secretos se gestionan desde una terminal privada siguiendo la guía del proveedor; no se pegan en chats ni se incluyen en el paquete.
 - [ ] No editar fuentes ni cambiar la identidad durante una construcción/publicación. Guardar el artefacto completo de la revisión anterior antes de actualizar.
-- [ ] Dar por terminado el despliegue tras smoke y flujo privado con proveedores reales; registrar el resultado en [estado](../estado.md).
+- [ ] Dar por terminado el despliegue tras smoke y flujo privado con proveedores reales; registrar la aceptación del fork en `product/docs/`. El [estado de la plantilla](../estado.md) solo acredita web-template.

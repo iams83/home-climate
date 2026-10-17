@@ -19,8 +19,8 @@ El [asistente](../utils/deploy-assistant/README.md#servidor-local) separa prepar
 El YAML local define `services.database.provider: nedb` y `file: '${paths.privateDir}/${project.name}-${environment}.db'`. Con la configuración inicial se crean, al primer acceso a datos:
 
 ```text
-.local/local/web-template-project-dev.db
-.local/local/web-template-project-main.db
+.local/local/web-template-dev.db
+.local/local/web-template-main.db
 ```
 
 El nombre cambia al personalizar el fork. Las bases tienen nombres distintos por entorno. La raíz `.local/local/`, `files/` y el almacén unificado se comparten entre ramas; el servidor usa un sobre selectivo por generación/entorno. Si externalizas la raíz, utiliza un directorio propio por proyecto; Dinahosting y AWS mantienen su separación por entorno. Mantén estos datos fuera de la raíz pública y del paquete. NeDB almacena documentos en texto; el cifrado del proveedor de secretos solo protege `secrets.enc.json`.
@@ -41,7 +41,7 @@ Ejemplo para dev; main utiliza su sufijo de base dentro del mismo directorio de 
 
 ```text
 private.yaml
-web-template-project-dev.db
+web-template-dev.db
 files/
 ```
 
@@ -60,7 +60,7 @@ Selecciona el archivo con rutas absolutas; estos ejemplos requieren **PowerShell
 ```powershell
 Remove-Item Env:WEB_TEMPLATE_ENVIRONMENT -ErrorAction SilentlyContinue
 $env:WEB_TEMPLATE_DESTINATION = 'local'
-$env:WEB_TEMPLATE_PRIVATE_DIR = "C:\datos\web-template-project\local"
+$env:WEB_TEMPLATE_PRIVATE_DIR = "C:\datos\web-template\local"
 New-Item -ItemType Directory -Force -Path $env:WEB_TEMPLATE_PRIVATE_DIR | Out-Null
 $env:WEB_TEMPLATE_PRIVATE_CONFIG = "$env:WEB_TEMPLATE_PRIVATE_DIR\private.yaml"
 $entornoLocal = if ((git branch --show-current).Trim() -eq 'main') { 'main' } else { 'dev' }
@@ -210,7 +210,3 @@ Después de una integración correcta, arranca con `npm.cmd start` y prueba el f
 - NeDB bloqueada: otro proceso utiliza ese fichero; detén el propietario o espera la recuperación del bloqueo tras su caída.
 - Error de permisos o rename en Windows: comprueba ACL y restricciones del entorno de ejecución. No cambies de proveedor para ocultar el fallo.
 - Escritura 403 desde Swagger: inicia sesión en la web del mismo origen y revisa URL canónica y montaje. Swagger obtiene CSRF al ejecutar la escritura.
-
-## Configuración desde el asistente
-
-El [launcher](../utils/deploy-assistant/README.md#configuración-yaml) es el flujo recomendado para editor, almacén unificado y generaciones selectivas. Sin desbloquear permite editar capas públicas, pero no arrancar. Sus [secretos del runtime](../utils/deploy-assistant/README.md#secretos-del-runtime) explican regeneración y claves; la [compatibilidad](../utils/deploy-assistant/README.md#compatibilidad-de-perfiles-anteriores) explica cómo trasladar sobres antiguos.

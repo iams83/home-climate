@@ -1,0 +1,4 @@
+infrastructure:
+  aws:
+    repository:
+      name: __PROJECT_NAME__

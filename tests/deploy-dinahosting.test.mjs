@@ -100,6 +100,7 @@ async function bundle(environment = 'dev') {
     'package.json': JSON.stringify({ name: 'fixture-project' }),
     REVISION: revision,
     ENVIRONMENT: environment,
+    APPLICATION: JSON.stringify({ mode: 'demo', templateApi: 1 }),
     'config/base.yaml': 'schemaVersion: 1',
     'apps/backend/dist/server.js': 'fixture-backend',
     'apps/frontend/dist/index.html': 'fixture-frontend',
@@ -1839,6 +1840,8 @@ test('Passenger SFTP: conserva directivas, migra SetEnv, rota la generación y p
   assert.doesNotMatch(text, /old-key|DESTINATION local/);
   assert.doesNotMatch(text, /PassengerFriendlyErrorPages/);
   assert.ok(text.startsWith('# BEGIN web-template runtime\nRewriteEngine On\n'));
+  assert.match(text, /apps\|config\|product\|_product\|swagger-ui/);
+  assert.match(text, /ENVIRONMENT\|APPLICATION/);
   assert.match(memory.files.get('/app/dev/.local/.htaccess').toString(), /Require all denied/);
   await configurePassenger(memory.client, settings, runtime, 'fixture-new-key-"quote"-\\slash');
   text = memory.files.get(rootFile).toString();
@@ -2110,7 +2113,7 @@ test('Dinahosting: valida destinos separados, producción y rutas sin traversal'
 });
 test('Dinahosting: manifest del bundle, identidad, contenido privado y enlaces rechazados', async () => {
   const { root, manifest } = await bundle();
-  assert.equal(manifest.files.length, 9);
+  assert.equal(manifest.files.length, 10);
   await assert.rejects(packageManifest(root, { environment: 'main', revision }), /no corresponde/);
   await writeFile(resolve(root, 'release/node/config/private.yaml'), 'fixture-private-value');
   await assert.rejects(packageManifest(root, { environment: 'dev', revision }), /privada/);
@@ -2127,6 +2130,34 @@ test('Dinahosting: manifest del bundle, identidad, contenido privado y enlaces r
   }
   await assert.rejects(packageManifest(second.root, { environment: 'dev', revision }), /enlazada/);
 });
+test('Dinahosting: el manifiesto transporta el producto completo y rechaza entradas adicionales', async () => {
+  const { root } = await bundle();
+  const output = resolve(root, 'release/node');
+  await writeFile(
+    resolve(output, 'APPLICATION'),
+    JSON.stringify({ mode: 'product', templateApi: 1 }),
+  );
+  await assert.rejects(
+    packageManifest(root, { environment: 'dev', revision }),
+    /producto está incompleto/,
+  );
+  const entries = [
+    '_product/backend.cjs',
+    '_product/definition.cjs',
+    'product/config/base.yaml',
+    ...['dev', 'main'].map((env) => `product/config/environments/${env}.yaml`),
+    ...['local', 'dinahosting', 'aws'].map((dest) => `product/config/destinations/${dest}.yaml`),
+  ];
+  for (const file of entries) {
+    await mkdir(dirname(resolve(output, file)), { recursive: true });
+    await writeFile(resolve(output, file), 'public-fixture');
+  }
+  const manifest = await packageManifest(root, { environment: 'dev', revision });
+  for (const file of entries) assert.ok(manifest.files.some((entry) => entry.path === file));
+  await writeFile(resolve(output, 'product/config/extra.yaml'), 'excluded-fixture');
+  await assert.rejects(packageManifest(root, { environment: 'dev', revision }), /no pertenece/);
+});
+
 test('Dinahosting: comparación por hash, copia verificada, sin borrar extras ni leer privados remotos', async () => {
   const { manifest } = await bundle(),
     memory = memorySftp();
@@ -2138,7 +2169,7 @@ test('Dinahosting: comparación por hash, copia verificada, sin borrar extras ni
   const plan = await comparePackage(memory.client, settings, manifest);
   assert.equal(plan.find((f) => f.path === 'start.cjs').action, 'same');
   assert.equal(plan.find((f) => f.path === 'apps/backend/dist/server.js').action, 'replace');
-  assert.equal(await uploadPackage(memory.client, settings, manifest, plan), 8);
+  assert.equal(await uploadPackage(memory.client, settings, manifest, plan), 9);
   assert.equal(memory.writes.at(-1), '/app/dev/REVISION');
   for (const file of manifest.files)
     assert.equal(
@@ -2570,7 +2601,7 @@ test(
     await good.connect(connectOptions(target, settings));
     const { manifest } = await bundle();
     const plan = await comparePackage(good, target, manifest);
-    assert.equal(await uploadPackage(good, target, manifest, plan), 9);
+    assert.equal(await uploadPackage(good, target, manifest, plan), manifest.files.length);
     assert.equal(memory.files.get('/app/dev/ENVIRONMENT').toString(), 'dev');
     const secretTarget = validateTarget(target);
     const absent = await downloadSecrets(good, secretTarget);

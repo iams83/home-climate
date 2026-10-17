@@ -171,8 +171,8 @@ export async function configurePassenger(client, target, runtime, password) {
     // Apache serves existing files before Passenger. Protect the physical bundle;
     // public assets and Swagger remain available through the application's URLs.
     'RewriteEngine On',
-    'RewriteRule ^(?:apps|config|swagger-ui)(?:/|$) - [F,END,NC]',
-    'RewriteRule ^(?:start\\.cjs|package(?:-lock)?\\.json|REVISION|ENVIRONMENT)(?:/|$) - [F,END,NC]',
+    'RewriteRule ^(?:apps|config|product|_product|swagger-ui)(?:/|$) - [F,END,NC]',
+    'RewriteRule ^(?:start\\.cjs|package(?:-lock)?\\.json|REVISION|ENVIRONMENT|APPLICATION)(?:/|$) - [F,END,NC]',
     'RewriteRule (?:^|/)\\. - [F,END]',
     'SetEnv WEB_TEMPLATE_DESTINATION dinahosting',
     `SetEnv WEB_TEMPLATE_RUNTIME_CONFIG ${quote(runtimeFile)}`,

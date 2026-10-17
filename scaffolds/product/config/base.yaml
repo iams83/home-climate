@@ -1,0 +1,9 @@
+project:
+  name: __PROJECT_NAME__
+product:
+  configVersion: 1
+  public:
+    title: __PROJECT_NAME__
+  server: {}
+  secrets:
+    signingKey: '${secret.demo.signingKey}'

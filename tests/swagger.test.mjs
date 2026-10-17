@@ -98,14 +98,14 @@ test('Swagger Try it out: cookies, CSRF de sesión actual, sin validator externo
     const get = await options.requestInterceptor({ url: '/api/hello', method: 'GET' });
     assert.equal(get.credentials, 'same-origin');
     assert.equal(calls, 0);
-    const put = await options.requestInterceptor({ url: '/api/demo/note', method: 'PUT' });
+    const put = await options.requestInterceptor({ url: '/api/product/note', method: 'PUT' });
     assert.equal(put.headers['X-CSRF-Token'], 'test-csrf');
     session = { authenticated: true, csrfToken: 'renewed-test-csrf' };
     const post = await options.requestInterceptor({ url: '/api/auth/logout', method: 'POST' });
     assert.equal(post.headers['X-CSRF-Token'], 'renewed-test-csrf');
     session = { authenticated: false };
     await assert.rejects(
-      options.requestInterceptor({ url: '/api/demo/note', method: 'PUT' }),
+      options.requestInterceptor({ url: '/api/product/note', method: 'PUT' }),
       /Inicia sesión/,
     );
     await assert.rejects(

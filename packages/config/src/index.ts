@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve, posix, relative, sep, isAbsolute } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
 const environmentSchema = z.enum(['dev', 'main']);
@@ -143,9 +144,18 @@ export const configSchema = z
       .strict(),
     services: z.object({ secrets, files, database, auth }).strict(),
     demo: z
-      .object({ signingSecret: nonempty })
+      .object({ enabled: z.boolean().default(true), signingSecret: nonempty })
       .strict()
-      .default({ signingSecret: '${secret.demo.signingKey}' }),
+      .default({ enabled: true, signingSecret: '${secret.demo.signingKey}' }),
+    product: z
+      .object({
+        configVersion: z.number().int().positive(),
+        public: z.unknown(),
+        server: z.unknown(),
+        secrets: z.record(z.string(), z.string()),
+      })
+      .strict()
+      .optional(),
     deployment: z
       .object({
         environment: environmentSchema,
@@ -261,6 +271,7 @@ export function runtimeSnapshot(config: Config) {
       runtime: config.runtime,
       services: config.services,
       demo: config.demo,
+      ...(config.product ? { product: config.product } : {}),
     }),
   ) as z.infer<typeof configSchema>;
   if (config.deployment.destination === 'dinahosting' && config.app.homeDir) {
@@ -287,7 +298,9 @@ export function runtimeSnapshot(config: Config) {
     configuration.services.database.connectionSecret = reference(
       configuration.services.database.connectionSecret,
     );
-  configuration.demo.signingSecret = reference(configuration.demo.signingSecret);
+  configuration.demo.signingSecret = config.demo.enabled
+    ? reference(configuration.demo.signingSecret)
+    : 'disabled';
   return {
     deployment: {
       environment: config.deployment.environment,
@@ -372,6 +385,7 @@ export function resolveReferences(
               !field.startsWith('services.secrets.') &&
               !field.endsWith('.provider')) ||
             field === 'demo.signingSecret' ||
+            field.startsWith('product.secrets.') ||
             [
               'infrastructure.sftp.url',
               'infrastructure.sftp.password',
@@ -410,6 +424,7 @@ export function resolveReferences(
   return visit(value, path, []);
 }
 export type LoadOptions = {
+  productDefinition?: ProductDefinition;
   rootDir?: string;
   environment?: string;
   destination?: string;
@@ -494,6 +509,7 @@ export function loadLayers(options: LoadOptions = {}) {
       destination,
       path,
       path.startsWith(resolve(rootDir, 'config/deployments') + sep) ||
+        path.startsWith(resolve(rootDir, 'product/config/deployments') + sep) ||
         Boolean(privateFile && path === resolve(privateFile)),
     );
     return value;
@@ -542,14 +558,23 @@ export function loadLayers(options: LoadOptions = {}) {
       [resolve(rootDir, `config/destinations/${destination}.yaml`), false],
       [resolve(rootDir, `config/deployments/${environment}/${destination}.yaml`), true],
     ] as const)
-      if (
-        options.includeMount !== false ||
-        !path.includes(`${resolve(rootDir, 'config/deployments')}`)
-      )
-        raw = mergeLayers(raw, readLayer(path, optional));
+      for (const [layerPath, layerOptional] of [
+        [path, optional],
+        ...(loadProductMetadata(rootDir)
+          ? [
+              [
+                path.replace(resolve(rootDir, 'config'), resolve(rootDir, 'product/config')),
+                optional,
+              ],
+            ]
+          : []),
+      ] as [string, boolean][])
+        if (options.includeMount !== false || !layerPath.includes(`${sep}deployments${sep}`))
+          raw = mergeLayers(raw, readLayer(layerPath, layerOptional));
   if (privateFile && !runtimeFile && !runtimeJSON)
     raw = mergeLayers(raw, readLayer(resolve(privateFile), Boolean(options.layerContents)));
   if (!isMap(raw)) throw new Error('Configuración inválida');
+  if (isMap(raw.demo) && raw.demo.enabled === false) raw.demo.signingSecret = 'disabled';
   if (raw.deployment !== undefined && !isMap(raw.deployment))
     throw new Error('Configuración inválida: deployment: invalid_type');
   let catalog = options.catalog;
@@ -652,7 +677,11 @@ export function loadLayers(options: LoadOptions = {}) {
         : {}),
   };
   if (isMap(context.config)) context.config.deployment = raw.deployment;
+  const definition = options.productDefinition ?? loadProductDefinition(rootDir);
+  if (definition && isMap(raw.product) && raw.product.configVersion !== definition.configVersion)
+    throw new Error('PRODUCT_CONFIG_INCOMPATIBLE');
   return {
+    definition,
     raw,
     project,
     environment,
@@ -672,6 +701,14 @@ export function loadConfig(options: LoadOptions = {}): Config {
       `Configuración inválida: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.code}`).join('; ')}`,
     );
   const c = parsed.data;
+  const definition = loaded.definition;
+  if (definition) {
+    c.demo.enabled = false;
+    if (!definition.destinations.includes(loaded.destination))
+      throw new Error('PRODUCT_DESTINATION_UNSUPPORTED');
+    c.product = validateProduct(c.product, definition);
+  } else if (c.product) throw new Error('PRODUCT_DEFINITION_REQUIRED');
+  if (!c.demo.enabled) c.demo.signingSecret = 'disabled';
   if (loaded.destination === 'dinahosting') {
     if (
       !c.app.homeDir ||
@@ -830,5 +867,104 @@ export function publicConfig(c: Config) {
     basePath: c.app.basePath,
     apiBase: c.app.apiBase,
     authProvider: c.services.auth.provider,
+    demoEnabled: c.demo.enabled,
+    ...(c.product ? { product: c.product.public } : {}),
   };
+}
+
+export type ProductDefinition = {
+  templateApi: number;
+  configVersion: number;
+  publicSchema: z.ZodType;
+  serverSchema: z.ZodType;
+  secretAliases: readonly string[];
+  destinations: readonly string[];
+};
+export function loadProductMetadata(rootDir: string) {
+  const packaged = resolve(rootDir, 'APPLICATION');
+  const source = resolve(rootDir, 'product/template.json');
+  if (!existsSync(packaged) && !existsSync(source)) {
+    if (existsSync(resolve(rootDir, 'product'))) throw new Error('PRODUCT_METADATA_MISSING');
+    return undefined;
+  }
+  const data = JSON.parse(readFileSync(existsSync(packaged) ? packaged : source, 'utf8'));
+  if (data.templateApi !== 1) throw new Error('PRODUCT_API_INCOMPATIBLE');
+  if (data.mode === 'demo' && existsSync(packaged)) return undefined;
+  if (data.templateApi !== 1 || (data.mode !== undefined && data.mode !== 'product'))
+    throw new Error('PRODUCT_API_INCOMPATIBLE');
+  return {
+    ...data,
+    mode: 'product' as const,
+    artifactDirectory: existsSync(packaged) ? '_product' : '.generated/product',
+  };
+}
+export function loadProductDefinition(rootDir: string): ProductDefinition | undefined {
+  const metadata = loadProductMetadata(rootDir);
+  if (!metadata) return undefined;
+  const entry = existsSync(resolve(rootDir, 'APPLICATION'))
+    ? resolve(rootDir, '_product/definition.cjs')
+    : resolve(rootDir, 'product/definition/index.cjs');
+  const require = createRequire(resolve(rootDir, 'package.json'));
+  delete require.cache[require.resolve(entry)];
+  let definition: ProductDefinition;
+  try {
+    definition = require(entry).definition as ProductDefinition;
+  } catch {
+    throw new Error('PRODUCT_DEFINITION_INVALID');
+  }
+  if (
+    !definition ||
+    definition.templateApi !== 1 ||
+    !Number.isInteger(definition.configVersion) ||
+    definition.configVersion < 1 ||
+    !definition.publicSchema?.safeParse ||
+    !definition.serverSchema?.safeParse ||
+    !Array.isArray(definition.secretAliases) ||
+    !Array.isArray(definition.destinations) ||
+    new Set(definition.secretAliases).size !== definition.secretAliases.length ||
+    definition.secretAliases.some((alias) => !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(alias))
+  )
+    throw new Error('PRODUCT_DEFINITION_INVALID');
+  return definition;
+}
+function validateProduct(
+  value: Config['product'],
+  definition: ProductDefinition,
+): NonNullable<Config['product']> {
+  const product = value ?? {
+    configVersion: definition.configVersion,
+    public: {},
+    server: {},
+    secrets: {},
+  };
+  if (product.configVersion !== definition.configVersion)
+    throw new Error('PRODUCT_CONFIG_INCOMPATIBLE');
+  for (const [field, schema] of [
+    ['public', definition.publicSchema],
+    ['server', definition.serverSchema],
+  ] as const) {
+    const result = schema.safeParse(product[field]);
+    if (!result.success)
+      throw new Error(
+        'Configuración inválida: product.' +
+          field +
+          ': ' +
+          result.error.issues.map((issue) => issue.path.join('.') + ': ' + issue.code).join('; '),
+      );
+    product[field] = result.data;
+  }
+  if (
+    collectSecretReferences(product.public).length ||
+    collectSecretReferences(product.server).length
+  )
+    throw new Error('PRODUCT_SECRET_REFERENCE_INVALID');
+  if (
+    Object.keys(product.secrets).some((alias) => !definition.secretAliases.includes(alias)) ||
+    definition.secretAliases.some((alias) => !Object.hasOwn(product.secrets, alias))
+  )
+    throw new Error('PRODUCT_SECRET_ALIAS_INVALID');
+  for (const ref of Object.values(product.secrets))
+    if (!/^\$\{secret\.[a-zA-Z0-9_.-]+\}$/.test(ref))
+      throw new Error('PRODUCT_SECRET_REFERENCE_INVALID');
+  return product;
 }

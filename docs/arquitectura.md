@@ -2,11 +2,15 @@
 
 La plantilla debe permitir iniciar cualquier proyecto web mediante un fork y llegar a una demostración funcional en local, Dinahosting y AWS. Su alcance termina al demostrar comunicación frontend/backend, login, almacenamiento NoSQL, ficheros y acceso a secretos. A partir de ese punto cada fork añade su negocio.
 
+La [guía de proyectos derivados](forks.md) define el flujo del fork: probar la demo generada en `product/` y reemplazarla por negocio, conservando la API pública de composición de la plantilla.
+
+El [contrato de aislamiento](#aislamiento-de-producto) define propiedad de archivos, registro de rutas, configuración y transporte del producto.
+
 Consulta solo el contrato que vayas a cambiar: [entornos](#identidad-de-proyecto-y-entornos), [proveedores](#componentes-y-proveedores), [configuración/secretos](#configuración-y-secretos), [sesión/datos](#identidad-sesión-y-datos), [API/UI](#hello-world-y-contrato-http) o [empaquetado/despliegue](#empaquetado-y-despliegue). La evidencia y las prioridades están en [estado](estado.md).
 
 ## Identidad de proyecto y entornos
 
-El nombre Unix del proyecto es el prefijo de recursos. El fork comienza sustituyendo `web-template-project` con [scripts/fork-name.mjs](../scripts/fork-name.mjs), antes de instalar o desplegar. No hay un generador adicional de proyectos.
+El nombre Unix del proyecto es el prefijo de recursos. `npm run fork:init -- mi-proyecto` crea la demo y la configuración propias bajo `product/`, mediante [el inicializador](../scripts/product.mjs). Los paquetes internos conservan su nombre; no hay renombrado global de imports o manifiestos.
 
 Solo existen `dev` y `main`; producción se llama main. AWS publica desde sus ramas homónimas. Local/Dinahosting infieren main de la rama main y dev de cualquier otra rama con nombre; HEAD separado exige selección explícita para CI/pruebas. El build guarda el entorno en `ENVIRONMENT` y lo conserva sin Git en el servidor. Las ramas auxiliares comparten dev: no hay previews ni pipelines de PR. Cambiar de rama exige reconstruir; el [launcher](../utils/deploy-assistant/README.md#rama-y-entorno) gestiona el cambio y la invalidación del proceso.
 
@@ -83,9 +87,9 @@ MySQL/MariaDB utiliza transacciones InnoDB: actualización con condición de rev
 | GET `/auth/session`                     | Estado de sesión; identidad/CSRF si existe                         | Público                                   |
 | GET `/auth/login`, GET `/auth/callback` | Inicio y retorno OIDC                                              | Flujo de login                            |
 | POST `/auth/logout`                     | Invalidación de sesión                                             | Sesión + Origin/CSRF                      |
-| GET/PUT `/demo/note`                    | Texto privado por usuario con revisión condicional                 | Sesión; escritura con Origin/CSRF         |
-| GET/PUT/DELETE `/demo/file`             | Fichero de texto privado por usuario                               | Sesión; escritura/borrado con Origin/CSRF |
-| POST `/demo/secret`                     | Prueba HMAC con `demo.signingKey`, sin devolver el secreto         | Sesión + Origin/CSRF                      |
+| GET/PUT `/product/note`                 | Texto privado por usuario con revisión condicional                 | Sesión; escritura con Origin/CSRF         |
+| GET/PUT/DELETE `/product/file`          | Fichero de texto privado por usuario                               | Sesión; escritura/borrado con Origin/CSRF |
+| POST `/product/secret`                  | Prueba HMAC con `demo.signingKey`, sin devolver el secreto         | Sesión + Origin/CSRF                      |
 | GET `/openapi.json`, GET `/docs`        | Contrato OpenAPI 3.1 y Swagger UI                                  | Público                                   |
 
 Swagger describe hello, health, autenticación y demo; config sigue siendo una ruta auxiliar fuera del documento OpenAPI. Sus CSS/JS se sirven desde la aplicación y se incluyen en ambos paquetes. «Try it out» utiliza la cookie de la web y obtiene el CSRF actual antes de escribir; hay que iniciar sesión previamente.
@@ -131,6 +135,39 @@ En AWS CloudFront sirve el frontend S3 privado y enruta `/api` y `/api/*` a HTTP
 CDK tiene cuatro stacks por entorno: plataforma, recursos persistentes, certificado en us-east-1 y aplicación. La plataforma inicia CodeBuild administrado para construir las herramientas en ECR; los builds posteriores usan esa imagen para crear recursos, construir y publicar la aplicación. Las imágenes de backend se etiquetan con el SHA completo del commit.
 
 Main publica `<proyecto>.lavandadev.net` y dev `<proyecto>-dev.lavandadev.net`; el dominio se ajusta en la configuración si cambia la zona. No hay subdominio separado de API. Los detalles de preparación, IAM, actualización y recuperación están en [AWS](aws.md).
+
+## Aislamiento de producto
+
+El núcleo (`apps/`, `packages/`, `modules/`, `config/`, `infra/`, `scripts/`, `docker/`, `utils/` y sus pruebas) pertenece a web-template. Upstream no mantiene archivos dentro de `product/`: `fork:init` copia allí el esqueleto y la demo de `modules/demo/`. El fork los prueba y sustituye siguiendo el [mapa de personalización](forks.md#reemplazar-la-demo). Los paquetes internos conservan `@web-template-project/*`; el producto usa `@project/*` y declara su identidad en `project.name`.
+
+La API pública de [extension-api](../packages/extension-api/package.json) tiene versión mayor **1**:
+
+| Entrada         | Contrato                                                                                                                                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backend         | `createProductBackend` recibe rutas, documentos/ficheros con prefijo de proyecto/entorno, secretos por alias, configuración y `onDispose`. Admite inicialización asíncrona y `dispose`.              |
+| Frontend        | `mountProduct` recibe `PlatformClient`, configuración pública, proyecto y montaje; devuelve un `HTMLElement`.                                                                                        |
+| Definición      | `definition/index.cjs` declara API, versión/esquemas de configuración, alias de secretos y destinos. CJS permite validación síncrona y recarga desde el editor. Sin disco, red o variables privadas. |
+| Infraestructura | Hooks `permissions`, `foundation` y `application`, con contexto de proyecto/entorno/cuenta/región y catálogo cuando está disponible.                                                                 |
+
+[createApplication](../apps/backend/src/application.ts) compone Node/Passenger y Lambda: configura proveedores, prepara el producto y crea HTTP. Los recursos se registran al adquirirse y se liberan en orden inverso ante fallo. El cierre es idempotente y cierra el repositorio compartido aunque falle un cierre propio. Lambda comparte la inicialización y permite reintentar si falla.
+
+Las rutas relativas a `/product` declaran método, acceso y esquemas. Solo GET puede ser público; todas las rutas privadas cargan sesión y las escrituras conservan Origin/CSRF y límites JSON. El producto autoriza sus recursos con el principal validado `issuer + subject`. Las respuestas se validan y documentan en OpenAPI. El producto no recibe el router raíz, las sesiones ni el cierre del repositorio compartido; las rutas técnicas y el fallback pertenecen al núcleo. Los puertos de documentos conservan revisión, caducidad y consumo atómico; consultas o transacciones adicionales requieren adaptadores propios.
+
+`PlatformClient` mantiene cookies del mismo origen y CSRF sin exponer el token en su estado público. Logout y 401 invalidan respuestas anteriores y hacen que el host reemplace el árbol. Las cachés externas deben atender al mismo cambio. El [arranque del navegador](../apps/frontend/src/browser-runtime.ts) configura Zod sin JIT antes de los esquemas y mantiene `script-src 'self'`. La [guía de frontend](forks.md#usar-frontend-y-configuración) explica la inicialización de propiedades Lit.
+
+### Configuración, build y permisos
+
+[Configuración](configuracion.md#selección-y-precedencia) define las capas y la validación del bloque `product`; el launcher, CLI, arranque y CDK comparten el contrato. El build omite montajes, privados, catálogo y secretos.
+
+El build valida tipos/frontera, genera entradas CJS autocontenidas y selecciona el frontend mediante import estático de Vite. `APPLICATION` fija modo/API del paquete; `_product/` transporta backend y definición. Un producto incompleto falla sin volver a la demo. Node/Lambda incluyen solo los seis YAML públicos de cada raíz y los bundles; Docker usa una lista permitida. La huella cubre definición, fuentes, manifiestos, contratos, assets y pruebas.
+
+Los permisos de runtime se aplican al rol y su frontera; los de aprovisionamiento, al rol de su fase. Se rechazan ARNs fuera de proyecto/entorno/cuenta/región. Los hooks conservan IDs lógicos y retenciones de los recursos base; `foundation` puede añadir un bloque público al catálogo AWS.
+
+### Frontera y actualización
+
+`check:boundaries` rechaza imports internos/calculados, módulos de servidor desde el navegador y cambios en el núcleo respecto a `acceptedRevision`. Es una restricción de arquitectura sobre código de confianza. `product/template.json` registra revisión de origen/incorporada, API y suites; las suites declaradas se suman a las de plantilla y fallan si están vacías.
+
+La [actualización](forks.md#actualizar-web-template) conserva fuentes y configuración funcional de `product/`; cambian los metadatos y el lockfile reconciliado. API o configuración incompatibles fallan explícitamente. El [ensayo con Git real](../tests/product-update.test.mjs) verifica merge, dependencia propia, conflicto de lockfile, hashes del producto y paquetes Node/Lambda. La aceptación del negocio y las migraciones de datos pertenecen al fork; la evidencia vigente está en [estado](estado.md).
 
 ## Límites de alcance
 

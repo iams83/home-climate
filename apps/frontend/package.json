@@ -9,7 +9,10 @@
   },
   "dependencies": {
     "@web-template-project/contracts": "0.1.0",
-    "lit": "3.3.3"
+    "lit": "3.3.3",
+    "zod": "4.6.5",
+    "@web-template-project/extension-api": "0.1.0",
+    "@web-template-project/demo": "0.1.0"
   },
   "devDependencies": {
     "vite": "8.3.4"

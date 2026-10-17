@@ -21,6 +21,7 @@ import {
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { type InfraConfig, runtimeBoundaryArn } from './config.js';
+import { productInfrastructure, productContext } from './product.js';
 import { runtimePermissions } from './permissions.js';
 export class ApplicationStack extends Stack {
   constructor(
@@ -31,6 +32,10 @@ export class ApplicationStack extends Stack {
     props: StackProps,
   ) {
     super(scope, id, props);
+    productInfrastructure(c).application?.(this, {
+      ...productContext(c),
+      catalog: options.catalog,
+    });
     Tags.of(this).add('Project', c.project.name);
     Tags.of(this).add('Environment', c.environment);
     const web = new s3.Bucket(this, 'Web', {

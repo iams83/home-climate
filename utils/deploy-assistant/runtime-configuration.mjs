@@ -1,6 +1,7 @@
 import { resolve, posix } from 'node:path';
 import { parseDocument, stringify } from 'yaml';
 import {
+  loadProductMetadata,
   loadConfig,
   loadLayers,
   mergeLayers,
@@ -91,6 +92,18 @@ export function createRuntimeConfiguration({
       location: 'local',
       selected: true,
     }));
+    if (loadProductMetadata(root)) {
+      const layers = files.flatMap((file) => [
+        file,
+        {
+          ...file,
+          id: 'product-' + file.id,
+          label: 'Producto · ' + file.label,
+          path: file.path.replace(resolve(root, 'config'), resolve(root, 'product/config')),
+        },
+      ]);
+      files.splice(0, files.length, ...layers);
+    }
     files.push({
       id: 'private',
       label: 'YAML privado',
@@ -217,7 +230,7 @@ export function createRuntimeConfiguration({
       const layers = files.filter(
         (file) =>
           file.id !== 'catalog' &&
-          (includeMount || file.id !== 'deployment') &&
+          (includeMount || !['deployment', 'product-deployment'].includes(file.id)) &&
           file.selected &&
           (file.exists || file.content),
       );
@@ -236,7 +249,7 @@ export function createRuntimeConfiguration({
             parseMap(file.content, file.id),
             destination,
             file.id,
-            ['deployment', 'private'].includes(file.id),
+            ['deployment', 'product-deployment', 'private'].includes(file.id),
           );
       const values = profile(destination, state.environment);
       const privateFile = files.find((file) => file.id === 'private');
@@ -247,7 +260,7 @@ export function createRuntimeConfiguration({
           .filter((file) => file.id !== 'catalog' && file.path)
           .map((file) => [
             resolve(file.path),
-            !includeMount && file.id === 'deployment'
+            !includeMount && ['deployment', 'product-deployment'].includes(file.id)
               ? null
               : file.exists || file.content
                 ? file.content
@@ -370,6 +383,15 @@ export function createRuntimeConfiguration({
       // Schema errors are deliberately value-free; parser errors are sanitised above.
       const safe =
         cause instanceof LocalError ||
+        [
+          'PRODUCT_API_INCOMPATIBLE',
+          'PRODUCT_CONFIG_INCOMPATIBLE',
+          'PRODUCT_DEFINITION_INVALID',
+          'PRODUCT_DESTINATION_UNSUPPORTED',
+          'PRODUCT_SECRET_ALIAS_INVALID',
+          'PRODUCT_SECRET_REFERENCE_INVALID',
+          'PRODUCT_METADATA_MISSING',
+        ].includes(cause.message) ||
         /^Configuración inválida:|^Referencia |^El catálogo |^publicUrl |^HTTP |^app.basePath |^AWS |^NeDB |^dev y main deben compartir |^El prefijo proyecto-entorno |^El despliegue CloudFront inicial /.test(
           cause.message || '',
         );
@@ -491,6 +513,8 @@ export function createRuntimeConfiguration({
             );
           }
         }
+        if (loadProductMetadata(root) || merged.demo?.enabled === false)
+          merged = { ...merged, demo: { enabled: false } };
         const names = new Set(collectSecretReferences(merged));
         const logicalName = (value) => {
           if (typeof value !== 'string') return;
@@ -518,7 +542,7 @@ export function createRuntimeConfiguration({
         if (merged.services?.database?.provider === 'mysql')
           logicalName(merged.services.database.connectionSecret);
         const demo = configSchema.shape.demo.safeParse(merged.demo);
-        if (demo.success) logicalName(demo.data.signingSecret);
+        if (demo.success && demo.data.enabled) logicalName(demo.data.signingSecret);
         for (const name of names) {
           if (!validSecretName(name)) continue;
           if (!references.has(name)) references.set(name, { name, usages: [] });
