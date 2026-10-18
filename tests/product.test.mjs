@@ -341,3 +341,31 @@ test('frontera: impide importar el núcleo y módulos de servidor desde el naveg
   await writeFile(resolve(root, 'product/contracts/src/internal.ts'), "import '@project/backend';");
   await assert.rejects(checkBoundaries(root), /PRODUCT_BROWSER_IMPORT/);
 });
+
+test('frontera: paquetes compartidos declarados de navegador y aplicaciones locales independientes', async (t) => {
+  const root = await productFixture(t);
+  await mkdir(resolve(root, 'product/widgets/src'), { recursive: true });
+  await writeFile(
+    resolve(root, 'product/widgets/package.json'),
+    '{"name":"@project/widgets","private":true,"webTemplate":{"browser":true}}',
+  );
+  const source = resolve(root, 'product/widgets/src/index.ts');
+  await writeFile(source, "import 'node:fs';");
+  await assert.rejects(checkBoundaries(root), /PRODUCT_BROWSER_IMPORT/);
+  await writeFile(source, "import '../../backend/src/index.js';");
+  await assert.rejects(checkBoundaries(root), /PRODUCT_BROWSER_IMPORT/);
+  await writeFile(source, "export const widget = 'ok';");
+  const metadataFile = resolve(root, 'product/template.json');
+  const metadata = JSON.parse(await readFile(metadataFile, 'utf8'));
+  await mkdir(resolve(root, 'local-tool'));
+  await writeFile(
+    resolve(root, 'local-tool/package.json'),
+    '{"private":true,"workspaces":["apps/*"]}',
+  );
+  await writeFile(metadataFile, JSON.stringify({ ...metadata, localApplications: ['local-tool'] }));
+  await checkBoundaries(root);
+  await writeFile(metadataFile, JSON.stringify({ ...metadata, localApplications: ['apps'] }));
+  await assert.rejects(checkBoundaries(root), /PRODUCT_LOCAL_APPLICATION_INVALID/);
+  await writeFile(metadataFile, JSON.stringify({ ...metadata, localApplications: '../outside' }));
+  await assert.rejects(checkBoundaries(root), /PRODUCT_LOCAL_APPLICATION_INVALID/);
+});

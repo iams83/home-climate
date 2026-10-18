@@ -65,6 +65,7 @@ Para ejecutar desde terminal una generación preparada por el launcher, seleccio
   Sustituye `mi-proyecto` por `project.name` de tu fork; la plantilla sin inicializar utiliza `web-template`. El entorno se comprueba desde el build. El SHA debe coincidir con `git rev-parse HEAD`; `-dirty` indica cambios al construir, según el [contrato de revisión](README.md#revisión-que-se-publica).
 
 - [ ] Iniciar sesión con Google, guardar/recuperar la nota, escribir/leer/borrar un fichero y comprobar HMAC.
+- [ ] En WebSocket, escribir «Hola», pulsar Enviar o Enter y comprobar el eco en «Respuesta del servidor». Probar reconexión y logout; la respuesta se limpia al salir. En HMR, Vite conserva el prefijo y adapta Origin solo para sus dos orígenes locales permitidos.
 - [ ] Detener con Ctrl+C, arrancar y confirmar persistencia de sesión, nota y fichero; comprobar logout/nuevo login. NeDB admite un único proceso por fichero.
 - [ ] Registrar evidencia en `product/docs/` y conservar copias de datos/secretos; detener Node antes de una copia consistente de NeDB.
 

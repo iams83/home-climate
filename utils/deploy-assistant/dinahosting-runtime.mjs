@@ -157,7 +157,7 @@ const definitions = {
   accept: {
     title: 'Aceptar el flujo funcional',
     description:
-      'Comprueba Google, nota, fichero y HMAC; reinicia desde el panel y verifica sesión/datos, logout/nuevo login y separación entre instalaciones. Esta evidencia se registra como manual.',
+      'Comprueba las funciones habilitadas de la aplicación y sus permisos; reinicia desde el panel y verifica persistencia, sesión/logout si hay login y separación entre instalaciones. Sigue el checklist propio del producto. Esta evidencia se registra como manual.',
     checks: ['Flujo autenticado real', 'Persistencia tras reiniciar', 'Instalaciones aisladas'],
     command: 'Navegador · login → datos → reinicio',
     manual: true,

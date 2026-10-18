@@ -40,6 +40,7 @@ const files = new Set([
   ),
 ]);
 const directories = [
+  'product',
   'modules/demo/src',
   'packages/extension-api/src',
   'product/backend',
@@ -74,7 +75,8 @@ const source = (path) =>
   (directories.some((dir) => path.startsWith(dir + '/')) &&
     (path.startsWith('product/frontend/public/') ||
       /\.(?:ts|mts|mjs|cjs|html|css|svg|png|jpg|jpeg|webp|ico|Dockerfile)$/.test(path) ||
-      /product\/[^/]+\/(?:package|tsconfig)\.json$/.test(path)));
+      /product\/[^/]+\/(?:package|tsconfig)\.json$/.test(path) ||
+      (path.startsWith('product/') && path.includes('/assets/') && path.endsWith('.json'))));
 const ancestor = (path) =>
   [...files, ...directories].some((entry) => entry === path || entry.startsWith(path + '/'));
 

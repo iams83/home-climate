@@ -4,8 +4,9 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
+    message: string = code,
   ) {
-    super(code);
+    super(message);
   }
 }
 export class PlatformClient {
@@ -40,7 +41,17 @@ export class PlatformClient {
     path: string,
     options: { method?: string; body?: unknown; schema?: { parse(value: unknown): T } } = {},
   ): Promise<T> {
-    if (!/^[a-zA-Z0-9_/-]+(?:\?[^#]*)?$/.test(path) || path.split(/[/?]/).includes('..'))
+    const pathname = path.split('?')[0]!;
+    let invalid = false;
+    try {
+      invalid = pathname.split('/').some((segment) => {
+        const decoded = decodeURIComponent(segment);
+        return decoded === '.' || decoded === '..' || /[\\/]/.test(decoded);
+      });
+    } catch {
+      invalid = true;
+    }
+    if (!/^[a-zA-Z0-9_%./-]+(?:\?[^#]*)?$/.test(path) || invalid)
       throw new Error('API_PATH_INVALID');
     const generation = this.generation,
       method = options.method ?? 'GET';
@@ -57,7 +68,14 @@ export class PlatformClient {
     if (generation !== this.generation) throw new ApiError(401, 'SESSION_CHANGED');
     if (response.status === 401) this.update({ authenticated: false });
     const value = await response.json();
-    if (!response.ok) throw new ApiError(response.status, value.error?.code ?? 'API_ERROR');
+    if (!response.ok) {
+      const code = value.error?.code ?? value.code;
+      throw new ApiError(
+        response.status,
+        typeof code === 'string' ? code : 'API_ERROR',
+        typeof value.message === 'string' ? value.message : undefined,
+      );
+    }
     if (generation !== this.generation) throw new ApiError(401, 'SESSION_CHANGED');
     return options.schema ? options.schema.parse(value) : (value as T);
   }

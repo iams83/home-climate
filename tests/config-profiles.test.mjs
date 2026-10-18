@@ -1,14 +1,28 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, copyFile } from 'node:fs/promises';
 import {
   loadBuildConfig,
   loadConfig,
   loadAwsDeployment,
   publicConfig,
   secretNames,
+  loadProductDefinition,
 } from '../packages/config/dist/index.js';
+import { configurationFixture } from './config-fixture.mjs';
+import { publicConfigurationFiles } from '../scripts/release-config.mjs';
+const sourceRoot = resolve(import.meta.dirname, '..');
+const templateRoot = await configurationFixture({ after });
+for (const file of [
+  ...publicConfigurationFiles,
+  ...['dev', 'main'].flatMap((environment) =>
+    ['local', 'dinahosting', 'aws'].map(
+      (destination) => `deployments/${environment}/${destination}.yaml`,
+    ),
+  ),
+])
+  await copyFile(resolve(sourceRoot, 'config', file), resolve(templateRoot, 'config', file));
 
 // Validate the versioned public installation as well as the isolated protocol fixtures.
 // Loading configuration does not open providers, secret envelopes or private profiles.
@@ -17,11 +31,18 @@ test('perfiles versionados: configuración válida y dominio AWS derivado del pr
   for (const environment of ['dev', 'main']) {
     const options = { rootDir, environment, env: {} };
     const { project } = loadBuildConfig(options);
-    const aws = loadAwsDeployment(options);
-    assert.equal(
-      new URL(aws.raw.app.publicUrl).hostname,
-      `${project.name}${environment === 'dev' ? '-dev' : ''}.${aws.infrastructure.aws.dns.zoneName}`,
-    );
+    const destinations = loadProductDefinition(rootDir)?.destinations ?? [
+      'local',
+      'dinahosting',
+      'aws',
+    ];
+    if (destinations.includes('aws')) {
+      const aws = loadAwsDeployment(options);
+      assert.equal(
+        new URL(aws.raw.app.publicUrl).hostname,
+        `${project.name}${environment === 'dev' ? '-dev' : ''}.${aws.infrastructure.aws.dns.zoneName}`,
+      );
+    }
     const catalog = {
       project: project.name,
       environment,
@@ -33,7 +54,7 @@ test('perfiles versionados: configuración válida y dominio AWS derivado del pr
         auth: { issuer: 'https://identity.example.invalid/pool', clientId: 'fixture-client' },
       },
     };
-    for (const destination of ['local', 'dinahosting', 'aws']) {
+    for (const destination of destinations) {
       const config = loadConfig({
         ...options,
         destination,
@@ -47,6 +68,7 @@ test('perfiles versionados: configuración válida y dominio AWS derivado del pr
         'demoEnabled',
         'destination',
         'environment',
+        ...(config.product ? ['product'] : []),
         'project',
       ]);
       assert.equal(config.project.name, project.name);
@@ -61,7 +83,12 @@ test('guías: las entradas de HMAC de los ejemplos coinciden con los perfiles p�
   const guide = await readFile(resolve(rootDir, 'docs/desarrollo-local.md'), 'utf8');
   const example = JSON.parse(guide.match(/```json\s*([\s\S]*?)```/)[1]);
   const powershell = guide.match(/\$entradas = @\{([\s\S]*?)\n\}/)[1];
-  const local = loadConfig({ rootDir, environment: 'dev', destination: 'local', env: {} });
+  const local = loadConfig({
+    rootDir: templateRoot,
+    environment: 'dev',
+    destination: 'local',
+    env: {},
+  });
   for (const name of [
     ...secretNames(local.services.auth.clientSecret),
     ...secretNames(local.demo.signingSecret),
@@ -71,7 +98,12 @@ test('guías: las entradas de HMAC de los ejemplos coinciden con los perfiles p�
   }
   const remoteGuide = await readFile(resolve(rootDir, 'docs/dinahosting.md'), 'utf8');
   for (const environment of ['dev', 'main']) {
-    const remote = loadConfig({ rootDir, environment, destination: 'dinahosting', env: {} });
+    const remote = loadConfig({
+      rootDir: templateRoot,
+      environment,
+      destination: 'dinahosting',
+      env: {},
+    });
     for (const name of secretNames(remote.demo.signingSecret))
       assert.ok(remoteGuide.includes('`' + name + '`'), `Falta ${name} en la tabla Dinahosting`);
   }

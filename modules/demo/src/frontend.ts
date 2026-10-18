@@ -30,6 +30,10 @@ class TemplateApp extends LitElement {
     notice: { state: true },
     proof: { state: true },
     busy: { state: true },
+    echoState: { state: true },
+    echoMessage: { state: true },
+    echoResponse: { state: true },
+    echoPending: { state: true },
   };
   // Lit owns these accessors. Emitted class fields would shadow its setters.
   declare private hello?: Hello;
@@ -45,6 +49,13 @@ class TemplateApp extends LitElement {
   declare private notice: string;
   declare private proof: string;
   declare private busy: boolean;
+  declare private echoState: 'disconnected' | 'connecting' | 'connected';
+  declare private echoMessage: string;
+  declare private echoResponse: string;
+  declare private echoPending: boolean;
+  private echoSocket?: WebSocket;
+  private echoTimer?: ReturnType<typeof setTimeout>;
+  private unsubscribe?: () => void;
   private revision = 0;
   private get capabilities() {
     return this.context.capabilities ?? { database: true, files: true, auth: true };
@@ -61,13 +72,93 @@ class TemplateApp extends LitElement {
     this.notice = 'Conectando con el backend…';
     this.proof = '';
     this.busy = false;
+    this.echoState = 'disconnected';
+    this.echoMessage = '';
+    this.echoResponse = '';
+    this.echoPending = false;
   }
   private get api() {
     return this.context.client.apiBase.replace(/\/$/, '') + '/';
   }
   connectedCallback() {
     super.connectedCallback();
+    this.unsubscribe = this.context.client.subscribe(() => {
+      if (!this.context.client.state.authenticated) this.clearSession();
+    });
     void this.load();
+  }
+  disconnectedCallback() {
+    this.unsubscribe?.();
+    this.stopEcho();
+    super.disconnectedCallback();
+  }
+  private stopEcho() {
+    const socket = this.echoSocket;
+    this.echoSocket = undefined;
+    clearTimeout(this.echoTimer);
+    socket?.close();
+    this.echoState = 'disconnected';
+    this.echoPending = false;
+  }
+  private connectEcho() {
+    if (
+      !this.isConnected ||
+      !this.session.authenticated ||
+      !this.hello ||
+      this.hello.destination === 'aws' ||
+      !this.capabilities.auth
+    )
+      return;
+    this.stopEcho();
+    this.echoResponse = '';
+    this.echoState = 'connecting';
+    const url = new URL(this.api + 'product/echo/ws', globalThis.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    try {
+      const socket = new WebSocket(url);
+      this.echoSocket = socket;
+      this.echoTimer = setTimeout(() => this.stopEcho(), 10000);
+      socket.onopen = () => {
+        if (this.echoSocket !== socket) return;
+        clearTimeout(this.echoTimer);
+        this.echoState = 'connected';
+      };
+      socket.onmessage = (event) => {
+        if (
+          this.echoSocket !== socket ||
+          !this.session.authenticated ||
+          !this.echoPending ||
+          typeof event.data !== 'string'
+        )
+          return;
+        clearTimeout(this.echoTimer);
+        this.echoResponse = event.data;
+        this.echoPending = false;
+      };
+      socket.onclose = socket.onerror = () => {
+        if (this.echoSocket === socket) this.stopEcho();
+      };
+    } catch {
+      this.stopEcho();
+    }
+  }
+  private sendEcho(event: Event) {
+    event.preventDefault();
+    if (
+      this.echoSocket?.readyState !== WebSocket.OPEN ||
+      !this.session.authenticated ||
+      this.echoPending ||
+      !this.echoMessage.trim() ||
+      this.echoMessage.length > 1000
+    )
+      return;
+    try {
+      this.echoSocket.send(this.echoMessage);
+      this.echoPending = true;
+      this.echoTimer = setTimeout(() => this.stopEcho(), 10000);
+    } catch {
+      this.stopEcho();
+    }
   }
   private async request(path: string, method = 'GET', body?: unknown): Promise<any> {
     try {
@@ -81,6 +172,9 @@ class TemplateApp extends LitElement {
     }
   }
   private clearSession() {
+    this.stopEcho();
+    this.echoMessage = '';
+    this.echoResponse = '';
     this.session = { authenticated: false };
     this.note = '';
     this.file = '';
@@ -116,6 +210,7 @@ class TemplateApp extends LitElement {
     try {
       this.hello = helloSchema.parse(await this.request('hello'));
       this.session = this.context.client.state;
+      this.connectEcho();
       if (this.session.authenticated) {
         const session = this.session;
         const loaded = await Promise.all([
@@ -261,6 +356,31 @@ class TemplateApp extends LitElement {
       authenticated: this.session.authenticated,
       anonymous: !this.session.authenticated,
       busy: this.busy,
+      echoMessage: this.echoMessage,
+      echoResponse: this.echoResponse,
+      echoStatus:
+        this.hello?.destination === 'aws'
+          ? 'Esta prueba requiere el servidor Node de Local o Dinahosting.'
+          : this.echoState === 'connecting'
+            ? 'Conectando…'
+            : this.echoState === 'connected'
+              ? this.echoPending
+                ? 'Esperando respuesta…'
+                : 'Conectado'
+              : 'Desconectado. Puedes volver a conectar.',
+      echoDisabled: this.echoState !== 'connected' || !this.session.authenticated,
+      echoSendDisabled:
+        this.echoState !== 'connected' ||
+        this.echoPending ||
+        !this.echoMessage.trim() ||
+        this.echoMessage.length > 1000,
+      echoRetryHidden:
+        this.echoState !== 'disconnected' || !this.hello || this.hello.destination === 'aws',
+      echoInput: (event: Event) => {
+        this.echoMessage = (event.target as HTMLInputElement).value;
+      },
+      sendEcho: (event: Event) => this.sendEcho(event),
+      reconnectEcho: () => this.connectEcho(),
       noteDisabled: this.busy || this.noteState !== 'ready',
       fileDisabled: this.busy || this.fileState !== 'ready',
       noteStatus:

@@ -5,6 +5,7 @@ import { loadProductMetadata, serviceCapabilities } from '@web-template-project/
 import type {
   ProductBackend,
   ProductBackendContext,
+  ProductTransport,
 } from '@web-template-project/extension-api/backend';
 import type { Services } from './runtime.js';
 import { resolveSecret } from './secrets.js';
@@ -15,6 +16,7 @@ export async function prepareProduct(
   override?: ProductBackend,
 ) {
   const routes: ExtensionRoute[] = [];
+  const transports: ProductTransport[] = [];
   const disposers: (() => void | Promise<void>)[] = [];
   let disposed = false;
   const close = async () => {
@@ -31,7 +33,7 @@ export async function prepareProduct(
   };
   try {
     const metadata = loadProductMetadata(config.rootDir);
-    if (!metadata && !override) return { routes, close };
+    if (!metadata && !override) return { routes, transports, close };
     const factory =
       override ??
       (createRequire(import.meta.url)(
@@ -49,6 +51,13 @@ export async function prepareProduct(
       return filesPrefix + key;
     };
     const context: ProductBackendContext = {
+      runtime: {
+        rootDir: config.rootDir,
+        homeDir: config.app.homeDir ?? config.rootDir,
+        apiBase: config.app.apiBase,
+        origin: config.app.origin,
+        destination: config.deployment.destination,
+      },
       capabilities: serviceCapabilities(config.services),
       routes: routeRegistry(`${config.app.apiBase}/product`, routes),
       documents: {
@@ -80,7 +89,19 @@ export async function prepareProduct(
     };
     const result = await factory(context);
     if (result?.dispose) disposers.push(result.dispose);
-    return { routes, close };
+    for (const transport of result?.transports ?? []) {
+      if (
+        !/^\/[a-z][a-z0-9-]*$/.test(transport.path) ||
+        transports.some((t) => t.path === transport.path)
+      )
+        throw new Error('PRODUCT_TRANSPORT_INVALID');
+      if (transport.secretAlias !== undefined && !config.product?.secrets[transport.secretAlias])
+        throw new Error('PRODUCT_SECRET_UNDECLARED');
+      if (config.deployment.destination === 'aws')
+        throw new Error('PRODUCT_TRANSPORT_REQUIRES_NODE');
+      transports.push(transport);
+    }
+    return { routes, transports, close };
   } catch (error) {
     await close().catch(() => {});
     throw error;

@@ -48,6 +48,20 @@ test('huella: ediciones de igual tamaño, altas y bajas de fuentes cambian el re
   assert.notEqual(sourceFingerprint(root), withoutProduct);
 });
 
+test('huella: cubre paquetes compartidos del producto y excluye la aplicación local independiente', async (t) => {
+  const { root, put } = await fixture(t);
+  await put('product/widgets/src/index.ts', 'public widget');
+  const initial = sourceFingerprint(root);
+  await put('product/widgets/assets/font.json', '{"glyphs":[]}');
+  const assets = sourceFingerprint(root);
+  assert.notEqual(assets, initial);
+  await put('product/widgets/package.json', '{"private":true}');
+  const manifest = sourceFingerprint(root);
+  assert.notEqual(manifest, assets);
+  await put('local-tool/apps/tool.ts', 'local application');
+  assert.equal(sourceFingerprint(root), manifest);
+});
+
 test('huella: excluye datos, secretos, montajes y salidas sin seguir sus enlaces', async (t) => {
   const { root, put } = await fixture(t);
   await put('apps/backend/src/app.ts', 'public source');

@@ -46,6 +46,36 @@ export async function publicFiles(directory) {
 export async function checkBoundaries(directory = root) {
   const info = metadata(directory);
   if (!info) return;
+  const localApplications = info.localApplications ?? [];
+  if (
+    !Array.isArray(localApplications) ||
+    new Set(localApplications).size !== localApplications.length
+  )
+    throw new Error('PRODUCT_LOCAL_APPLICATION_INVALID');
+  for (const name of localApplications) {
+    if (
+      typeof name !== 'string' ||
+      !/^[a-z][a-z0-9-]*$/.test(name) ||
+      [
+        'apps',
+        'packages',
+        'modules',
+        'config',
+        'infra',
+        'scripts',
+        'docker',
+        'utils',
+        'tests',
+        'scaffolds',
+        'docs',
+        'product',
+      ].includes(name)
+    )
+      throw new Error('PRODUCT_LOCAL_APPLICATION_INVALID');
+    const manifest = JSON.parse(await readFile(resolve(directory, name, 'package.json'), 'utf8'));
+    if (manifest.private !== true || !Array.isArray(manifest.workspaces))
+      throw new Error('PRODUCT_LOCAL_APPLICATION_INVALID');
+  }
   const changes = execFileSync(
     'git',
     [
@@ -56,6 +86,7 @@ export async function checkBoundaries(directory = root) {
       '.',
       ':(exclude)product/**',
       ':(exclude)package-lock.json',
+      ...localApplications.map((name) => `:(exclude)${name}/**`),
     ],
     { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   ).trim();
@@ -69,7 +100,19 @@ export async function checkBoundaries(directory = root) {
     'config/base.yaml',
   ])
     await access(resolve(directory, 'product', required));
-  for (const area of ['backend', 'frontend', 'definition', 'contracts', 'infra', 'tests'])
+  for (const area of (await readdir(resolve(directory, 'product'), { withFileTypes: true }))
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        !entry.name.startsWith('.') &&
+        !['node_modules', 'config', 'docs'].includes(entry.name),
+    )
+    .map((entry) => entry.name)) {
+    const manifestPath = resolve(directory, 'product', area, 'package.json');
+    const browser =
+      ['frontend', 'contracts'].includes(area) ||
+      (existsSync(manifestPath) &&
+        JSON.parse(await readFile(manifestPath, 'utf8')).webTemplate?.browser === true);
     for (const path of await publicFiles(resolve(directory, 'product', area))) {
       if (!/\.(?:ts|mjs|cjs|js)$/.test(path)) continue;
       const source = ts.createSourceFile(
@@ -113,16 +156,13 @@ export async function checkBoundaries(directory = root) {
             !target.startsWith(resolve(directory, 'product') + sep)
           )
             throw new Error('PRODUCT_INTERNAL_IMPORT: ' + relative(directory, path));
-          if (
-            ['frontend', 'contracts'].includes(area) &&
-            /product[\\/](?:backend|infra|definition)(?:[\\/]|$)/.test(target)
-          )
+          if (browser && /product[\\/](?:backend|infra|definition)(?:[\\/]|$)/.test(target))
             throw new Error('PRODUCT_BROWSER_IMPORT');
         }
         if (area === 'definition' && name.startsWith('node:'))
           throw new Error('PRODUCT_DEFINITION_IMPORT');
         if (
-          ['frontend', 'contracts'].includes(area) &&
+          (browser || /[\\/]frontend[\\/]src[\\/]/.test(path)) &&
           (name.startsWith('node:') ||
             /^(?:@project\/(?:backend|infra|definition)|@web-template-project\/extension-api\/(?:backend|infra|definition)|aws-cdk-lib|@aws-sdk\/)/.test(
               name,
@@ -131,6 +171,7 @@ export async function checkBoundaries(directory = root) {
           throw new Error('PRODUCT_BROWSER_IMPORT');
       }
     }
+  }
 }
 export async function buildProduct(directory = root) {
   await checkBoundaries(directory);
@@ -182,6 +223,10 @@ export async function initializeProduct(name, directory = root) {
   prepared.push([
     'backend/src/demo.ts',
     await readFile(resolve(root, 'modules/demo/src/backend.ts'), 'utf8'),
+  ]);
+  prepared.push([
+    'backend/src/echo.ts',
+    await readFile(resolve(root, 'modules/demo/src/echo.ts'), 'utf8'),
   ]);
   for (const file of ['app.html', 'app.css', 'external-template.ts'])
     prepared.push([

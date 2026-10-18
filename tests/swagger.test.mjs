@@ -1,13 +1,14 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { resolve } from 'node:path';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { createApp } from '../apps/backend/dist/app.js';
 import { doubles } from './helpers.mjs';
-import { configurationLayers } from './config-fixture.mjs';
+import { configurationLayers, configurationFixture } from './config-fixture.mjs';
 
-const root = resolve(import.meta.dirname, '..');
+const sourceRoot = resolve(import.meta.dirname, '..');
+const root = await configurationFixture({ after });
 const baseConfig = loadConfig({
   rootDir: root,
   layerContents: configurationLayers(root),
@@ -27,7 +28,10 @@ test('Swagger: HTML y archivos propios, CSP sin scripts inline, raíz/subcarpeta
           `app:\n  publicUrl: http://localhost:3000${base}\n`,
       },
     });
-    const instance = createApp(config, { services: doubles(), serveFrontend: false });
+    const instance = createApp(
+      { ...config, rootDir: sourceRoot },
+      { services: doubles(), serveFrontend: false },
+    );
     try {
       for (const suffix of ['', '/']) {
         const response = await instance.app.request(`${base}/api/docs${suffix}`);

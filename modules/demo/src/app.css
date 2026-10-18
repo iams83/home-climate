@@ -78,7 +78,8 @@ label {
   font-size: 0.9rem;
   margin: 12px 0 8px;
 }
-textarea {
+textarea,
+input[type='text'] {
   display: block;
   width: 100%;
   min-height: 90px;
@@ -87,6 +88,9 @@ textarea {
   border-radius: 6px;
   font: inherit;
   margin-bottom: 14px;
+}
+input[type='text'] {
+  min-height: auto;
 }
 pre {
   white-space: pre-wrap;

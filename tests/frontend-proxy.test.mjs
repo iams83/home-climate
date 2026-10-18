@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { WebSocket, WebSocketServer } from 'ws';
 import { resolve } from 'node:path';
 import { createServer as createViteServer, loadConfigFromFile } from 'vite';
 import { loadConfig, runtimeSnapshot } from '../packages/config/dist/index.js';
@@ -25,6 +27,15 @@ test('Vite: proxy API en raíz/subcarpeta y Origin canónico solo para el fronte
       JSON.stringify({ path: request.url, method: request.method, origin: request.headers.origin }),
     );
   });
+  const sockets = new WebSocketServer({ server: backend });
+  sockets.on('connection', (socket, request) =>
+    socket.send(
+      JSON.stringify({
+        path: request.url,
+        origin: request.headers.origin,
+      }),
+    ),
+  );
   await new Promise((done) => backend.listen(0, '127.0.0.1', done));
   const port = backend.address().port;
   try {
@@ -38,6 +49,11 @@ test('Vite: proxy API en raíz/subcarpeta y Origin canónico solo para el fronte
             `app:\n  publicUrl: http://localhost:${port}${base}\nruntime:\n  port: ${port}\n`,
         },
       });
+      config.product = loadConfig({
+        rootDir: resolve(import.meta.dirname, '..'),
+        environment: 'dev',
+        env: {},
+      }).product;
       process.env.WEB_TEMPLATE_RUNTIME_CONFIGURATION = JSON.stringify(runtimeSnapshot(config));
       const loaded = await loadConfigFromFile(
         { command: 'serve', mode: 'development' },
@@ -69,12 +85,24 @@ test('Vite: proxy API en raíz/subcarpeta y Origin canónico solo para el fronte
             method: 'POST',
             origin: origin.endsWith(':5173') ? config.app.origin : origin,
           });
+          const socket = new WebSocket(url.replace('http:', 'ws:'), { origin });
+          try {
+            const [message] = await once(socket, 'message');
+            assert.deepEqual(JSON.parse(message.toString()), {
+              path: `${base}/api/hello?fixture=1`,
+              origin: origin.endsWith(':5173') ? config.app.origin : origin,
+            });
+          } finally {
+            socket.terminate();
+          }
         }
       } finally {
         await frontend.close();
       }
     }
   } finally {
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
     await new Promise((done) => backend.close(done));
   }
 });

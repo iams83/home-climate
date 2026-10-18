@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { Server } from 'node:net';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
+import { WebSocket } from 'ws';
 const root = resolve(import.meta.dirname, '../..'),
   release = resolve(root, 'release/node');
 import { createHash, randomBytes } from 'node:crypto';
@@ -13,7 +14,13 @@ import { NedbRepository } from '../../apps/backend/dist/nedb-repository.js';
 import { encryptSecrets } from '../../apps/backend/dist/secrets.js';
 import { smoke } from '../../scripts/smoke.mjs';
 import { publicConfigurationFiles } from '../../scripts/release-config.mjs';
-import { loadBuildConfig, loadConfig, runtimeSnapshot } from '../../packages/config/dist/index.js';
+import {
+  loadBuildConfig,
+  loadConfig,
+  loadLayers,
+  loadProductMetadata,
+  runtimeSnapshot,
+} from '../../packages/config/dist/index.js';
 test('artefacto sin node_modules/privados; AWS solo API', async () => {
   for (const kind of ['node', 'aws']) {
     const output = resolve(root, 'release', kind);
@@ -41,6 +48,17 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
   const environment = (await readFile(resolve(release, 'ENVIRONMENT'), 'utf8')).trim();
   const { name: project } = JSON.parse(await readFile(resolve(release, 'package.json'), 'utf8'));
   const revision = await readFile(resolve(release, 'REVISION'), 'utf8');
+  const productSecrets = Object.fromEntries(
+    Object.values(
+      loadLayers({
+        rootDir: release,
+        environment,
+        destination: 'dinahosting',
+        includeMount: false,
+        env: {},
+      }).raw.product?.secrets ?? {},
+    ).map((reference) => [reference.slice('${secret.'.length, -1), 'fictional-product-secret']),
+  );
   const variables = [
     'WEB_TEMPLATE_ROOT',
     'WEB_TEMPLATE_DESTINATION',
@@ -96,6 +114,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
       {
         'demo.signingKey': 'fictional-signing-key',
         'google.clientSecret': 'fictional-google-secret',
+        ...productSecrets,
       },
       'fictional-generation-password',
     ),
@@ -232,6 +251,21 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
           await fetch(url + '/api/auth/session', { headers: { cookie } })
         ).json();
         assert.equal(session.authenticated, true);
+        if (loadProductMetadata(release)) continue;
+        const socket = new WebSocket(url.replace('http:', 'ws:') + '/api/product/echo/ws', {
+          headers: { cookie, Origin: 'http://localhost:3000' },
+          handshakeTimeout: 3000,
+        });
+        try {
+          await once(socket, 'open');
+          const reply = once(socket, 'message');
+          socket.send('Eco del paquete Passenger');
+          assert.equal((await reply)[0].toString(), 'Eco del paquete Passenger');
+        } finally {
+          const closed = once(socket, 'close');
+          socket.close();
+          await closed;
+        }
         const signed = await fetch(url + '/api/product/secret', {
           method: 'POST',
           headers: { cookie, Origin: 'http://localhost:3000', 'X-CSRF-Token': session.csrfToken },

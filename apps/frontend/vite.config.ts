@@ -72,8 +72,17 @@ export default defineConfig(({ command }) => {
             [runtime.app.apiBase]: {
               target: `http://${runtime.runtime.host}:${runtime.runtime.port}`,
               changeOrigin: false,
+              ws: true,
               configure(proxy) {
                 proxy.on('proxyReq', (request, incoming) => {
+                  if (
+                    ['http://localhost:5173', 'http://127.0.0.1:5173'].includes(
+                      incoming.headers.origin ?? '',
+                    )
+                  )
+                    request.setHeader('Origin', runtime.app.origin);
+                });
+                proxy.on('proxyReqWs', (request, incoming) => {
                   if (
                     ['http://localhost:5173', 'http://127.0.0.1:5173'].includes(
                       incoming.headers.origin ?? '',

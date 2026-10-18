@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,13 +7,13 @@ import { loadConfig } from '../packages/config/dist/index.js';
 import { createApp } from '../apps/backend/dist/app.js';
 import { MysqlRepository } from '../apps/backend/dist/mysql-repository.js';
 import { createHealthFailureReporter } from '../apps/backend/dist/health-diagnostics.js';
-import { configurationLayers } from './config-fixture.mjs';
+import { configurationLayers, configurationFixture } from './config-fixture.mjs';
 import { doubles } from './helpers.mjs';
 import { createHealthCheck } from '../apps/backend/dist/health.js';
 import { FileSecrets, AwsSecrets, encryptSecrets } from '../apps/backend/dist/secrets.js';
 import { DiskFiles, S3Files } from '../apps/backend/dist/files.js';
 
-const root = resolve(import.meta.dirname, '..');
+const root = await configurationFixture({ after });
 const revision = 'a'.repeat(40);
 function configuration(base = '') {
   return loadConfig({

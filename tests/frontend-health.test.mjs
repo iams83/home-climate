@@ -7,7 +7,7 @@ import ts from 'typescript';
 import { PlatformClient } from '../packages/extension-api/dist/frontend.js';
 
 const require = createRequire(import.meta.url);
-async function component(fetcher, realLit = false) {
+async function component(fetcher, realLit = false, browser = {}) {
   const source = (
     await readFile(new URL('../modules/demo/src/frontend.ts', import.meta.url), 'utf8')
   ).replaceAll('import.meta.url', JSON.stringify('https://example.test/demo/assets/app.js'));
@@ -19,6 +19,9 @@ async function component(fetcher, realLit = false) {
     exports: {},
     URL,
     AbortSignal,
+    setTimeout,
+    clearTimeout,
+    ...browser,
     fetch: fetcher,
     customElements: {
       define(_name, value) {
@@ -29,7 +32,11 @@ async function component(fetcher, realLit = false) {
     require(name) {
       if (name === 'lit')
         return {
-          LitElement: realLit ? require('lit').LitElement : class {},
+          LitElement: realLit
+            ? require('lit').LitElement
+            : class {
+                disconnectedCallback() {}
+              },
           unsafeCSS: (x) => x,
           html: (_strings, ...values) => values,
         };
@@ -45,6 +52,99 @@ async function component(fetcher, realLit = false) {
   app.context = { client, publicConfiguration: {}, project: 'fixture', basePath: '/demo' };
   return app;
 }
+
+test('demo WebSocket: espera el eco, respeta el montaje, reconecta y descarta mensajes después de salir', async (t) => {
+  const sockets = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 0;
+    sent = [];
+    constructor(url) {
+      this.url = String(url);
+      sockets.push(this);
+    }
+    send(message) {
+      this.sent.push(message);
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen();
+    }
+    message(data) {
+      this.onmessage({ data });
+    }
+  }
+  const app = await component(
+    async (url) => {
+      if (url.endsWith('/auth/session'))
+        return Response.json({ authenticated: true, csrfToken: 'fixture' });
+      if (url.endsWith('/hello'))
+        return Response.json({
+          message: 'Hola',
+          project: 'fixture',
+          environment: 'dev',
+          destination: 'local',
+          revision: 'fixture',
+        });
+      if (url.endsWith('/health'))
+        return Response.json({
+          ok: true,
+          revision: 'fixture',
+          resources: { secrets: 'OK', database: 'OK', files: 'OK', auth: 'OK' },
+        });
+      return Response.json({ text: '', revision: 0 });
+    },
+    false,
+    { WebSocket: Socket, location: { href: 'https://example.test/demo/' } },
+  );
+  t.after(() => app.stopEcho());
+  app.isConnected = true;
+  await app.load();
+  const first = sockets[0];
+  assert.equal(first.url, 'wss://example.test/demo/api/product/echo/ws');
+  assert.equal(app.render().echoStatus, 'Conectando…');
+  first.open();
+  app.render().echoInput({ target: { value: '<b>Hola</b>' } });
+  let prevented = false;
+  app.render().sendEcho({
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.deepEqual(first.sent, ['<b>Hola</b>']);
+  assert.equal(app.render().echoResponse, '', 'No dibujar un eco optimista');
+  assert.equal(app.render().echoSendDisabled, true);
+  first.message('<b>Hola</b>');
+  assert.equal(app.render().echoResponse, '<b>Hola</b>');
+  assert.equal(app.render().echoSendDisabled, false);
+  first.close();
+  assert.equal(app.render().echoRetryHidden, false);
+  app.render().reconnectEcho();
+  const second = sockets[1];
+  second.open();
+  first.message('respuesta anterior');
+  assert.equal(app.render().echoResponse, '');
+  app.clearSession();
+  second.message('respuesta privada tardía');
+  assert.equal(second.readyState, 3);
+  assert.equal(app.render().echoResponse, '');
+  assert.equal(app.render().echoMessage, '');
+  app.session = { authenticated: true };
+  app.hello = { ...app.hello, destination: 'aws' };
+  app.connectEcho();
+  assert.equal(sockets.length, 2);
+  assert.match(app.render().echoStatus, /requiere el servidor Node/);
+  app.hello = { ...app.hello, destination: 'local' };
+  app.connectEcho();
+  sockets[2].open();
+  app.disconnectedCallback();
+  assert.equal(sockets[2].readyState, 3);
+});
 
 test('frontend: las respuestas actualizan los accesores reactivos de Lit con campos ES2022', async () => {
   const app = await component(

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { loadConfig } from '../packages/config/dist/index.js';
@@ -8,10 +8,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServices } from '../apps/backend/dist/runtime.js';
 import { resolve } from 'node:path';
-import { configurationLayers } from './config-fixture.mjs';
+import { configurationFixture } from './config-fixture.mjs';
 const config = loadConfig({
-  rootDir: resolve(import.meta.dirname, '..'),
-  layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
+  rootDir: await configurationFixture({ after }),
   environment: 'dev',
   env: {},
 });
@@ -31,7 +30,10 @@ function setup(services = doubles()) {
     },
   };
   return {
-    ...createApp(config, { services, identityProvider: provider, serveFrontend: false }),
+    ...createApp(
+      { ...config, rootDir: resolve(import.meta.dirname, '..') },
+      { services, identityProvider: provider, serveFrontend: false },
+    ),
     services,
   };
 }

@@ -7,10 +7,10 @@ import {
 } from '../apps/backend/dist/secrets.js';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { resolve } from 'node:path';
-import { configurationLayers } from './config-fixture.mjs';
+import { configurationLayers, configurationFixture } from './config-fixture.mjs';
 
-test('runtime Dinahosting: rutas compuestas con secretos se resuelven desde homeDir', async () => {
-  const rootDir = resolve(import.meta.dirname, '..');
+test('runtime Dinahosting: rutas compuestas con secretos se resuelven desde homeDir', async (t) => {
+  const rootDir = await configurationFixture(t);
   const homeDir = resolve(rootDir, 'fixture-passenger-home');
   const config = loadConfig({
     rootDir,

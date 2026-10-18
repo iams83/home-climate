@@ -29,6 +29,28 @@
     ><button @click="{{logout}}" ?hidden="{{anonymous}}" ?disabled="{{busy}}">Cerrar sesión</button>
   </section>
   <div ?hidden="{{anonymous}}">
+    <section aria-labelledby="echo-heading">
+      <h2 id="echo-heading">WebSocket · eco del servidor</h2>
+      <p>Envía un mensaje y comprueba su respuesta. Los mensajes no se guardan.</p>
+      <p role="status" aria-live="polite">{{echoStatus}}</p>
+      <button class="secondary" @click="{{reconnectEcho}}" ?hidden="{{echoRetryHidden}}">
+        Volver a conectar
+      </button>
+      <form @submit="{{sendEcho}}">
+        <label for="echo-message">Mensaje</label>
+        <input
+          id="echo-message"
+          type="text"
+          maxlength="1000"
+          .value="{{echoMessage}}"
+          @input="{{echoInput}}"
+          ?disabled="{{echoDisabled}}"
+        />
+        <button type="submit" ?disabled="{{echoSendDisabled}}">Enviar</button>
+      </form>
+      <label for="echo-response">Respuesta del servidor</label>
+      <textarea id="echo-response" readonly .value="{{echoResponse}}" aria-live="polite"></textarea>
+    </section>
     <section ?hidden="{{noteHidden}}">
       <h2>NoSQL · dato privado</h2>
       <p role="status" aria-live="polite">{{noteStatus}}</p>

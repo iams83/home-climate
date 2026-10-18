@@ -38,7 +38,12 @@ export async function createApplication(
   let product: Awaited<ReturnType<typeof prepareProduct>> | undefined;
   try {
     product = await prepareProduct(config, services, options.product);
-    const app = createApp(config, { ...options.appOptions, services, routes: product.routes });
+    const app = createApp(config, {
+      ...options.appOptions,
+      services,
+      routes: product.routes,
+      transports: product.transports,
+    });
     let closing: Promise<void> | undefined;
     return {
       ...app,
@@ -46,6 +51,7 @@ export async function createApplication(
       close: () =>
         (closing ??= (async () => {
           try {
+            app.closeTransports();
             await product!.close();
           } finally {
             await services.repository.close();

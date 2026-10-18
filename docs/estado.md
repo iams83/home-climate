@@ -24,13 +24,17 @@ Node **24.19.0**, npm **11.17.0**, sin perfiles privados y con SQL externo desac
 
 | Comprobación            | Resultado                                                                                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Aplicación y launcher   | **292 correctas en dev y en main**; una integración SQL real omitida en cada entorno.                                                                              |
+| Aplicación y launcher   | **302 correctas en dev y en main**; una integración SQL real omitida en cada entorno.                                                                              |
 | TypeScript del launcher | Correcto.                                                                                                                                                          |
 | Passenger y planes      | **76 regresiones correctas**: reinstalación retira solo el bloqueo global generado por Desinstalación; conserva reglas propias, protección privada e idempotencia. |
 | Recursos opcionales     | Configuración/snapshot, runtime, health, UI y smoke con `provider: none` correctos; sin accesos a recursos desactivados ni fallback en memoria.                    |
 | Infraestructura         | **11 correctas**, incluidas combinaciones opcionales en dev/main; cuatro stacks sintetizados.                                                                      |
 | Empaquetado             | **8 correctas en dev y en main**, incluido Lambda sin base de datos, ficheros ni Cognito, sin llamadas AWS.                                                        |
 | Documentación           | Enlaces y anclajes locales, formato y comandos contrastados con las fuentes.                                                                                       |
+
+Transportes Node incorporados a la API pública mayor 1 y demo de eco WebSocket comprobados en dev/main: raíz/subcarpeta, sesión y Origin, revalidación por mensaje y periódica, revocación, tamaño/binario, aislamiento entre conexiones, reconexión y descarte de respuestas tardías. El fork generado incluye su propio eco; el proxy Vite transporta upgrade y conserva Origin externo. SSE cancela su productor al revocar sesión o cerrar la aplicación. La caché de credenciales máquina comparte lecturas, caduca en un segundo y falla sin reutilizar valores vencidos.
+
+El paquete Passenger simulado devuelve el eco sobre un socket real; las dos regresiones Lambda HTTP siguen ejecutándose. La comprobación de rechazo AWS para productos exclusivamente Node se omite en la plantilla, que admite AWS. Los controles de Lit se comprobaron también en un DOM de prueba con dependencias de Argos: campo editable, envío por formulario, respuesta de solo lectura y texto escapado. Esto no acredita un navegador con Google real ni el proxy público de Dinahosting; queda pendiente ejecutar allí el [checklist WebSocket](deployment/dinahosting.md#aceptación-y-recuperación).
 
 Cobertura relevante:
 

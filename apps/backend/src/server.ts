@@ -64,6 +64,7 @@ export async function startServer(
       globalThis.PhusionPassenger?.configure({ autoInstall: false }),
     );
     const server = createServer(getRequestListener(application.app.fetch));
+    application.attachTransports(server);
     server.requestTimeout = 30000;
     server.headersTimeout = 15000;
     server.once('close', () => {

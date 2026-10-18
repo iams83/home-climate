@@ -170,6 +170,12 @@ Completar login, nota, fichero y HMAC, reiniciar y comprobar persistencia, logou
 
 Para recuperar, mantener Passenger detenido y restaurar juntos paquete, snapshot, sobre cifrado y `passenger-key.json` de la misma generación, además de su selección en `.htaccess`; reiniciar y ejecutar smoke con la revisión restaurada. El launcher publica desde el checkout actual; restaurar una copia anterior requiere un cliente SFTP externo. Las generaciones anteriores solo permanecen en el servidor hasta la [limpieza final de Actualización](#limpieza-de-runtimes-tras-actualizar); la recuperación posterior necesita una copia externa. No hay migración de datos entre proveedores.
 
+## WebSocket y SSE
+
+La demo permite comprobar el eco en `<apiBase>/product/echo/ws` después de iniciar sesión. El navegador usa `wss:` bajo HTTPS y la cookie de la web; no necesita otro secreto. El paquete incluye el manejador Node de upgrade, pero la publicación real exige que el proxy del plan transmita WebSocket y mantenga conexiones abiertas. Para productos con SSE, comprueba también que los eventos llegan sin buffering.
+
+La [guía de Passenger para Apache](https://www.phusionpassenger.com/library/config/apache/tuning_sse_and_websockets/) advierte de problemas con esta integración y recomienda Nginx o Standalone con proxy Apache. La [guía Node de Dinahosting](https://dinahosting.com/ayuda/como-creo-una-aplicacion-con-node-js/) describe Passenger; no acredita estas funciones para un plan concreto. Confirma su soporte con el hosting y ejecuta el eco en el dominio publicado. Las pruebas automatizadas de Passenger simulado no verifican ese proxy real.
+
 ## Desinstalación
 
 El plan añade **Bloquear acceso HTTP** después de conectar y antes de enumerar. Sustituye por completo el `.htaccess` raíz por `Require all denied`, una regla `RewriteRule ^ - [F,END]` y `ErrorDocument 403 default`; no conserva las directivas anteriores. Verifica el reemplazo atómico, el contenido y los permisos 0644. El inventario posterior incluye el archivo nuevo. Antes de borrar se comprueba de nuevo que el bloqueo no haya cambiado; omitir el paso no acredita la protección. El efecto HTTP real depende de que Apache aplique `.htaccess`; mantener Passenger detenido y las copias fuera del destino.

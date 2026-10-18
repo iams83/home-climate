@@ -27,9 +27,12 @@ import { AuthProviderError } from './auth-errors.js';
 import type { FailureReporter } from './provider-diagnostics.js';
 import { createHealthCheck } from './health.js';
 import { registerDemo } from '@web-template-project/demo/backend';
+import { createDemoEcho } from '@web-template-project/demo/echo';
 import { isProductHttpError } from '@web-template-project/extension-api/backend';
 import { mountExtensionRoutes, routeRegistry, type ExtensionRoute } from './extension-routes.js';
 import { swaggerHtml, swaggerInitializer, swaggerAsset } from './swagger.js';
+import type { ProductTransport } from '@web-template-project/extension-api/backend';
+import { productTransports } from './product-transports.js';
 
 type Session = { identity: Identity; csrfToken: string };
 type Variables = { session?: Session; sessionKey?: string };
@@ -63,6 +66,7 @@ export function createApp(
     frontendDir?: string;
     revision?: string;
     routes?: ExtensionRoute[];
+    transports?: ProductTransport[];
     reportAuthFailure?: FailureReporter;
     reportHealthFailure?: FailureReporter;
   } = {},
@@ -128,6 +132,19 @@ export function createApp(
       onError: (c) => c.json({ error: { code: 'BODY_TOO_LARGE' } }, 413),
     }),
   );
+  const demoEcho =
+    config.demo.enabled && provider && config.deployment.destination !== 'aws'
+      ? createDemoEcho()
+      : undefined;
+  const transportRuntime = productTransports(config, services, [
+    ...(options.transports ?? []),
+    ...(demoEcho ? [demoEcho.transport] : []),
+  ]);
+  for (const { prefix } of transportRuntime.entries) {
+    const handle = async (c: Context) => transportRuntime.fetch(c.req.raw);
+    app.all(prefix, handle);
+    app.all(prefix + '/*', handle);
+  }
   app.use(`${api}/*`, async (c, next) => {
     const usesSession =
       [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
@@ -416,5 +433,18 @@ export function createApp(
     }
     return c.json({ error: { code: 'PROVIDER_UNAVAILABLE' } }, 503);
   });
-  return { app, services, close: () => services.repository.close() };
+  return {
+    app,
+    services,
+    attachTransports: transportRuntime.attach,
+    closeTransports: () => {
+      transportRuntime.close();
+      demoEcho?.close();
+    },
+    close: async () => {
+      transportRuntime.close();
+      demoEcho?.close();
+      await services.repository.close();
+    },
+  };
 }

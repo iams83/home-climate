@@ -92,6 +92,7 @@ MySQL/MariaDB utiliza transacciones InnoDB: actualización con condición de rev
 | GET/PUT `/product/note`                 | Texto privado por usuario con revisión condicional                 | Sesión; escritura con Origin/CSRF         |
 | GET/PUT/DELETE `/product/file`          | Fichero de texto privado por usuario                               | Sesión; escritura/borrado con Origin/CSRF |
 | POST `/product/secret`                  | Prueba HMAC con `demo.signingKey`, sin devolver el secreto         | Sesión + Origin/CSRF                      |
+| WS `/product/echo/ws`                   | Eco de texto de la demo, solo Local/Dinahosting                    | Sesión + Origin; revalidación por mensaje |
 | GET `/openapi.json`, GET `/docs`        | Contrato OpenAPI 3.1 y Swagger UI                                  | Público                                   |
 
 Swagger describe hello, health, autenticación y demo; config sigue siendo una ruta auxiliar fuera del documento OpenAPI. Sus CSS/JS se sirven desde la aplicación y se incluyen en ambos paquetes. «Try it out» utiliza la cookie de la web y obtiene el CSRF actual antes de escribir; hay que iniciar sesión previamente.
@@ -101,6 +102,8 @@ Los errores API son JSON con código. Swagger y sus assets son rutas HTML/estát
 JSON malformado devuelve 400 y un cuerpo demasiado grande devuelve 413. Hello, config, OpenAPI y Swagger no consultan la sesión ni sus proveedores aunque llegue una cookie; la sesión se carga en las rutas de autenticación que la necesitan y en la demo. Health consulta los recursos de forma independiente, sin sesión ni inicio de login.
 
 La UI carga nota y fichero de forma independiente y conserva cada respuesta correcta aunque falle la otra. Cada recurso mantiene su edición, guardado y borrado bloqueados hasta completar una lectura válida, y ofrece reintentar si falla. Un fichero vacío recibido correctamente sí se puede editar; una lectura fallida no se interpreta como contenido vacío. Las respuestas pendientes no restauran datos privados después del logout.
+
+El eco WebSocket añade un campo de escritura, Enviar/Enter, estado/reconexión y un cuadro de respuesta de solo lectura. Solo muestra mensajes recibidos del servidor; no persiste ni difunde mensajes. Se cierra al desmontar la vista o cerrar sesión y descarta eventos tardíos. AWS mantiene la demo HTTP e indica que esta prueba requiere Node. El handshake no pertenece al documento OpenAPI HTTP; [transportes Node](forks.md#transportes-node-http-sse-y-websocket) define su contrato y seguridad.
 
 El contrato de `GET <apiBase>/health` está en [health.ts](../apps/backend/src/health.ts) y el esquema compartido. Devuelve `DISABLED` sin consultar servicios desactivados, 200 si todos los recursos habilitados responden `OK`, o 503 con el mismo JSON si alguno devuelve `ERROR`:
 
@@ -154,6 +157,8 @@ La API pública de [extension-api](../packages/extension-api/package.json) tiene
 [createApplication](../apps/backend/src/application.ts) compone Node/Passenger y Lambda: configura proveedores, prepara el producto y crea HTTP. Los recursos se registran al adquirirse y se liberan en orden inverso ante fallo. El cierre es idempotente y cierra el repositorio compartido aunque falle un cierre propio. Lambda comparte la inicialización y permite reintentar si falla.
 
 Las rutas relativas a `/product` declaran método, acceso y esquemas. Solo GET puede ser público; todas las rutas privadas cargan sesión y las escrituras conservan Origin/CSRF y límites JSON. El producto autoriza sus recursos con el principal validado `issuer + subject`. Las respuestas se validan y documentan en OpenAPI. El producto no recibe el router raíz, las sesiones ni el cierre del repositorio compartido; las rutas técnicas y el fallback pertenecen al núcleo. Los puertos de documentos conservan revisión, caducidad y consumo atómico; consultas o transacciones adicionales requieren adaptadores propios.
+
+La API mayor 1 incorpora de forma aditiva `runtime` y transportes Node de HTTP/SSE/WebSocket bajo un prefijo propio del producto. La sesión, Origin/CSRF, revalidación y credenciales máquina opcionales quedan en el núcleo; el producto autoriza y define el protocolo. Lambda rechaza esos transportes. Los [paquetes compartidos y aplicaciones locales](forks.md#paquetes-compartidos-y-aplicaciones-locales) permiten conservar herramientas independientes sin incorporarlas al runtime publicado.
 
 `PlatformClient` mantiene cookies del mismo origen y CSRF sin exponer el token en su estado público. Logout y 401 invalidan respuestas anteriores y hacen que el host reemplace el árbol. Las cachés externas deben atender al mismo cambio. El [arranque del navegador](../apps/frontend/src/browser-runtime.ts) configura Zod sin JIT antes de los esquemas y mantiene `script-src 'self'`. La [guía de frontend](forks.md#usar-frontend-y-configuración) explica la inicialización de propiedades Lit.
 

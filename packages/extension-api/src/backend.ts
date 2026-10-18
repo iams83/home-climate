@@ -1,5 +1,26 @@
 import type { z } from 'zod';
 import type { ServiceCapabilities } from '@web-template-project/contracts';
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+export type TransportIdentity = {
+  principal?: Principal;
+  machine: boolean;
+  revalidate?: () => Promise<void>;
+};
+/** Node-only streaming protocols, confined to /api/product/<path>. */
+export type ProductTransport = {
+  path: string;
+  /** Omit to accept browser sessions only. Bearer credentials never accept Origin. */
+  secretAlias?: string;
+  authorize(identity: TransportIdentity): void | Promise<void>;
+  fetch(request: Request, identity: TransportIdentity): Response | Promise<Response>;
+  upgrade?(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    identity: TransportIdentity,
+  ): void;
+};
 export type RecordValue<T> = { value: T; revision: number; expiresAt?: number };
 export interface DocumentStore {
   get<T>(key: string): Promise<RecordValue<T> | undefined>;
@@ -42,6 +63,13 @@ export interface RouteRegistry {
   ): void;
 }
 export type ProductBackendContext = {
+  runtime: {
+    rootDir: string;
+    homeDir: string;
+    apiBase: string;
+    origin: string;
+    destination: string;
+  };
   capabilities: ServiceCapabilities;
   routes: RouteRegistry;
   documents: DocumentStore;
@@ -56,8 +84,8 @@ export type ProductBackend = (
   context: ProductBackendContext,
 ) =>
   | void
-  | { dispose?: () => void | Promise<void> }
-  | Promise<void | { dispose?: () => void | Promise<void> }>;
+  | { dispose?: () => void | Promise<void>; transports?: ProductTransport[] }
+  | Promise<void | { dispose?: () => void | Promise<void>; transports?: ProductTransport[] }>;
 const httpError = Symbol.for('web-template.http-error');
 export class ProductHttpError extends Error {
   readonly [httpError] = true;

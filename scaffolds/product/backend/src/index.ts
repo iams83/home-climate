@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ProductBackend } from '@web-template-project/extension-api/backend';
 import { greetingSchema } from '@project/contracts';
 import { registerDemo } from './demo.js';
+import { createDemoEcho } from './echo.js';
 export const createProductBackend: ProductBackend = ({
   routes,
   configuration,
@@ -11,6 +12,8 @@ export const createProductBackend: ProductBackend = ({
   project,
   environment,
   capabilities,
+  runtime,
+  onDispose,
 }) => {
   registerDemo(routes, {
     documents,
@@ -41,4 +44,9 @@ export const createProductBackend: ProductBackend = ({
       },
       ({ principal }) => ({ issuer: principal!.issuer, subject: principal!.subject }),
     );
+  if (capabilities.auth && runtime.destination !== 'aws') {
+    const echo = createDemoEcho();
+    onDispose(echo.close);
+    return { transports: [echo.transport] };
+  }
 };
