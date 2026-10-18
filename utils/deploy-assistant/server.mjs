@@ -24,6 +24,7 @@ import { bundleConfigurationPreview } from './browser-assets.mjs';
 import { generationPaths } from './local-runtime-generation.mjs';
 import { digest } from './yaml-files.mjs';
 import { dirtyGitWarning } from './git-clean-check.mjs';
+import { checkAwsPrerequisite } from './aws-preflight.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -340,6 +341,22 @@ export function createAssistantServer(options = {}) {
         git.idle();
         if (runtimeConfiguration.activity().busy)
           throw new LocalError('Espera a que termine el guardado de configuración.');
+        if (path === '/api/aws/check') {
+          fields(body, ['context', 'step']);
+          const state = await git.check(body.context);
+          const result = await checkAwsPrerequisite({
+            root,
+            state,
+            step: body.step,
+            effective: runtimeConfiguration.effective,
+            profile: () => runtimeConfiguration.profile('aws', state.environment),
+            env: options.env,
+            execute: options.awsExecute,
+          });
+          await git.check(body.context);
+          json(200, { ...result, context: state.context, environment: state.environment });
+          return;
+        }
         if (path === '/api/deployment/git-check') {
           fields(body, ['context', 'confirmation']);
           if (body.confirmation !== undefined && body.confirmation !== 'confirmed')

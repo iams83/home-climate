@@ -868,11 +868,41 @@ export function loadAwsDeployment(options: LoadOptions = {}) {
     throw new Error('publicUrl no coincide con el subdominio de proyecto y entorno configurado');
   const providers = z
     .object({
+      secrets: z.object({ provider: z.string(), secretId: nonempty.optional() }),
       database: z.object({ provider: z.enum(['none', 'nedb', 'mysql', 'dynamodb']) }),
       files: z.object({ provider: z.enum(['none', 'local', 's3']) }),
       auth: z.object({ provider: z.enum(['none', 'google', 'cognito']) }),
     })
     .parse(c.raw.services);
+  if (
+    resolveReferences(providers.secrets.provider, c.context, false, 'services.secrets.provider') ===
+    'aws-secrets-manager'
+  ) {
+    const expectedName = `${c.project.name}-${c.environment}-secrets`;
+    // Validate against the resource CDK will create, even before a real catalog exists.
+    // The editor's tentative catalog must not determine the deployment permission scope.
+    const secretId = resolveReferences(
+      providers.secrets.secretId,
+      {
+        ...c.context,
+        resources: { ...(c.context.resources as Map), secrets: { application: expectedName } },
+      },
+      false,
+      'services.secrets.secretId',
+    );
+    const arnPrefix = `arn:aws:secretsmanager:${aws.region}:${aws.accountId}:secret:${expectedName}-`;
+    if (
+      secretId !== expectedName &&
+      !(
+        typeof secretId === 'string' &&
+        secretId.startsWith(arnPrefix) &&
+        /^[A-Za-z0-9]{6}$/.test(secretId.slice(arnPrefix.length))
+      )
+    )
+      throw new Error(
+        'Configuración inválida: services.secrets.secretId: el secreto no coincide con el recurso y los permisos CDK del proyecto/entorno. Usa ${resources.secrets.application}; un secreto externo requiere adaptar la infraestructura y los permisos.',
+      );
+  }
   if (providers.database.provider === 'none' && providers.auth.provider !== 'none')
     throw new Error(
       'El login necesita base de datos para sesiones y estado OAuth; configura services.auth.provider: none o habilita database',

@@ -191,6 +191,60 @@ test('AWS: resuelve referencias de configuración al validar dominio y callbacks
   ]);
 });
 
+test('AWS: el secreto debe coincidir con el recurso y los permisos CDK en dev/main', () => {
+  for (const environment of ['dev', 'main']) {
+    const expectedName = `web-template-project-${environment}-secrets`;
+    const arn = `arn:aws:secretsmanager:eu-west-1:000000000000:secret:${expectedName}-Ab12Cd`;
+    const privateFile = resolve(root, 'fixture-aws-secret-id.yaml');
+    const options = { rootDir: root, environment, env: {}, privateFile };
+    const load = (secretId, extra = {}) =>
+      loadAwsDeployment({
+        ...options,
+        ...extra,
+        layerContents: {
+          [privateFile]: `services:\n  secrets:\n    secretId: '${secretId}'\n`,
+        },
+      });
+    for (const secretId of [
+      '${resources.secrets.application}',
+      '${project.name}-${environment}-secrets',
+      '${config.project.name}-${deployment.environment}-secrets',
+      expectedName,
+      arn,
+    ]) {
+      assert.doesNotThrow(() => load(secretId));
+      assert.doesNotThrow(() =>
+        load(secretId, {
+          catalog: {
+            project: 'web-template-project',
+            environment,
+            destination: 'aws',
+            resources: { secrets: { application: 'tentative-preview-secrets' } },
+          },
+        }),
+      );
+    }
+    for (const secretId of [
+      'web-template-project/main/config',
+      `web-template-project-${environment === 'dev' ? 'main' : 'dev'}-secrets`,
+      'another-project-dev-secrets',
+      arn.replace('eu-west-1', 'us-east-1'),
+      arn.replace('000000000000', '111122223333'),
+      arn.slice(0, -1),
+      arn + 'extra',
+    ])
+      assert.throws(
+        () => load(secretId),
+        (error) => {
+          assert.match(error.message, /services\.secrets\.secretId:.*permisos CDK/);
+          assert.ok(error.message.includes('${resources.secrets.application}'));
+          assert.ok(!error.message.includes(secretId));
+          return true;
+        },
+      );
+  }
+});
+
 test('config.*: cadenas, valores finales, números y booleanos conservan sus tipos', () => {
   const config = {
     a: '${config.b}/files',

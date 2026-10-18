@@ -49,9 +49,10 @@ import {
 
 type Destination = 'local' | 'dinahosting' | 'aws';
 type View = 'process' | 'config' | 'secrets' | 'history';
-type Process = 'test' | 'install' | 'update';
+type Process = 'test' | 'install' | 'update' | 'remove';
 type Step = {
   id?: string;
+  implemented?: boolean;
   title: string;
   description: string;
   command: string;
@@ -106,7 +107,12 @@ const viewLabels = {
   secrets: 'Secretos',
   history: 'Historial',
 };
-const processLabels = { test: 'Test', install: 'Aprovisionamiento', update: 'Actualización' };
+const processLabels = {
+  test: 'Test',
+  install: 'Aprovisionamiento',
+  update: 'Actualización',
+  remove: 'Desmantelamiento',
+};
 const state = {
   section: (location.hash === '#secrets' ? 'secrets' : 'deployments') as 'deployments' | 'secrets',
   destination: 'local' as Destination,
@@ -117,29 +123,17 @@ const state = {
   terminalOpen: true,
   running: false,
 };
+let awsError = '';
+const awsSummaries = new Map<string, Record<string, string>>();
+const awsIdentities = new Map<string, Record<string, string>>();
+const awsSources = new Map<string, Record<string, string>>();
 const completed = new Map<string, Set<number>>();
 const skipped = new Map<string, Set<number>>();
 
 const history: { target: string; step: string; time: string; skipped?: boolean; real?: boolean }[] =
   [];
 let gitConfirmation: { context: string; csrf: string; key: string; skip: boolean } | undefined;
-const logs: Log[] = [
-  {
-    time: '10:42:01',
-    text: '[DEMO] Asistente listo. Escenario: Dinahosting / desarrollo.',
-    kind: 'accent',
-  },
-  {
-    time: '10:42:02',
-    text: '[DEMO] Requisitos de ejemplo: Node 24 · Passenger · MariaDB.',
-    kind: 'success',
-  },
-  {
-    time: '10:42:03',
-    text: '[DEMO] Configuración de ejemplo preparada. Siguiente: construir el paquete.',
-    kind: '',
-  },
-];
+const logs: Log[] = [];
 let executionId = 0;
 let toastTimeout: ReturnType<typeof setTimeout>;
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -152,9 +146,6 @@ function target() {
     id: env,
     name: env === 'main' ? 'Producción' : 'Desarrollo',
     branch: env,
-    url: env === 'main' ? 'https://mi-proyecto.example' : 'https://mi-proyecto-dev.example',
-    path: 'mi-proyecto-' + env + ' · eu-west-1',
-    database: 'mi-proyecto-' + env + '-documents',
   };
 }
 function tone(branch: string) {
@@ -173,152 +164,185 @@ function omitted() {
   if (!skipped.has(key)) skipped.set(key, new Set());
   return skipped.get(key)!;
 }
-const awsOperations: Record<string, string[]> = {
-  'Comprobar que Git está limpio': [
-    'Consultar Git local: rama, revisión, cambios preparados, sin preparar y no versionados; exigir consentimiento vigente si hay cambios. Esta comprobación sí se ejecuta.',
-  ],
-  'Validar la configuración': [
-    'Recorrido simulado: componer YAML público, montaje, YAML privado seleccionado y catálogo AWS; resolver referencias y comprobar esquema y pertenencia al proyecto/entorno.',
-  ],
-  'Ejecutar las pruebas': [
-    'Recorrido simulado: comprobar TypeScript del launcher y ejecutar aplicación, infraestructura y release con identidad de build fija.',
-    'Salidas previstas de esos comandos: packages/*/dist, apps/*/dist, infra/dist, .generated y release/node y release/aws. Las suites utilizan fixtures; no acreditan AWS real.',
-  ],
-  'Comprobar la publicación': [
-    'Recorrido simulado: consultar hello, health, sesión pública y errores API; contrastar proyecto/entorno/revisión y descargar HTML, scripts y CSS del mismo origen.',
-  ],
-  'Aceptar el flujo funcional': [
-    'Recorrido simulado: comprobar manualmente Cognito, nota, fichero, HMAC y persistencia, logout/nuevo login y separación dev/main.',
-  ],
-  'Comprobar la cuenta': [
-    'Recorrido simulado: consultar STS con el perfil elegido; contrastar cuenta y región con YAML, zona Route 53 y toolkit CDK regional y de us-east-1.',
-    'No se generan archivos ni se consultan credenciales AWS desde este escenario.',
-  ],
-  'Revisar pruebas y síntesis': [
-    'Recorrido simulado: npm run check compila y prueba aplicación, infraestructura y paquetes Node/Lambda.',
-    'npm run aws:synth generaría infra/dist y templates/manifest de cuatro stacks en .generated/<entorno>/aws/all. Revisar recursos, nombres, IAM y retención antes de desplegar.',
-  ],
-  'Crear la plataforma': [
-    'Recorrido simulado: npm run aws:platform sintetizaría en .generated/<entorno>/aws/platform y desplegaría el stack platform mediante CloudFormation.',
-    'Crearía los recursos de pipeline, proyectos CodeBuild, repositorios ECR y conexión Git propios del proyecto/entorno; una plataforma activa puede iniciar su pipeline.',
-  ],
-  'Preparar la actualización': [
-    'Recorrido simulado: revisar cambios de plataforma, IAM y toolsVersion; seleccionar el commit y la rama remota dev/main que iniciarán la publicación.',
-  ],
-  'Autorizar la conexión Git': [
-    'Recorrido simulado: autorizar el repositorio en CodeConnections y comprobar estado AVAILABLE y rama remota existente; tarea del panel AWS.',
-  ],
-  'Seguir el pipeline': [
-    'Recorrido simulado: Source obtiene el commit; Tools construye/verifica herramientas y ECR; Foundation despliega datos, identidad y certificado y exporta ResourceCatalog.',
-    'Application ejecuta check, construye imagen/backend y frontend y escribe build-metadata.json con el mismo SHA. Foundation guarda .generated/<entorno>/aws/resources.json.',
-    'Publish contrasta metadata/outputs, despliega Lambda con catálogo y configuración, sincroniza release/node/apps/frontend/dist al bucket web con borrado de sobrantes, espera invalidación CloudFront y ejecuta smoke.',
-  ],
-  'Comprobar y aceptar': [
-    'Recorrido simulado: comprobar DNS/TLS, identidad exacta y assets con smoke; aceptar manualmente Cognito, nota, fichero, HMAC, persistencia y aislamiento.',
-  ],
-};
-function step(
-  title: string,
-  description: string,
-  command: string,
-  checks: string[],
-  manual = false,
-): Step {
-  return { title, description, command, checks, manual, operations: awsOperations[title] };
-}
 function steps(): Step[] {
-  const t = target();
+  const item = (
+    id: string,
+    title: string,
+    description: string,
+    command: string,
+    implemented = false,
+    manual = false,
+  ): Step => ({
+    id,
+    title,
+    description,
+    command,
+    implemented,
+    manual,
+    checks: [],
+    operations: [description],
+  });
+  const configuration = item(
+    'configuration',
+    'Validar la configuración AWS',
+    'Componer las capas guardadas, validar referencias, secreto, dominio y entorno, y detectar marcadores de cuenta, DNS y repositorio. No necesita catálogo real ni consulta AWS.',
+    'Validación compartida con CDK y el editor YAML',
+    true,
+  );
+  const dependencies = item(
+    'dependencies',
+    'Comprobar herramientas locales',
+    'Comprobar Node, npm, Git, AWS CLI v2, lockfile y dependencias instaladas. Solo consulta versiones locales; no abre una sesión AWS.',
+    'Node · npm · Git --version · aws --version · CDK',
+    true,
+  );
+  const identity = item(
+    'identity',
+    'Comprobar la identidad AWS',
+    'Consultar STS con el perfil seleccionado y contrastar la cuenta esperada. Si la sesión ha caducado, guiar su renovación privada.',
+    'AWS STS · GetCallerIdentity',
+    true,
+  );
+  const bootstrap = item(
+    'bootstrap',
+    'Comprobar DNS y bootstrap CDK',
+    'Verificar la zona Route 53 y el toolkit compartido en la región configurada y us-east-1. Indicar la preparación de cuenta necesaria si faltan.',
+    'Route 53 · CDKToolkit regional y us-east-1',
+  );
+  const smoke = item(
+    'smoke',
+    'Comprobar la publicación',
+    'Contrastar HTTPS, proyecto, entorno, SHA publicado y assets del frontend y backend en la URL real.',
+    'Smoke de la revisión publicada',
+  );
+  const accept = item(
+    'accept',
+    'Aceptar el flujo funcional',
+    'Comprobar manualmente los servicios habilitados, persistencia y recuperación. Los servicios desactivados quedan fuera de esta aceptación.',
+    'Verificación funcional con servicios reales',
+    false,
+    true,
+  );
+  const base = [configuration, dependencies, identity];
   if (state.process === 'test')
     return [
-      step(
-        'Validar la configuración',
-        'Revisa las capas del perfil y los campos obligatorios antes de continuar.',
-        'npm run config:check',
-        ['Perfil seleccionado', 'Rutas y referencias coherentes'],
+      ...base,
+      bootstrap,
+      item(
+        'published',
+        'Identificar la revisión publicada',
+        'Consultar la publicación existente y su SHA esperado sin iniciar builds ni pipelines.',
+        'CloudFormation · CodePipeline · SHA publicado',
       ),
-      step(
-        'Ejecutar las pruebas',
-        'Verifica aplicación, infraestructura y empaquetado. Las simulaciones no acreditan un despliegue real.',
-        'npm run check',
-        ['Identidad de build fijada', 'Dependencias disponibles'],
-      ),
-      step(
-        'Comprobar la publicación',
-        'Contrasta proyecto, revisión y assets de frontend/backend en la URL seleccionada.',
-        `npm run smoke -- ${t.url}`,
-        ['URL de destino definida', 'Revisión esperada disponible'],
-      ),
-      step(
-        'Aceptar el flujo funcional',
-        'Abre la aplicación y comprueba login, nota, fichero, HMAC y persistencia tras reinicio.',
-        'Login → nota → fichero → HMAC → reinicio',
-        ['Login con el proveedor real', 'Datos recuperados tras reinicio'],
-        true,
-      ),
+      smoke,
+      accept,
     ];
-  if (state.destination === 'aws')
+  if (state.process === 'remove')
     return [
-      {
-        ...step(
-          'Comprobar que Git está limpio',
-          'Comprueba si hay cambios preparados, sin preparar o archivos no versionados. Si Git tiene cambios, la versión del programa que se va a desplegar podría no ser trazable. Confirma si quieres continuar.',
-          'git status --porcelain --untracked-files=normal',
-          ['Estado Git local actual', 'Confirmación si hay cambios'],
-        ),
-        id: 'git-clean',
-      },
-      step(
-        'Comprobar la cuenta',
-        'Comprueba la identidad del perfil AWS, región, zona DNS y toolkit en las dos regiones necesarias.',
-        'aws sts get-caller-identity --profile mi-proyecto',
-        ['Cuenta esperada: 000000000000 (ejemplo)', 'Toolkit regional y us-east-1'],
+      ...base,
+      item(
+        'inventory',
+        'Inventariar recursos y retención',
+        'Enumerar recursos propios de este entorno y dependencias compartidas. Preparar un plan para conservar datos o eliminarlos.',
+        'Inventario por proyecto, cuenta y entorno',
       ),
-      step(
-        'Revisar pruebas y síntesis',
-        'Revisa los cuatro stacks de este entorno. Una síntesis no crea recursos ni acredita permisos efectivos.',
-        'npm run check && npm run aws:synth',
-        ['Configuración AWS versionada', 'Commit preparado para la rama de destino'],
-      ),
-      ...(state.process === 'install'
-        ? [
-            step(
-              'Crear la plataforma',
-              'Crea la plataforma del entorno. Esta operación puede iniciar el pipeline.',
-              'npm run aws:platform',
-              ['Cuenta y región confirmadas', 'Entorno seleccionado correctamente'],
-            ),
-          ]
-        : [
-            step(
-              'Preparar la actualización',
-              'Revisa si cambian plataforma, permisos o herramientas antes de publicar el commit.',
-              'Revisar cambios de platform / IAM / toolsVersion',
-              ['Commit destinado a esta rama', 'Plataforma compatible'],
-              true,
-            ),
-          ]),
-      step(
-        'Autorizar la conexión Git',
-        'Comprueba que CodeConnections tiene acceso al repositorio y estado AVAILABLE.',
-        'AWS Console → CodeConnections → AVAILABLE',
-        ['Repositorio autorizado', 'Rama de origen existente'],
+      item(
+        'stop',
+        'Detener las publicaciones',
+        'Revisar y confirmar el inventario, desactivar disparadores y esperar las ejecuciones activas antes de retirar recursos.',
+        'CodePipeline · Stop and wait',
+        false,
         true,
       ),
-      step(
-        'Seguir el pipeline',
-        'Sigue la ejecución y su SHA: Source → Tools → Foundation → Application → Publish.',
-        `CodePipeline · mi-proyecto-${t.branch}`,
-        ['Ejecución remota identificada', 'Imagen y frontend del mismo SHA'],
+      item(
+        'remove-application',
+        'Retirar la aplicación',
+        'Retirar application y esperar la eliminación de distribución, API, Lambda y DNS propios.',
+        'CloudFormation · application',
       ),
-      step(
-        'Comprobar y aceptar',
-        'Comprueba DNS, HTTPS, smoke, Cognito, datos, ficheros y HMAC.',
-        `npm run smoke -- ${t.url}`,
-        ['Smoke de la revisión publicada', 'Flujo privado con servicios reales'],
-        true,
+      item(
+        'remove-foundation',
+        'Retirar recursos y plataforma',
+        'Retirar foundation, certificate y platform según el inventario aprobado, respetando recursos compartidos y la retención elegida.',
+        'CloudFormation · foundation, certificate y platform',
+      ),
+      item(
+        'verify-removal',
+        'Verificar la retirada',
+        'Enumerar recursos eliminados, conservados, pendientes y fallidos. No acreditar una retirada mientras haya operaciones activas.',
+        'Reconciliar el inventario final',
       ),
     ];
-  return [];
+  return [
+    item(
+      'git-clean',
+      'Comprobar que Git está limpio',
+      'Comprobar cambios preparados, sin preparar y no versionados. Si hay cambios, pedir consentimiento vigente antes de continuar.',
+      'git status --porcelain --untracked-files=normal',
+      true,
+    ),
+    ...base,
+    item(
+      'repository',
+      'Comprobar la rama remota',
+      'Verificar que el commit esperado está en la rama remota del entorno, sin confundir una rama auxiliar local con dev.',
+      'Git remoto · rama y SHA esperados',
+      true,
+    ),
+    bootstrap,
+    item(
+      'review',
+      'Revisar pruebas, síntesis y cambios',
+      'Ejecutar las suites, sintetizar los cuatro stacks y presentar su diff antes de modificar AWS.',
+      'npm run check · npm run aws:synth · CDK diff',
+    ),
+    item(
+      'platform',
+      state.process === 'install' ? 'Crear la plataforma' : 'Revisar y actualizar la plataforma',
+      'Crear o actualizar platform cuando corresponda. Esta operación modifica AWS y puede iniciar el pipeline.',
+      'npm run aws:platform',
+    ),
+    item(
+      'connection',
+      'Autorizar la conexión GitHub',
+      'Guiar la autorización externa de CodeConnections y esperar el estado AVAILABLE para el repositorio configurado.',
+      'AWS Console · CodeConnections',
+      false,
+      true,
+    ),
+    item(
+      'foundation',
+      'Seguir el pipeline hasta Foundation',
+      'Identificar la ejecución por SHA y seguir Source, Tools y Foundation hasta obtener recursos y certificado reales.',
+      'CodePipeline · Source → Tools → Foundation',
+    ),
+    item(
+      'catalog',
+      'Recoger el catálogo automáticamente',
+      'Obtener ResourceCatalog del stack foundation, comprobar pertenencia y asociarlo al entorno. El usuario no necesita copiarlo manualmente.',
+      'CloudFormation · ResourceCatalog',
+    ),
+    item(
+      'runtime',
+      'Preparar los secretos del runtime',
+      'Preparar una generación compatible de Secrets Manager, con referencias y versión fijadas, antes de autorizar Publish.',
+      'Secrets Manager · generación y versión',
+    ),
+    item(
+      'build',
+      'Seguir la construcción de la aplicación',
+      'Comprobar que la imagen Lambda, el frontend y build-metadata.json corresponden al mismo SHA.',
+      'CodePipeline · Application',
+    ),
+    item(
+      'publish',
+      'Seguir la publicación',
+      'Verificar la generación, desplegar application, sincronizar el frontend y esperar la invalidación de CloudFront.',
+      'CodePipeline · Publish',
+    ),
+    smoke,
+    accept,
+  ];
 }
 function toast(message: string) {
   const el = document.querySelector<HTMLDivElement>('#toast')!;
@@ -328,7 +352,7 @@ function toast(message: string) {
   toastTimeout = setTimeout(() => el.classList.remove('visible'), 4000);
 }
 function addLog(text: string, kind = '') {
-  logs.push({ time: new Date().toLocaleTimeString('es-ES'), text: `[DEMO] ${text}`, kind });
+  logs.push({ time: new Date().toLocaleTimeString('es-ES'), text, kind });
 }
 function navigate(destination: Destination, view: View = 'config') {
   executionId++;
@@ -346,49 +370,76 @@ function renderSidebar() {
   return `<aside class="sidebar"><div class="sidebar-heading">DESPLIEGUES<button data-action="about" aria-label="Información del asistente">${icon('more')}</button></div>
     <nav class="destination-list" aria-label="Entornos de despliegue">${(['local', 'dinahosting', 'aws'] as Destination[]).map((d) => `<button class="nav-item destination-item ${state.destination === d ? 'active' : ''}" data-destination="${d}" aria-current="${state.destination === d ? 'page' : 'false'}">${icon({ local: 'monitor', dinahosting: 'server', aws: 'cloud' }[d])}<span>${labels[d]}</span>${state.destination === d ? icon('chevron') : ''}</button>`).join('')}</nav>
     <div class="section-label">DETALLES DEL DESPLIEGUE</div><nav aria-label="Vistas del despliegue">${(['config', 'process', 'history'] as View[]).map((v) => `<button class="nav-item ${state.view === v ? 'active' : ''}" data-view="${v}">${icon({ process: 'play', config: 'settings', secrets: 'key', history: 'clock' }[v])}${viewLabels[v]}${v === 'secrets' && state.destination === 'aws' ? '<span class="count">3</span>' : ''}</button>`).join('')}</nav>
-    <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Configuración editable. Proceso y secretos AWS simulados.' : 'Local y Dinahosting ejecutan pasos reales. AWS permite configurar; su proceso sigue simulado.'}</div></aside>`;
+    <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Git, configuración, herramientas, identidad STS y rama remota reales. Aprovisionamiento AWS en desarrollo.' : 'Local y Dinahosting ejecutan pasos reales. AWS incorpora comprobaciones previas.'}</div></aside>`;
 }
 function renderHeading() {
   const context = deploymentContext(),
     env = context?.environment || 'dev';
-  return `<div class="target-strip"><div class="target-identity">${icon('cloud')}<div><strong>AWS · ${escapeHtml(env)}</strong><code>Configuración local · proceso simulado</code></div></div><button class="button quiet" data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context?.branch || '…')} → ${escapeHtml(env)}</button></div>`;
+  return `<div class="target-strip"><div class="target-identity">${icon('cloud')}<div><strong>AWS · ${escapeHtml(env)}</strong><code>Comprobaciones previas · aprovisionamiento en desarrollo</code></div></div><button class="button quiet" data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context?.branch || '…')} → ${escapeHtml(env)}</button></div>`;
 }
 function renderProcess() {
-  const t = target();
   const plan = steps();
-  state.step = Math.min(state.step, plan.length - 1);
+  state.step = Math.max(0, Math.min(state.step, plan.length - 1));
   const current = plan[state.step];
   if (!current) return '<div class="notice">No hay pasos disponibles para este proceso.</div>';
   const completedSteps = done();
-  const mismatch = state.destination === 'dinahosting' && t.branch !== state.branch;
   const earlierPending = plan.some((_, index) => index < state.step && !completedSteps.has(index));
-  const gitState = deploymentContext();
-  const gitCheck = current.id === 'git-clean';
-  const branchBadge =
-    state.destination === 'aws'
-      ? `<span class="badge accent">Pipeline ${escapeHtml(t.branch)}</span>`
-      : mismatch
-        ? '<span class="badge warn">No coincide</span>'
-        : '<span class="badge ok">Coincide</span>';
-  const checkRows = current.checks
-    .map((c) => {
-      const blocked = mismatch && c === 'Rama de origen coincide con el destino';
-      return `<div class="check-row ${blocked ? 'pending' : ''}">${icon(blocked ? 'info' : 'check')}${blocked ? 'La rama de origen no coincide con el destino' : escapeHtml(c)} <span class="badge">${gitCheck ? 'Git local' : 'demo'}</span></div>`;
-    })
-    .join('');
-  return `<div class="overview"><div class="overview-cell"><div class="meta-label">${icon('branch')}Origen local</div><div class="meta-value">${escapeHtml(gitState?.branch || state.branch)} ${branchBadge}</div></div><div class="overview-cell"><div class="meta-label">${icon('file')}${state.destination === 'aws' ? 'Estado del checkout local' : 'Revisión del paquete · ejemplo'}</div><div class="meta-value">${gitState ? (gitState.dirty ? 'Git con cambios' : 'Git limpio') : 'Git pendiente de comprobar'}</div></div><div class="overview-cell"><div class="meta-label">${icon('clock')}Última publicación · ejemplo</div><div class="meta-value">9f8e7d6 <span class="muted">ayer, 18:24</span></div></div></div>
-    ${mismatch ? `<div class="notice production">La rama local <strong>${escapeHtml(state.branch)}</strong> no coincide con <strong>${escapeHtml(t.branch)}</strong>. <button class="button quiet" data-action="branch">Cambiar escenario de rama</button></div>` : ''}
-    <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${plan.length} pasos</span></h2><div class="segmented" aria-label="Proceso">${(['test', 'install', 'update'] as Process[]).map((p) => `<button data-process="${p}" aria-pressed="${state.process === p}" class="${state.process === p ? 'active' : ''}">${processLabels[p]}</button>`).join('')}</div></div>
-    <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>ESCENARIO DEMO</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${omitted().has(i) ? 'skipped' : completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${omitted().has(i) ? icon('chevron') : completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${s.title}</strong><small>${omitted().has(i) ? (s.id === 'git-clean' ? 'Omitido · Git comprobado' : 'Omitido por el usuario · simulación') : completedSteps.has(i) ? (s.id === 'git-clean' ? 'Git comprobado' : 'Completado · simulado') : s.manual ? 'Tarea manual guiada' : 'Ejecución asistida'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Progreso simulado</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Progreso simulado"></progress><p><span>Se conserva durante esta sesión</span></p></div></section>
-    <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${current.manual ? 'warn' : 'accent'}">${current.manual ? 'MANUAL' : 'AUTOMÁTICO'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(state.step + 1).padStart(2, '0')} / ${String(plan.length).padStart(2, '0')}</div><h2>${current.title}</h2><p class="detail-description">${current.description}</p>${renderStepOperations(current.operations, escapeHtml, gitCheck ? undefined : 'Recorrido simulado: estas operaciones no se ejecutan desde el launcher.')}${checkRows}
-    <div class="command-block"><div class="command-label"><span>${current.manual ? 'Acción del usuario' : 'Comando / operación prevista'}</span><span>${current.id === 'git-clean' ? 'COMPROBACIÓN LOCAL REAL' : 'NO SE EJECUTA'}</span></div><code><span class="prompt">${current.manual ? '↗' : '$'}</span>${escapeHtml(current.command)}</code></div>
-    ${t.branch === 'main' ? '<div class="notice production">Destino de producción. En la versión funcional se confirmará esta instalación antes de publicar.</div>' : ''}
-    ${gitCheck ? '<div class="notice">Comprueba Git en el checkout local. Si tiene cambios, tendrás que confirmar antes de continuar.</div>' : earlierPending ? '<div class="notice">Completa los pasos anteriores del escenario para habilitar este paso.</div>' : current.manual ? '<div class="notice">En la versión funcional realizarás esta tarea en el panel o navegador y después confirmarás el resultado.</div>' : '<div class="notice">La maqueta muestra el recorrido. No inicia procesos, conexiones ni transferencias.</div>'}
-    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${state.running ? 'disabled' : ''}>${icon('chevron')}Ir al siguiente paso</button>` : ''}<button class="button ${completedSteps.has(state.step) ? 'quiet' : 'primary'} ${state.running ? 'running' : ''}" data-action="run" ${state.running || earlierPending || mismatch ? 'disabled' : ''}>${icon(state.running ? 'refresh' : current.manual ? 'check' : 'play')}${gitCheck ? (state.running ? 'Comprobando Git…' : completedSteps.has(state.step) ? 'Repetir comprobación' : 'Comprobar Git y continuar') : state.running ? 'Simulando…' : completedSteps.has(state.step) ? 'Repetir simulación' : current.manual ? 'Simular confirmación' : 'Simular este paso'}</button><button class="button quiet" data-action="skip" ${state.running || omitted().has(state.step) ? 'disabled' : ''}>${icon('chevron')}Saltar paso</button><button class="button quiet" data-view="config">${icon('settings')}Configuración</button></div><div class="workflow-note">${icon('lock')}La comprobación de Git es local y real. Los demás pasos simulan AWS y no conectan al proveedor.</div></div></section></div>`;
+  const context = deploymentContext();
+  const checked = completedSteps.has(state.step) && !omitted().has(state.step);
+  const pending = !current.implemented;
+  const summary = awsSummaries.get(runKey());
+  const identity = awsIdentities.get(runKey());
+  const source = awsSources.get(runKey());
+  return `<div class="overview"><div class="overview-cell"><div class="meta-label">Rama y entorno</div><div class="meta-value">${escapeHtml(context?.branch || '…')} → ${escapeHtml(context?.environment || '…')}</div></div><div class="overview-cell"><div class="meta-label">Cuenta y región configuradas</div><div class="meta-value">${summary ? escapeHtml(summary.account + ' · ' + summary.region) : 'Pendientes de validar'}</div></div><div class="overview-cell"><div class="meta-label">Identidad AWS</div><div class="meta-value">${identity ? escapeHtml(identity.account + ' · perfil ' + identity.profile) : 'Pendiente de comprobar con STS'}</div></div></div>
+    <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${plan.length} pasos</span></h2><div class="segmented" aria-label="Proceso">${(['install', 'update', 'test', 'remove'] as Process[]).map((p) => `<button data-process="${p}" aria-pressed="${state.process === p}" class="${state.process === p ? 'active' : ''}" ${state.running ? 'disabled' : ''}>${processLabels[p]}</button>`).join('')}</div></div>
+    <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>IMPLEMENTACIÓN POR PASOS</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${omitted().has(i) ? 'skipped' : completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${omitted().has(i) ? icon('chevron') : completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escapeHtml(s.title)}</strong><small>${omitted().has(i) ? 'Omitido por el usuario' : completedSteps.has(i) ? 'Comprobado' : s.implemented ? 'Disponible · comprobación real' : 'Pendiente de implementación'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Pasos comprobados u omitidos</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Pasos comprobados u omitidos"></progress><p>Las omisiones no acreditan la operación.</p></div></section>
+    <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${pending ? 'warn' : 'accent'}">${pending ? 'PENDIENTE' : 'DISPONIBLE'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(state.step + 1).padStart(2, '0')} / ${String(plan.length).padStart(2, '0')}</div><h2>${escapeHtml(current.title)}</h2><p class="detail-description">${escapeHtml(current.description)}</p>${renderStepOperations(current.operations, escapeHtml, pending ? 'Operación prevista, pendiente de implementación.' : undefined)}
+    <div class="command-block"><div class="command-label"><span>Operación</span><span>${pending ? 'PENDIENTE DE IMPLEMENTACIÓN' : 'COMPROBACIÓN REAL'}</span></div><code>${escapeHtml(current.command)}</code></div>
+    ${
+      current.id === 'configuration' && summary
+        ? `<dl>${Object.entries(summary)
+            .map(
+              ([label, value]) =>
+                `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`,
+            )
+            .join('')}</dl>`
+        : ''
+    }
+    ${
+      current.id === 'identity'
+        ? `<p class="notice">Elige el perfil en AWS → Configuración → Selección y acceso. STS solo comprueba la identidad; los permisos de despliegue se verificarán en pasos posteriores.</p>${
+            identity
+              ? `<dl>${Object.entries(identity)
+                  .map(
+                    ([label, value]) =>
+                      `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`,
+                  )
+                  .join('')}</dl>`
+              : ''
+          }`
+        : ''
+    }
+    ${awsError ? `<div class="notice production" role="alert">${escapeHtml(awsError)}</div>` : ''}
+    ${
+      current.id === 'repository'
+        ? `<p class="notice">Comprueba origin y la rama ${escapeHtml(context?.environment || '')} con Git. El checkout debe estar limpio y el SHA remoto debe coincidir con HEAD. El acceso Git es independiente de la conexión GitHub de AWS.</p>${
+            source
+              ? `<dl>${Object.entries(source)
+                  .map(
+                    ([label, value]) =>
+                      `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`,
+                  )
+                  .join('')}</dl>`
+              : ''
+          }`
+        : ''
+    }
+    <div class="notice">${pending ? 'Este paso todavía no se ejecuta. Puedes consultar el recorrido o saltarlo para explorar los siguientes; saltar no crea recursos ni confirma resultados.' : earlierPending ? 'Completa u omite los pasos anteriores para continuar.' : checked ? 'Comprobación terminada correctamente.' : 'Ejecuta la comprobación para obtener un resultado real.'}</div>
+    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${state.running ? 'disabled' : ''}>Ir al siguiente paso</button>` : ''}<button class="button primary" data-action="run" ${state.running || earlierPending || pending ? 'disabled' : ''}>${state.running ? 'Comprobando…' : pending ? 'Pendiente de implementación' : checked ? 'Repetir comprobación' : 'Ejecutar comprobación'}</button><button class="button quiet" data-action="skip" ${state.running || omitted().has(state.step) ? 'disabled' : ''}>Saltar paso</button><button class="button quiet" data-view="config">Configuración</button></div><div class="workflow-note">Git, configuración, herramientas locales, identidad STS y rama remota tienen comprobaciones reales. Los siguientes pasos se irán habilitando; todavía no se modifica AWS.</div></div></section></div>`;
 }
 function renderConfig() {
   return (
-    '<p class="notice">Configuración editable y guardado cifrado reales. Los campos de acceso AWS son tentativos; el proceso sigue siendo una simulación y no conecta a AWS. Cuenta, región, DNS y repositorio se definen en YAML.</p>' +
+    '<p class="notice">Cuenta, región, DNS y repositorio se definen en YAML. Proceso comprueba configuración, herramientas, identidad AWS mediante STS y rama remota mediante Git. Selecciona el perfil CLI/SSO en Selección y acceso. El aprovisionamiento está pendiente de implementación.</p>' +
     renderRuntimeConfiguration('aws') +
     renderDeploymentConfiguration('aws')
   );
@@ -401,7 +452,7 @@ function renderSecrets() {
   return `<h2 class="section-title">Referencias de secretos · ejemplo</h2><section class="panel"><div class="panel-heading"><span>Entradas ficticias del destino</span><span>MAQUETA</span></div>${names.map((name) => `<div class="secret-row">${icon('key')}<code>${name}</code><span class="badge">EJEMPLO</span></div>`).join('')}</section><div class="notice">Para abrir y editar un fichero local cifrado, utiliza el Gestor de secretos de la barra de actividad.</div>`;
 }
 function renderHistory() {
-  return `<div class="process-toolbar"><h2 class="section-title">${icon('clock')}Historial de esta sesión</h2><button class="button quiet" data-action="reset">${icon('refresh')}Reiniciar escenario</button></div><div class="panel">${history.length ? `<table class="history-table"><thead><tr><th>Hora</th><th>Destino / paso</th><th>Resultado</th></tr></thead><tbody>${history.map((h) => `<tr><td><code>${h.time}</code></td><td>${escapeHtml(h.target)}<br /><small>${escapeHtml(h.step)}</small></td><td><span class="badge ${h.skipped ? 'warn' : 'ok'}">${h.real ? (h.skipped ? 'Omitido · Git comprobado' : 'Git comprobado') : h.skipped ? 'Omitido · simulación' : 'Simulado'}</span></td></tr>`).join('')}</tbody></table>` : '<div class="empty-state">Todavía no hay pasos registrados.<br />Comprueba Git o simula un paso para registrar su resultado.</div>'}</div>`;
+  return `<div class="process-toolbar"><h2 class="section-title">${icon('clock')}Historial de esta sesión</h2><button class="button quiet" data-action="reset">${icon('refresh')}Reiniciar comprobaciones</button></div><div class="panel">${history.length ? `<table class="history-table"><thead><tr><th>Hora</th><th>Destino / paso</th><th>Resultado</th></tr></thead><tbody>${history.map((h) => `<tr><td><code>${h.time}</code></td><td>${escapeHtml(h.target)}<br /><small>${escapeHtml(h.step)}</small></td><td><span class="badge ${h.skipped ? 'warn' : 'ok'}">${h.skipped ? (h.real ? 'Omitido · Git comprobado' : 'Omitido por el usuario') : h.real ? 'Comprobado' : 'Pendiente'}</span></td></tr>`).join('')}</tbody></table>` : '<div class="empty-state">Todavía no hay pasos registrados.<br />Ejecuta una comprobación para registrar su resultado.</div>'}</div>`;
 }
 function renderTerminal() {
   const real = state.destination !== 'aws';
@@ -430,7 +481,7 @@ function renderTerminal() {
     '<div class="terminal-bar">' +
     '<span class="terminal-title">SALIDA</span>' +
     '<div class="terminal-tools"><span>' +
-    (real ? labels[state.destination] + ' · ejecución real' : 'mockup · sin procesos reales') +
+    (real ? labels[state.destination] + ' · ejecución real' : 'AWS · comprobaciones locales') +
     '</span><button data-action="clear" aria-label="Limpiar salida">' +
     icon('stop') +
     '</button><button data-action="terminal-toggle" aria-label="Plegar o desplegar consola">' +
@@ -493,7 +544,7 @@ function render() {
   app.innerHTML = `<div class="workbench">
     ${renderActivity()}${renderSidebar()}
     <main class="main"><div class="editor">${local ? renderLocal(state.view) : remote ? renderDinahosting(state.view) : renderHeading() + { process: renderProcess, config: renderConfig, secrets: renderSecrets, history: renderHistory }[state.view]()}</div>${renderTerminal()}</main>
-    <footer class="statusbar"><span>${icon('deploy')}</span>${real ? `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context.branch)} → ${context.branch === 'main' ? 'main' : 'dev'}</button>` : `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(state.branch)} → ${escapeHtml(t.branch)}</button>`}<span ${local ? 'data-local-server-status' : ''}>${icon('check')}${local ? escapeHtml(localContext().status) : real && context.failed ? 'Operación fallida' : real ? (context.busy ? 'Operación en curso' : local && localContext().running ? 'En marcha' : 'Listo') : '0 errores demo'}</span><span class="hide-small">${labels[state.destination]}${remote ? ' · ' + escapeHtml(dinahostingContext().name) : local ? '' : ' · ' + escapeHtml(t.name)}</span><span class="status-right">${icon('lock')}${real ? 'Ejecución real' : 'Maqueta'}</span><span class="hide-small">TypeScript</span></footer></div>`;
+    <footer class="statusbar"><span>${icon('deploy')}</span>${real ? `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context.branch)} → ${context.branch === 'main' ? 'main' : 'dev'}</button>` : `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(state.branch)} → ${escapeHtml(t.branch)}</button>`}<span ${local ? 'data-local-server-status' : ''}>${icon('check')}${local ? escapeHtml(localContext().status) : real && context.failed ? 'Operación fallida' : real ? (context.busy ? 'Operación en curso' : local && localContext().running ? 'En marcha' : 'Listo') : awsError ? 'Comprobación fallida' : state.running ? 'Comprobando…' : 'Comprobaciones locales'}</span><span class="hide-small">${labels[state.destination]}${remote ? ' · ' + escapeHtml(dinahostingContext().name) : local ? '' : ' · ' + escapeHtml(t.name)}</span><span class="status-right">${icon('lock')}${real ? 'Ejecución real' : 'AWS en desarrollo'}</span><span class="hide-small">TypeScript</span></footer></div>`;
   mountConfiguration();
   const output = document.querySelector<HTMLElement>('.terminal-output');
   if (output) output.scrollTop = followOutput ? output.scrollHeight : previousScroll;
@@ -646,7 +697,8 @@ async function checkScenarioGit(skip = false, reviewed?: typeof gitConfirmation)
       result.dirty ? 'Continuación con cambios Git confirmada.' : 'Git limpio. Puedes continuar.',
     );
   } catch (cause) {
-    toast(cause instanceof Error ? cause.message : 'No se pudo comprobar Git.');
+    awsError = cause instanceof Error ? cause.message : 'No se pudo comprobar Git.';
+    toast(awsError);
   } finally {
     if (id === executionId) {
       state.running = false;
@@ -654,54 +706,87 @@ async function checkScenarioGit(skip = false, reviewed?: typeof gitConfirmation)
     }
   }
 }
-async function simulate() {
-  if (state.destination === 'local') return;
-  const plan = steps();
-  const current = plan[state.step];
+function invalidateAwsFrom(index: number) {
+  for (const value of [...done()]) if (value >= index) done().delete(value);
+  for (const value of [...omitted()]) if (value >= index) omitted().delete(value);
+  if (index <= steps().findIndex((step) => step.id === 'configuration'))
+    awsSummaries.delete(runKey());
+  if (index <= steps().findIndex((step) => step.id === 'identity')) awsIdentities.delete(runKey());
+  if (index <= steps().findIndex((step) => step.id === 'repository')) awsSources.delete(runKey());
+  awsError = '';
+}
+async function runAwsStep() {
+  if (state.destination !== 'aws' || state.running) return;
+  const plan = steps(),
+    current = plan[state.step];
   if (!current) return;
+  if (!current.implemented) {
+    toast('Este paso está pendiente de implementación.');
+    return;
+  }
+  if (hasUnsavedConfiguration()) {
+    toast('Guarda o descarta los borradores YAML antes de ejecutar el proceso.');
+    return;
+  }
   if (current.id === 'git-clean') {
+    invalidateAwsFrom(state.step);
     await checkScenarioGit();
     return;
   }
   const index = state.step;
-  const completedSteps = done();
-  const skippedSteps = omitted();
-  if (
-    state.running ||
-    plan.some((_, i) => i < index && !completedSteps.has(i)) ||
-    (state.destination === 'dinahosting' && state.branch !== target().branch)
-  )
-    return;
-  const context = `${labels[state.destination]} / ${target().name}`;
-  const id = ++executionId;
+  if (plan.some((_, i) => i < index && !done().has(i))) return;
+  const key = runKey(),
+    id = ++executionId;
+  invalidateAwsFrom(index);
   state.running = true;
-  addLog(`Simulando «${current.title}» en ${context}.`, 'accent');
-  for (const operation of current.operations || []) addLog(`SIMULACIÓN · ${operation}`);
   render();
-  setTimeout(() => {
-    if (id !== executionId) return;
-    completedSteps.add(index);
-    skippedSteps.delete(index);
-    state.running = false;
-    addLog(
-      `«${current.title}» completado en el escenario. No se ejecutó ninguna operación real.`,
-      'success',
-    );
+  try {
+    await refreshDeployment();
+    const context = deploymentContext();
+    if (id !== executionId || key !== runKey() || !context?.context || !context.csrf)
+      throw new Error('Cambió el contexto. Revisa el plan antes de continuar.');
+    const response = await fetch('/api/aws/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
+      body: JSON.stringify({ context: context.context, step: current.id }),
+    });
+    const result = await response.json();
+    if (id !== executionId || key !== runKey()) return;
+    if (!response.ok) throw new Error(result.error || 'La comprobación AWS ha fallado.');
+    if (result.context !== context.context || result.environment !== context.environment)
+      throw new Error('Cambió el contexto de la comprobación. Vuelve a ejecutarla.');
+    if (result.summary) awsSummaries.set(key, result.summary);
+    if (result.identity) awsIdentities.set(key, result.identity);
+    if (result.source) awsSources.set(key, result.source);
+    for (const message of result.messages || []) addLog(message, 'success');
+    done().add(index);
     history.unshift({
-      target: context,
+      target: 'AWS / ' + context.environment,
       step: current.title,
       time: new Date().toLocaleTimeString('es-ES'),
+      real: true,
     });
-
-    render();
-    toast('Paso simulado. No se ha ejecutado ningún comando real.');
-  }, 850);
+    if (state.step < plan.length - 1) state.step++;
+    toast('Comprobación completada.');
+  } catch (cause) {
+    if (id === executionId && key === runKey()) {
+      awsError = cause instanceof Error ? cause.message : 'La comprobación ha fallado.';
+      addLog(awsError, 'warn');
+      toast(awsError);
+    }
+  } finally {
+    if (id === executionId) {
+      state.running = false;
+      render();
+    }
+  }
 }
 async function skipScenarioStep() {
   if (state.destination !== 'aws' || state.running) return;
   const plan = steps(),
     current = plan[state.step];
   if (!current) return;
+  invalidateAwsFrom(state.step);
   if (current.id === 'git-clean') {
     await checkScenarioGit(true);
     return;
@@ -715,7 +800,7 @@ async function skipScenarioStep() {
     time: new Date().toLocaleTimeString('es-ES'),
     skipped: true,
   });
-  addLog(`«${current.title}»: omitido por el usuario en la simulación.`, 'warn');
+  addLog(`«${current.title}»: omitido por el usuario. La operación no se ha ejecutado.`, 'warn');
   if (state.step < plan.length - 1) state.step++;
   render();
 }
@@ -760,6 +845,15 @@ document.addEventListener('click', async (event) => {
   const d = button.dataset;
   if (d.destination) return navigate(d.destination as Destination);
   if (d.view) {
+    if (state.destination === 'aws' && d.view === 'process' && state.view === 'config') {
+      completed.clear();
+      skipped.clear();
+      awsSummaries.clear();
+      awsIdentities.clear();
+      awsSources.clear();
+      awsError = '';
+      state.step = 0;
+    }
     state.view = d.view === 'secrets' ? 'config' : (d.view as View);
     render();
     if (state.destination === 'local' && state.view === 'secrets') void openLocalVault();
@@ -770,12 +864,16 @@ document.addEventListener('click', async (event) => {
   if (d.process) {
     executionId++;
     state.running = false;
+    if (!['install', 'update', 'test', 'remove'].includes(d.process)) return;
+    awsError = '';
     state.process = d.process as Process;
     state.step = done().size < steps().length ? done().size : 0;
     render();
     return;
   }
   if (d.step) {
+    if (state.running) return;
+    awsError = '';
     state.step = Number(d.step);
     render();
     return;
@@ -786,7 +884,7 @@ document.addEventListener('click', async (event) => {
   }
   switch (d.action) {
     case 'run':
-      await simulate();
+      await runAwsStep();
       break;
     case 'skip':
       await skipScenarioStep();
@@ -811,7 +909,7 @@ document.addEventListener('click', async (event) => {
     case 'about':
       showDialog(
         'Deploy Assistant',
-        '<p>Asistente de despliegue, inspirado en el espacio de trabajo de VS Code.</p><p>Local: un checkout.<br />Local y Dinahosting: entorno inferido de Git.<br />AWS: configuración según Git y proceso simulado.</p><p>Local ejecuta comprobaciones y comandos reales, y controla su propio proceso Node. Dinahosting empaqueta, compara y sube por SFTP con comprobación de huella SSH. AWS sigue usando simulaciones. El gestor de secretos abre y edita ficheros cifrados en tu navegador.</p>',
+        '<p>Asistente de despliegue, inspirado en el espacio de trabajo de VS Code.</p><p>Local: un checkout.<br />Local y Dinahosting: entorno inferido de Git.<br />AWS: configuración según Git y comprobaciones previas.</p><p>Local ejecuta comprobaciones y comandos reales, y controla su propio proceso Node. Dinahosting empaqueta, compara y sube por SFTP con comprobación de huella SSH. AWS comprueba Git, configuración y herramientas locales. El aprovisionamiento está en desarrollo. El gestor de secretos abre y edita ficheros cifrados en tu navegador.</p>',
       );
       break;
     case 'reset':
@@ -822,9 +920,13 @@ document.addEventListener('click', async (event) => {
       history.length = 0;
       logs.length = 0;
       state.step = 0;
-      addLog('Escenario reiniciado.', 'accent');
+      awsSummaries.clear();
+      awsIdentities.clear();
+      awsSources.clear();
+      awsError = '';
+      addLog('Comprobaciones reiniciadas.', 'accent');
       render();
-      toast('Progreso simulado reiniciado.');
+      toast('Comprobaciones reiniciadas.');
       break;
   }
 });
@@ -878,6 +980,14 @@ setupDeployment({
     !hasUnsavedRuntimeSecrets() &&
     !hasUnsavedConfiguration(),
   changed: (ready = true) => {
+    completed.clear();
+    skipped.clear();
+    awsSummaries.clear();
+    awsIdentities.clear();
+    awsSources.clear();
+    awsError = '';
+    executionId++;
+    state.running = false;
     document.querySelector('[data-deployment-form]')?.remove();
     invalidateRuntimeVaults();
     invalidateConfiguration();

@@ -6,7 +6,7 @@ Para ejecutar preparación, primera publicación y actualizaciones en orden, sig
 
 En el [asistente](../utils/deploy-assistant/README.md), AWS comparte el editor YAML y el almacén unificado de secretos locales. Su configuración selecciona dev/main desde Git. YAML privado y catálogo son ficheros locales; sin catálogo real, la mezcla es tentativa, con recursos ilustrativos solo en memoria. Los campos CLI/SSO, rol y sesión siguen siendo provisionales: el proceso y la publicación a Secrets Manager todavía no conectan a AWS. Cuenta, región, zona y repositorio permanecen en YAML.
 
-Instalación/actualización empiezan comprobando **Git local real**: limpio continúa; con cambios exige aceptar que la versión podría no ser trazable, incluso al saltar ese paso. El historial distingue **Git comprobado** de **Simulado/Omitido · simulación**. Ningún paso conecta a AWS. El [contrato común](deployment/README.md#revisión-que-se-publica) define consentimiento y cancelación. CodePipeline publica commits de la rama remota; los cambios locales deben llegar a ella para desplegarse.
+Instalación/actualización empiezan comprobando **Git local real**: limpio continúa; con cambios exige aceptar que la versión podría no ser trazable, incluso al saltar ese paso. El historial distingue comprobaciones realizadas de pasos omitidos. Identidad consulta STS y Rama remota consulta GitHub; los pasos de aprovisionamiento siguen pendientes. El [contrato común](deployment/README.md#revisión-que-se-publica) define consentimiento y cancelación. CodePipeline publica commits de la rama remota; los cambios locales deben llegar a ella para desplegarse.
 
 Para operar lo implementado, sigue [preparación del fork y de la cuenta](#preparación-del-fork-y-de-la-cuenta), [comandos](#comandos) y [recuperación](#permisos-recuperación-y-retirada). El [diseño del launcher](#diseño-del-proceso-aws-del-launcher), al final de esta guía, recoge el trabajo pendiente.
 
@@ -117,16 +117,34 @@ Tras publicar, comprueba en navegador login, nota, fichero y HMAC; verifica pers
 
 ## Diseño del proceso AWS del launcher
 
-**Pendiente de implementación.** El launcher actual simula el proceso AWS; CDK y CodePipeline sí están implementados. La vista ofrecerá **Aprovisionamiento**, **Actualización**, **Test** y **Desmantelamiento**, acreditando cada paso por su resultado real.
+**Implementación incremental.** El launcher ofrece **Aprovisionamiento**, **Actualización**, **Test** y **Desmantelamiento**. Ejecuta Git, validación de configuración, herramientas locales, identidad STS y rama remota; el resto del recorrido aparece como pendiente con ejecución deshabilitada. CDK y CodePipeline están implementados por separado. Saltar permite explorar los siguientes pasos, pero no acredita operaciones ni crea recursos.
 
-El aprovisionamiento creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se aceptará dev antes de publicar main. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
+El aprovisionamiento creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se recomienda aceptar dev antes de publicar main, aunque se puede elegir main directamente. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
+
+La validación usa las capas guardadas y el mismo cargador que CDK: comprueba dominio, cuenta/región, secreto autorizado y ausencia de marcadores de cuenta/zona/repositorio. Funciona con catálogo tentativo y muestra solo proyecto, entorno, cuenta, región, URL y repositorio; no acredita IAM ni existencia de recursos. Las herramientas se comprueban con Node >= 22.16, npm, lockfile, dependencias de aplicación/launcher y versiones de Git/AWS CLI v2; los procesos reciben un entorno sin credenciales. No instala herramientas ni inicia sesión. El siguiente incremento es comprobar DNS y bootstrap CDK.
+
+### Identidad AWS desde el launcher
+
+En **AWS → Configuración → Selección y acceso**, guarda el nombre del perfil AWS CLI/SSO (`credentials.profile`); vacío selecciona explícitamente `default`. El launcher admite nombres de hasta 128 caracteres, sin espacios ni caracteres de control. En **Proceso → Comprobar la identidad AWS**, consulta [GetCallerIdentity](https://docs.aws.amazon.com/cli/latest/reference/sts/get-caller-identity.html) en la región del YAML, exige que la cuenta coincida y muestra cuenta, ARN del principal, perfil y región utilizada. El éxito acredita identidad, no permisos para desplegar ni existencia de DNS/bootstrap.
+
+AWS CLI gestiona los perfiles, sus roles y las sesiones: el launcher no abre ficheros de credenciales ni conserva claves/tokens. La consulta no hereda claves AWS de variables de entorno ni endpoints alternativos; conserva las rutas estándar seleccionadas mediante `AWS_CONFIG_FILE`/`AWS_SHARED_CREDENTIALS_FILE`, proxy y CA. Sin un perfil aplicable, falla en vez de usar otra identidad. Los campos antiguos `credentials.rolearn` y `credentials.sessionname`, si están presentes, deben vaciarse: el rol/sesión se configura en el propio perfil CLI.
+
+Si falta o caduca el acceso, el paso falla con instrucciones saneadas. Para SSO, renovar desde la terminal privada con `aws sso login --profile "mi-perfil"` y repetir, según la [guía oficial SSO](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html). No hay login automático ni lectura de secretos de aplicación. Cada repetición consulta STS de nuevo y retira el resultado anterior si falla; cambiar cuenta, región, perfil o checkout durante la consulta descarta el resultado. La respuesta CLI completa y sus errores no se incorporan a la consola ni al estado del navegador.
+
+### Rama remota desde el launcher
+
+**Comprobar la rama remota**, disponible en Aprovisionamiento y Actualización, exige que `origin` corresponda a `infrastructure.aws.repository.owner/name`. Admite GitHub por HTTPS sin credenciales en la URL, `git@github.com:owner/repo.git`, SSH con `github.com` y SSH con `ssh.github.com:443`. Los alias SSH de host no se resuelven en este primer incremento; configura una URL admitida para esta comprobación.
+
+Consulta la referencia exacta `refs/heads/main` o `refs/heads/dev` mediante [git ls-remote](https://git-scm.com/docs/git-ls-remote), sin fetch/pull/push ni cambios de rama. La rama debe existir y su SHA completo de 40 caracteres debe coincidir con `HEAD`; una rama local auxiliar se contrasta contra dev. El checkout debe estar limpio, aunque se haya aceptado continuar con cambios en el paso inicial de Git. Si hay cambios o commits sin publicar, guardarlos en un commit y sincronizar la rama remota desde la terminal; el launcher no lo hace automáticamente.
+
+El resultado muestra repositorio, rama remota, SHA y rama local. Cada repetición retira el resultado anterior y consulta de nuevo; cambios en checkout, `origin` o repositorio YAML durante la consulta descartan el resultado. El acceso usa las credenciales gestionadas por Git y OpenSSH en modo no interactivo, con agente SSH si está disponible, sin copiar claves/tokens a AWS ni al navegador. Las claves de host nuevas o cambiadas se contrastan desde la terminal privada; el launcher exige su verificación. Un fallo muestra instrucciones saneadas, sin publicar URLs con credenciales ni la salida original de error. El acceso Git local no acredita que CodeConnections esté autorizado.
 
 ### Etapas de aprovisionamiento
 
 | Etapa            | Operación y condición para continuar                                                                        |
 | ---------------- | ----------------------------------------------------------------------------------------------------------- |
 | 0. Git local     | Comprobación inicial ya implementada: limpio continúa; cambios requieren consentimiento vigente             |
-| 1. Identidad     | Perfil CLI/SSO y rol opcional; STS confirma cuenta/región del YAML y sesión utilizable                      |
+| 1. Identidad     | Perfil CLI/SSO (rol configurado en el perfil); STS contrasta la cuenta usando la región YAML                |
 | 2. Configuración | Proyecto, dominio y repositorio sin marcadores; commit limpio disponible en la rama remota del entorno      |
 | 3. Dependencias  | Node, lockfile, AWS CLI y CDK; Docker local solo para la vía manual                                         |
 | 4. Plan          | Pruebas, síntesis y diff por stack/región; toolkit principal/us-east-1 y recursos compartidos identificados |

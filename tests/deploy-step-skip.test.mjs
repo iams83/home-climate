@@ -4,18 +4,22 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
-test('UI AWS: todos los planes permiten Saltar paso y conservan la distinción frente a la ejecución simulada', async () => {
+test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pendientes sin simulaciones', async () => {
   const source = await readFile(
     new URL('../utils/deploy-assistant/app.ts', import.meta.url),
     'utf8',
   );
   const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const app = { innerHTML: '' },
     listeners = {},
     timers = [],
-    requests = [];
+    requests = [],
+    checks = [];
+  let holdCheck = false,
+    failCheck = false,
+    releaseCheck;
   const context = {
     branch: 'dev',
     environment: 'dev',
@@ -76,6 +80,49 @@ test('UI AWS: todos los planes permiten Saltar paso y conservan la distinción f
     },
     clearTimeout() {},
     fetch: async (url, options) => {
+      if (url === '/api/aws/check') {
+        const body = JSON.parse(options.body);
+        checks.push(body);
+        const original = { context: context.context, environment: context.environment };
+        if (holdCheck)
+          await new Promise((done) => {
+            releaseCheck = done;
+          });
+        return {
+          ok: !failCheck,
+          json: async () =>
+            failCheck
+              ? { error: 'Configuración inválida: fixture <error>' }
+              : {
+                  ...original,
+                  ...(body.step === 'identity'
+                    ? {
+                        identity: {
+                          account: '111122223333',
+                          region: 'eu-west-1',
+                          profile: 'fixture-sso',
+                          arn: 'arn:aws:sts::111122223333:assumed-role/Fixture/launcher',
+                        },
+                      }
+                    : {}),
+                  ...(body.step === 'repository'
+                    ? {
+                        source: {
+                          repository: 'fixture-owner/fixture-repository',
+                          branch: context.environment,
+                          revision: 'a'.repeat(40),
+                          localBranch: context.branch,
+                        },
+                      }
+                    : {}),
+                  messages: [
+                    body.step === 'identity'
+                      ? 'Principal: arn:aws:sts::111122223333:assumed-role/Fixture/launcher'
+                      : 'Comprobación de fixture completada.',
+                  ],
+                },
+        };
+      }
       assert.equal(url, '/api/deployment/git-check');
       assert.equal(JSON.parse(options.body).context, context.context);
       requests.push(JSON.parse(options.body));
@@ -86,7 +133,7 @@ test('UI AWS: todos los planes permiten Saltar paso y conservan la distinción f
     listeners.click({ target: { closest: () => ({ dataset, disabled: false }) } });
   await click({ destination: 'aws' });
   await click({ view: 'process' });
-  for (const process of ['test', 'install', 'update']) {
+  for (const process of ['test', 'install', 'update', 'remove']) {
     await click({ process });
     const ids = [
       ...new Set([...app.innerHTML.matchAll(/data-step="(\d+)"/g)].map((match) => match[1])),
@@ -98,17 +145,70 @@ test('UI AWS: todos los planes permiten Saltar paso y conservan la distinción f
       assert.ok(!skip.includes('disabled'));
       await click({ action: 'skip' });
     }
-    assert.match(app.innerHTML, /Omitido por el usuario · simulación/);
+    assert.match(app.innerHTML, /Omitido por el usuario/);
     await click({ view: 'history' });
-    assert.match(app.innerHTML, /Omitido · simulación/);
+    assert.match(app.innerHTML, /Omitido por el usuario/);
     await click({ view: 'process' });
   }
-  await click({ step: '1' });
+  await click({ process: 'install' });
+  await click({ step: '4' });
   await click({ action: 'run' });
+  assert.equal(checks.at(-1).step, 'repository');
+  await click({ step: '4' });
+  assert.ok(app.innerHTML.includes('<dd><code>' + 'a'.repeat(40)));
+  failCheck = true;
+  await click({ action: 'run' });
+  assert.ok(!app.innerHTML.includes('<dd><code>' + 'a'.repeat(40)));
+  failCheck = false;
+  await click({ process: 'test' });
+  await click({ step: '1' });
+  holdCheck = true;
+  const running = click({ action: 'run' });
+  await new Promise(setImmediate);
   assert.match(app.innerHTML.match(/<button[^>]*data-action="skip"[^>]*>/)[0], /disabled/);
   await click({ action: 'skip' });
-  timers.find((timer) => timer.delay === 850).fn();
-  assert.match(app.innerHTML, /Completado · simulado/);
+  releaseCheck();
+  await running;
+  holdCheck = false;
+  assert.equal(checks.at(-1).step, 'dependencies');
+  assert.match(app.innerHTML, /Comprobado/);
+  assert.doesNotMatch(app.innerHTML, /Completado · simulado|0 errores demo|9f8e7d6/);
+  await click({ action: 'run' });
+  assert.equal(checks.at(-1).step, 'identity');
+  assert.match(app.innerHTML, /111122223333 · perfil fixture-sso/);
+  await click({ step: '2' });
+  assert.match(app.innerHTML, /arn:aws:sts::111122223333:assumed-role\/Fixture\/launcher/);
+  failCheck = true;
+  await click({ action: 'run' });
+  assert.doesNotMatch(app.innerHTML, /111122223333 · perfil fixture-sso/);
+  assert.doesNotMatch(
+    app.innerHTML,
+    /<dd><code>arn:aws:sts::111122223333:assumed-role\/Fixture\/launcher/,
+  );
+  assert.match(app.innerHTML, /Pendiente de comprobar con STS/);
+  failCheck = false;
+  await click({ action: 'run' });
+  // Bootstrap is visible but cannot be executed or marked complete by a timer.
+  assert.match(app.innerHTML.match(/<button[^>]*data-action="run"[^>]*>/)[0], /disabled/);
+  const count = checks.length;
+  await click({ action: 'run' });
+  assert.equal(checks.length, count);
+  assert.match(toast.textContent, /pendiente de implementación/);
+  await click({ step: '1' });
+  failCheck = true;
+  await click({ action: 'run' });
+  assert.match(app.innerHTML, /role="alert">Configuración inválida: fixture &lt;error&gt;/);
+  assert.ok(!app.innerHTML.includes('fixture <error>'));
+  failCheck = false;
+  // A late response cannot restore progress after a checkout change.
+  holdCheck = true;
+  const stale = click({ action: 'run' });
+  await new Promise(setImmediate);
+  context.context = 'another-checkout';
+  releaseCheck();
+  await stale;
+  holdCheck = false;
+  assert.doesNotMatch(app.innerHTML, /<small>Comprobado<\/small>/);
   await click({ action: 'reset' });
   assert.doesNotMatch(app.innerHTML, /Omitido por el usuario/);
   assert.equal(requests.length, 2, 'Instalar y actualizar comprueban Git limpio sin preguntar');
@@ -133,5 +233,41 @@ test('UI AWS: todos los planes permiten Saltar paso y conservan la distinción f
   await click({ action: 'confirm-git' });
   assert.deepEqual(requests.at(-1), { context: context.context, confirmation: 'confirmed' });
   await click({ view: 'history' });
-  assert.match(app.innerHTML, /Git comprobado/);
+  assert.match(app.innerHTML, /Comprobado/);
+});
+
+test('UI AWS: permite seleccionar perfil CLI y vaciar rol/sesión heredados sin pedir credenciales', async () => {
+  const source = await readFile(
+    new URL('../utils/deploy-assistant/deployment.ts', import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  runInNewContext(outputText, {
+    exports,
+    require: () => ({
+      unifiedSource: () => ({ unlocked: () => false }),
+      migrateSftpProfile: (profile) => profile,
+    }),
+  });
+  let html = exports.renderDeploymentConfiguration('aws');
+  assert.match(html, /name="credentials.profile"[^>]*value="default"/);
+  assert.ok(!html.includes('Configura el acceso SFTP'));
+  assert.ok(!html.includes('name="credentials.rolearn"'));
+  await exports.updateDeploymentProfile('aws', {
+    'credentials.profile': 'fixture-sso',
+    'credentials.rolearn': 'fixture-role',
+    'credentials.sessionname': 'fixture-session',
+  });
+  html = exports.renderDeploymentConfiguration('aws');
+  assert.match(html, /name="credentials.profile"[^>]*value="fixture-sso"/);
+  assert.match(html, /name="credentials.rolearn"/);
+  assert.match(html, /name="credentials.sessionname"/);
+  assert.match(html, /vaciar y configurar en el perfil CLI/);
+  for (const destination of ['local', 'dinahosting'])
+    assert.ok(
+      !exports.renderDeploymentConfiguration(destination).includes('name="credentials.profile"'),
+    );
 });

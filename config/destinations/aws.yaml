@@ -7,25 +7,21 @@ runtime:
 services:
   secrets:
     provider: aws-secrets-manager
-    secretId: '${resources.secrets.application}'
+    secretId: ${resources.secrets.application}
   files:
-    provider: s3
-    bucket: '${resources.files.bucket}'
+    provider: none
   database:
-    provider: dynamodb
-    table: '${resources.database.table}'
+    provider: none
   auth:
-    provider: cognito
-    issuer: '${resources.auth.issuer}'
-    clientId: '${resources.auth.clientId}'
+    provider: none
 infrastructure:
   aws:
-    accountId: '000000000000'
+    accountId: '423733189921'
     region: eu-west-1
     dns:
       zoneName: lavandadev.net
-      hostedZoneId: REPLACE_HOSTED_ZONE_ID
+      hostedZoneId: Z03057262S3ND6ND4JJ9T
     repository:
-      owner: REPLACE_GITHUB_OWNER
-      name: web-template-project
+      owner: iams83
+      name: web-template
     toolsVersion: v1

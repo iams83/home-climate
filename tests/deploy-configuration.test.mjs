@@ -980,6 +980,10 @@ test('AWS: configuración por Git, acceso separado, preview tentativo y catálog
       ['app:\n  publicUrl: https://other.example.invalid\n', /subdominio/],
       [`app:\n  publicUrl: https://${hostname}:8443\n`, /CloudFront/],
       [
+        `app:\n  publicUrl: https://${hostname}\nservices:\n  secrets:\n    secretId: web-template-project/main/config\n`,
+        /services\.secrets\.secretId:.*permisos CDK/,
+      ],
+      [
         `app:\n  publicUrl: https://${hostname}\ninfrastructure:\n  aws:\n    accountId: '111122223333'\n`,
         /compartir proyecto/,
       ],
@@ -995,6 +999,14 @@ test('AWS: configuración por Git, acceso separado, preview tentativo y catálog
       assert.match(JSON.stringify(await rejected.json()), expected);
       assert.equal(await readFile(loaded.files[3].path, 'utf8'), loaded.files[3].content);
     }
+    await writeFile(
+      loaded.files[3].path,
+      `app:\n  publicUrl: https://${hostname}\nservices:\n  secrets:\n    secretId: web-template-project/main/config\n`,
+    );
+    const invalid = await (await post('/api/configuration/load', {})).json();
+    assert.equal(invalid.valid, false);
+    assert.match(invalid.errors.join(' '), /services\.secrets\.secretId:.*permisos CDK/);
+    await writeFile(loaded.files[3].path, loaded.files[3].content);
     const version = loaded.files[3].version;
     const saved = await (
       await post('/api/configuration/save', {

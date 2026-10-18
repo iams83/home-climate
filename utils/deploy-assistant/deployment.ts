@@ -279,10 +279,28 @@ export function renderDeploymentConfiguration(
   disabled = false,
   providers: Record<string, string> = {},
 ) {
-  const values = deploymentProfile(destination);
+  const values = { ...deploymentProfile(destination) };
+  if (destination === 'aws' && !values['credentials.profile'])
+    values['credentials.profile'] = 'default';
   const fields = [
     ['config.privatefile', 'YAML privado'],
-    ...(destination === 'aws' ? [['config.resourcesfile', 'Catálogo de recursos']] : []),
+    ...(destination === 'aws'
+      ? [
+          ['config.resourcesfile', 'Catálogo de recursos'],
+          ['credentials.profile', 'Perfil AWS CLI / SSO'],
+          ...(values['credentials.rolearn']
+            ? [['credentials.rolearn', 'Rol heredado (vaciar y configurar en el perfil CLI)']]
+            : []),
+          ...(values['credentials.sessionname']
+            ? [
+                [
+                  'credentials.sessionname',
+                  'Sesión heredada (vaciar y configurar en el perfil CLI)',
+                ],
+              ]
+            : []),
+        ]
+      : []),
     ...(destination === 'dinahosting'
       ? [
           ['sftp.uri', 'Acceso SFTP antiguo (migración)'],
@@ -290,7 +308,11 @@ export function renderDeploymentConfiguration(
         ]
       : []),
   ];
-  return `<section class="panel"><div class="panel-heading"><span>Selección y acceso · ${escape(destination)}</span><span>${unifiedSource().unlocked() ? 'Almacén unificado desbloqueado' : 'Almacén unificado bloqueado'}</span></div><p class="workflow-note">Configura el acceso SFTP en el bloque infrastructure.sftp del YAML (infrastructure.provider: sftp_copy) mediante referencias al almacén unificado. Los campos antiguos permiten migrar la instalación actual.</p><form data-deployment-form="${destination}" autocomplete="off"><input type="hidden" name="context" value="${escape(state?.context || '')}" /><div class="form-grid">${fields.map(([name = '', label]) => `<div class="form-field"><label>${label}</label><input name="${name}" type="${name === 'sftp.uri' ? 'password' : 'text'}" value="${escape(values[name] || '')}" maxlength="1024" ${disabled ? 'disabled' : ''} /></div>`).join('')}</div><button class="button quiet" type="submit" ${disabled || busy ? 'disabled' : ''}>Guardar y aplicar selección</button><a class="button quiet" href="#secrets">Abrir almacén unificado</a><p class="vault-form-error" role="status">${escape(message)}</p></form></section>`;
+  const help =
+    destination === 'aws'
+      ? 'Selecciona un perfil existente en AWS CLI (default si lo dejas vacío). Configura o renueva su acceso desde tu terminal privada. Los roles y sus sesiones se configuran en ese perfil; aquí solo se guarda su nombre, sin claves ni tokens.'
+      : 'Configura el acceso SFTP en el bloque infrastructure.sftp del YAML (infrastructure.provider: sftp_copy) mediante referencias al almacén unificado. Los campos antiguos permiten migrar la instalación actual.';
+  return `<section class="panel"><div class="panel-heading"><span>Selección y acceso · ${escape(destination)}</span><span>${unifiedSource().unlocked() ? 'Almacén unificado desbloqueado' : 'Almacén unificado bloqueado'}</span></div><p class="workflow-note">${help}</p><form data-deployment-form="${destination}" autocomplete="off"><input type="hidden" name="context" value="${escape(state?.context || '')}" /><div class="form-grid">${fields.map(([name = '', label]) => `<div class="form-field"><label>${label}</label><input name="${name}" type="${name === 'sftp.uri' ? 'password' : 'text'}" value="${escape(values[name] || '')}" maxlength="${name === 'credentials.profile' ? '128' : '1024'}" ${disabled ? 'disabled' : ''} /></div>`).join('')}</div><button class="button quiet" type="submit" ${disabled || busy ? 'disabled' : ''}>Guardar y aplicar selección</button><a class="button quiet" href="#secrets">Abrir almacén unificado</a><p class="vault-form-error" role="status">${escape(message)}</p></form></section>`;
 }
 export async function deploymentClick(button: HTMLButtonElement) {
   const action = button.dataset.deploymentAction;
