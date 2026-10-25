@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 export type TransportIdentity = {
   principal?: Principal;
+  application?: ApplicationPrincipal;
   machine: boolean;
   revalidate?: () => Promise<void>;
 };
@@ -12,6 +13,10 @@ export type ProductTransport = {
   path: string;
   /** Omit to accept browser sessions only. Bearer credentials never accept Origin. */
   secretAlias?: string;
+  /** Explicit opt-in. Empty scopes still requires a valid application key. */
+  apiKeyScopes?: string[];
+  /** Product-owned credentials. Return undefined only for unclaimed key namespaces. */
+  authenticateApiKey?(request: Request): Promise<ApplicationPrincipal | undefined>;
   authorize(identity: TransportIdentity): void | Promise<void>;
   fetch(request: Request, identity: TransportIdentity): Response | Promise<Response>;
   upgrade?(
@@ -21,16 +26,65 @@ export type ProductTransport = {
     identity: TransportIdentity,
   ): void;
 };
+export type DocumentKey = { partition: string; sort: string };
 export type RecordValue<T> = { value: T; revision: number; expiresAt?: number };
+export type DocumentQuery = {
+  partition: string;
+  prefix?: string;
+  after?: string;
+  before?: string;
+  order?: 'asc' | 'desc';
+  limit?: number;
+  cursor?: string;
+};
+export type DocumentPage<T> = {
+  items: (RecordValue<T> & { key: DocumentKey })[];
+  cursor?: string;
+};
+export type DocumentOperation =
+  | { type: 'put'; key: DocumentKey; value: unknown; expectedRevision: number; expiresAt?: number }
+  | { type: 'delete' | 'check'; key: DocumentKey; expectedRevision: number };
+export type DocumentTransaction = { requestId: string; operations: DocumentOperation[] };
+const documentError = Symbol.for('web-template.document-error');
+// Host and product are bundled independently. Preserve instanceof across them.
+export class DocumentConflictError extends Error {
+  readonly name = 'DocumentConflictError';
+  readonly [documentError] = 'conflict';
+  static [Symbol.hasInstance](value: unknown) {
+    return value instanceof Error && (value as DocumentConflictError)[documentError] === 'conflict';
+  }
+}
+export class DocumentRequestMismatchError extends Error {
+  readonly name = 'DocumentRequestMismatchError';
+  readonly [documentError] = 'request-mismatch';
+  static [Symbol.hasInstance](value: unknown) {
+    return (
+      value instanceof Error &&
+      (value as DocumentRequestMismatchError)[documentError] === 'request-mismatch'
+    );
+  }
+}
+export class DocumentCommitUnknownError extends Error {
+  readonly name = 'DocumentCommitUnknownError';
+  readonly [documentError] = 'commit-unknown';
+  static [Symbol.hasInstance](value: unknown) {
+    return (
+      value instanceof Error &&
+      (value as DocumentCommitUnknownError)[documentError] === 'commit-unknown'
+    );
+  }
+}
 export interface DocumentStore {
-  get<T>(key: string): Promise<RecordValue<T> | undefined>;
+  get<T>(key: DocumentKey): Promise<RecordValue<T> | undefined>;
   put<T>(
-    key: string,
+    key: DocumentKey,
     value: T,
     options?: { expiresAt?: number; expectedRevision?: number },
   ): Promise<number>;
-  consume<T>(key: string): Promise<RecordValue<T> | undefined>;
-  delete(key: string): Promise<void>;
+  consume<T>(key: DocumentKey): Promise<RecordValue<T> | undefined>;
+  delete(key: DocumentKey): Promise<void>;
+  query<T>(query: DocumentQuery): Promise<DocumentPage<T>>;
+  transact(transaction: DocumentTransaction): Promise<void>;
 }
 export interface FileStore {
   check(): Promise<void>;
@@ -41,17 +95,29 @@ export interface FileStore {
 export interface SecretReader {
   get(alias: string): Promise<string>;
 }
-export type Principal = { issuer: string; subject: string; ownerKey: string };
+export type Principal = {
+  issuer: string;
+  subject: string;
+  ownerKey: string;
+  authenticatedAt?: number;
+};
+export type ApplicationPrincipal = {
+  clientId: string;
+  scopes: readonly string[];
+  expiresAt?: number;
+};
 export type RequestContext = {
   request: Request;
   params: Record<string, string>;
   query: Record<string, string>;
   principal?: Principal;
+  application?: ApplicationPrincipal;
 };
 export type RouteSpec<I extends z.ZodType = z.ZodType, O extends z.ZodType = z.ZodType> = {
   method: 'get' | 'post' | 'put' | 'patch' | 'delete';
   path: string;
-  access: 'public' | 'session';
+  access: 'public' | 'session' | 'apiKey' | 'sessionOrApiKey';
+  apiKeyScopes?: string[];
   input?: I;
   output: O;
   description: string;
@@ -90,7 +156,7 @@ const httpError = Symbol.for('web-template.http-error');
 export class ProductHttpError extends Error {
   readonly [httpError] = true;
   constructor(
-    public status: 400 | 401 | 403 | 404 | 409 | 503,
+    public status: 400 | 401 | 403 | 404 | 409 | 429 | 503,
     public code: string,
   ) {
     super(code);
@@ -100,7 +166,7 @@ export function isProductHttpError(error: unknown): error is ProductHttpError {
   return (
     error instanceof Error &&
     (error as ProductHttpError)[httpError] === true &&
-    [400, 401, 403, 404, 409, 503].includes((error as ProductHttpError).status) &&
+    [400, 401, 403, 404, 409, 429, 503].includes((error as ProductHttpError).status) &&
     /^[A-Z][A-Z0-9_]*$/.test((error as ProductHttpError).code)
   );
 }

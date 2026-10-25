@@ -57,7 +57,7 @@ export function configurationPaths(config, { env = {}, portable = false, sourceS
         ? storagePath(config.services.secrets.file, sourceServices?.secrets?.file)
         : null,
     databaseFile:
-      config.services.database.provider === 'nedb'
+      config.services.database.provider === 'sqlite'
         ? storagePath(config.services.database.file, sourceServices?.database?.file)
         : null,
     filesDirectory:

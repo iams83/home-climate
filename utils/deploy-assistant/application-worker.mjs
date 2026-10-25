@@ -33,9 +33,13 @@ try {
     if (message === 'stop') stop();
   });
   process.on('disconnect', stop);
-  process.send?.({ ready: true, ...(url ? { url } : {}) });
+  process.send?.({ ready: true, lanUrl: server.lanUrl, ...(url ? { url } : {}) });
 } catch (error) {
-  process.send?.({ failed: true, occupied: error?.code === 'EADDRINUSE' });
+  process.send?.({
+    failed: true,
+    occupied: error?.code === 'EADDRINUSE',
+    lanFailed: error?.code === 'LAN_BRIDGE_FAILED',
+  });
   process.exitCode = 1;
   process.disconnect?.();
 }

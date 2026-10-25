@@ -1,4 +1,4 @@
-import { collectSecretReferences, secretNames, type Config } from '@web-template-project/config';
+import { collectSecretReferences, type Config } from '@web-template-project/config';
 import type { Health } from '@web-template-project/contracts';
 import type { Services } from './runtime.js';
 import type { IdentityProvider } from './oidc.js';
@@ -20,19 +20,13 @@ export function createHealthCheck(
       product: config.product?.secrets,
     }),
   );
-  if (config.demo.enabled)
-    for (const name of secretNames(config.demo.signingSecret)) names.add(name);
-  if (config.services.auth.provider === 'google')
-    for (const name of secretNames(config.services.auth.clientSecret)) names.add(name);
-  if (config.services.database.provider === 'mysql')
-    for (const name of secretNames(config.services.database.connectionSecret)) names.add(name);
   const checks = {
     secrets: () => services.secrets.check([...names]),
     files: config.services.files.provider === 'none' ? undefined : () => services.files.check(),
     database:
       config.services.database.provider === 'none'
         ? undefined
-        : () => services.repository.get('health:database'),
+        : () => services.repository.get({ partition: 'health', sort: 'database' }),
     auth: config.services.auth.provider === 'none' ? undefined : () => provider!.check(),
   };
   let running: Promise<{ health: Health; diagnosticStatus?: string }> | undefined;

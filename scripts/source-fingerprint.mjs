@@ -60,13 +60,13 @@ const directories = [
   'utils/deploy-assistant',
 ];
 const excluded = (path) =>
+  path === 'release' ||
+  path.startsWith('release/') ||
   path
     .split('/')
     .some(
       (part) =>
-        /^(?:node_modules|dist|release|coverage|private(?:[.-].*)?|credentials?(?:[.-].*)?)$/i.test(
-          part,
-        ) ||
+        /^(?:node_modules|dist|coverage|private(?:[.-].*)?|credentials?(?:[.-].*)?)$/i.test(part) ||
         (part.startsWith('.') && !files.has(path)) ||
         /(?:\.enc\.json(?:\..*)?|\.(?:pem|key|p12|pfx|env|log))$/i.test(part),
     );

@@ -1012,9 +1012,7 @@ export function createDinahostingController({
             log(
               `Archivo Passenger escrito y verificado: ${profile.remoteDir}/${path} · ${path.endsWith('.json') ? '0600' : '0644'}`,
             );
-          log(
-            `Ruta de runtime configurada para Passenger: ${generated.serverRuntimeFile || generated.runtimeFile}`,
-          );
+          log(`Ruta de runtime configurada para Passenger: ${generated.serverRuntimeFile}`);
         });
         generated.passengerConfigured = true;
       } finally {
@@ -1203,9 +1201,7 @@ export function createDinahostingController({
       runtimeGeneration: targets.get(selected)?.runtime
         ? {
             generation: targets.get(selected).runtime.generation,
-            runtimeFile:
-              targets.get(selected).runtime.serverRuntimeFile ??
-              targets.get(selected).runtime.runtimeFile,
+            runtimeFile: targets.get(selected).runtime.serverRuntimeFile,
             keyEnv: targets.get(selected).runtime.keyEnv,
             uploaded: targets.get(selected).runtime.uploaded,
             passengerConfigured: targets.get(selected).runtime.passengerConfigured,

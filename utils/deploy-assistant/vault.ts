@@ -1,11 +1,15 @@
 import { SecretVault } from './vault-model.mjs';
 import { setUnifiedSource, sourceChanged, unifiedSecret, unifiedSource } from './secret-source.js';
-import {
-  deploymentContext,
-  refreshDeployment,
-  savedRuntimePassword,
-  rememberRuntimePassword,
-} from './deployment.js';
+import { deploymentContext, refreshDeployment } from './deployment.js';
+import { sealUnlockToken } from './unlock-token.mjs';
+
+const tokenDurations = [
+  { hours: 1, label: '1 hora' },
+  { hours: 4, label: '4 horas' },
+  { hours: 8, label: '8 horas' },
+  { hours: 72, label: '3 días' },
+  { hours: 168, label: '7 días' },
+];
 
 type FileHandle = {
   getFile(): Promise<File>;
@@ -22,18 +26,14 @@ declare global {
     showSaveFilePicker?: (options: PickerOptions) => Promise<FileHandle>;
   }
 }
-function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', targetId = '') {
-  const local = source !== 'general',
-    remote = source === 'dinahosting';
+function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
+  const local = source === 'local';
   const scope = source + ':' + targetId;
-  const endpoint = '/api/' + (remote ? 'dinahosting' : 'local');
+  const endpoint = '/api/local';
   let backing: { path: string; version: string; reference: string; exists: boolean } | undefined;
-  let provider: 'file' | 'aws-secrets-manager' | undefined;
-  let secretId = '';
   let generation = 0;
   let csrf = '';
   let loadedEnvironment: 'dev' | 'main' = 'dev';
-  let pendingPassword = '';
   let openingPassword = '';
   let vault: SecretVault;
   let encoded = '',
@@ -91,6 +91,27 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
     const node = dialog.querySelector('.vault-form-error');
     if (node) node.textContent = text;
   };
+  async function tokenRequest(body: Record<string, unknown>) {
+    const response = await fetch('/api/deployment/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo gestionar el token.');
+    return result;
+  }
+  async function showTokens() {
+    const result = await tokenRequest({ action: 'list' });
+    show(
+      'Tokens CLI',
+      result.tokens.length
+        ? `<ul>${result.tokens.map((token: { id: string; expiresAt: string }) => `<li><code>${escape(token.id.slice(0, 12))}</code> · caduca ${escape(new Date(token.expiresAt).toLocaleString())} <button class="button quiet" type="button" data-vault-action="revoke-token" data-token-id="${escape(token.id)}">Revocar</button></li>`).join('')}</ul>`
+        : '<p>No hay tokens vigentes.</p>',
+      'tokens',
+      'Cerrar',
+    );
+  }
 
   function vaultContext() {
     return {
@@ -101,10 +122,6 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
       path: backing?.path || '',
       closed: !filename && !encoded && !vault?.unlocked && !busy,
     };
-  }
-  // Explicit browser-only integration. The caller chooses what to send for an SFTP session.
-  function renderVaultSidebar() {
-    return `<aside class="sidebar"><div class="sidebar-heading">GESTOR DE SECRETOS</div><div class="vault-sidebar"><span class="field-label">FICHERO LOCAL</span><strong>${escape(filename || 'Ningún fichero abierto')}</strong><span class="badge ${vault.unlocked ? 'ok' : ''}">${vault.unlocked ? 'DESBLOQUEADO' : 'BLOQUEADO'}</span>${action('open', 'Abrir fichero', 'folder')}${action('new', 'Nuevo fichero', 'plus')}<small>Formato compatible con la aplicación y su CLI de secretos.</small></div><div class="sidebar-note"><strong>${icon('lock')}En este navegador</strong>La contraseña y los valores permanecen en memoria. Bloqueo tras 10 minutos de inactividad cuando no hay cambios pendientes.</div></aside>`;
   }
   function requestedBy(name: string) {
     const labels: Record<string, string> = {
@@ -137,18 +154,7 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
       : '<div class="empty-state">No hay entradas que mostrar.</div>';
   }
   function renderVault() {
-    if (local && provider !== 'file' && !vault.dirty) {
-      const heading = `<header class="workspace-heading"><div><span class="field-label">SECRETOS DEL RUNTIME ${remote ? 'DINAHOSTING' : 'LOCAL'}</span><h1 class="vault-title">${provider === 'aws-secrets-manager' ? 'AWS Secrets Manager' : 'Secretos'}</h1></div><div class="local-controls">${action('reload-local', 'Actualizar proveedor', 'refresh')}</div></header>`;
-      return (
-        heading +
-        '<input id="vault-file" type="file" accept=".json,application/json" hidden />' +
-        (message ? `<div class="notice" role="status">${escape(message)}</div>` : '') +
-        (provider === 'aws-secrets-manager'
-          ? `<section class="panel"><div class="panel-heading"><span>Proveedor configurado</span><span class="badge">PENDIENTE</span></div><div class="detail-body"><code>${escape(secretId)}</code><p>La edición de secretos en AWS Secrets Manager todavía no está implementada en el asistente.</p></div></section>`
-          : `<div class="empty-state">${busy ? 'Consultando el proveedor configurado…' : 'Actualiza el proveedor para abrir los secretos de la configuración guardada.'}</div>`)
-      );
-    }
-    const header = `<header class="workspace-heading"><div><span class="field-label">${local ? 'ALMACÉN UNIFICADO' : 'GESTOR DE SECRETOS'}</span><h1 class="vault-title">${escape(filename || 'Secretos locales')}</h1></div><div class="local-controls">${vault.unlocked ? `${action('save', local || handle ? 'Guardar fichero' : 'Guardar como…', 'file', false, true)}${action('save-as', 'Descargar copia', 'external')}${action('rekey', 'Cambiar contraseña', 'key')}${action('lock', 'Bloquear', 'lock')}` : ''}${local ? action('refresh-references', 'Actualizar referencias', 'refresh') + action('reload-local', 'Recargar fichero', 'refresh') : action('close', 'Cerrar fichero', 'stop')}</div></header>`;
+    const header = `<header class="workspace-heading"><div><span class="field-label">${local ? 'ALMACÉN UNIFICADO' : 'GESTOR DE SECRETOS'}</span><h1 class="vault-title">${escape(filename || 'Secretos locales')}</h1></div><div class="local-controls">${vault.unlocked ? `${action('save', local || handle ? 'Guardar fichero' : 'Guardar como…', 'file', false, true)}${action('save-as', 'Descargar copia', 'external')}${action('rekey', 'Cambiar contraseña', 'key')}${action('lock', 'Bloquear', 'lock')}` : ''}${local && backing?.exists ? action('create-token', 'Crear token', 'key', !vault.unlocked || vault.dirty) + action('tokens', 'Tokens CLI', 'key') : ''}${local ? action('refresh-references', 'Actualizar referencias', 'refresh') + action('reload-local', 'Recargar fichero', 'refresh') : action('close', 'Cerrar fichero', 'stop')}</div></header>`;
     const status =
       (message ? `<div class="notice" role="status">${escape(message)}</div>` : '') +
       (!local && vault.unlocked
@@ -267,7 +273,6 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
             encoded: result.encoded,
             version: backing.version,
             reference: backing.reference,
-            ...(remote ? { target: targetId } : {}),
           }),
         });
         const saved = await response.json();
@@ -275,18 +280,8 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
         backing = { ...backing, version: saved.version, reference: saved.reference, exists: true };
         encoded = result.encoded;
         vault.markSaved(result.revision);
-        if (pendingPassword) {
-          await rememberRuntimePassword(
-            remote ? 'dinahosting' : 'local',
-            loadedEnvironment,
-            backing.path,
-            pendingPassword,
-          );
-          pendingPassword = '';
-        }
-        message = remote
-          ? 'Fichero cifrado guardado por SFTP. Si cambiaste la contraseña, actualiza la clave en el panel y reinicia Passenger.'
-          : 'Almacén unificado guardado. Genera otro runtime para aplicar cambios en los secretos del servidor.';
+        message =
+          'Almacén unificado guardado. Genera otro runtime para aplicar cambios en los secretos del servidor.';
       } else if (destination) {
         const writer = await destination.createWritable();
         await writer.write(blob);
@@ -334,7 +329,6 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
     vault.lock();
     openingPassword = '';
     if (source === 'local') sourceChanged();
-    pendingPassword = '';
     selected = '';
     revealed = false;
     query = '';
@@ -358,7 +352,39 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
     if (!mode) return false;
     if (busy) return true;
     lastActivity = Date.now();
+    if (mode === 'tokens' || mode === 'revoke-token' || mode === 'copy-token') {
+      busy = true;
+      try {
+        if (mode === 'copy-token') {
+          await navigator.clipboard.writeText(
+            dialog.querySelector<HTMLTextAreaElement>('#vault-token')!.value,
+          );
+          formError('Token copiado. Trátalo como una credencial privada.');
+        } else {
+          if (mode === 'revoke-token')
+            await tokenRequest({ action: 'revoke', id: button.dataset.tokenId });
+          await showTokens();
+        }
+      } catch (cause) {
+        message = errorText(cause);
+        formError(message);
+      } finally {
+        busy = false;
+        refresh();
+      }
+      return true;
+    }
     switch (mode) {
+      case 'create-token': {
+        if (!local || !backing?.exists || !vault.unlocked || vault.dirty) break;
+        show(
+          'Crear token CLI',
+          `<p>Permite desbloquear este almacén desde el CLI sin introducir su contraseña.</p><div class="form-field"><label for="vault-token-duration">Duración del acceso</label><select id="vault-token-duration" required>${tokenDurations.map(({ hours, label }) => `<option value="${hours}">${label}</option>`).join('')}</select></div><p>El intervalo comienza al crear el token. La caducidad impide nuevos desbloqueos; no retira claves que un cliente ya haya copiado.</p>`,
+          'create-token',
+          'Crear token',
+        );
+        break;
+      }
       case 'reload-local':
         await loadConfigured(true);
         break;
@@ -481,7 +507,8 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
       event.preventDefault();
       if (busy) return;
       const input = (id: string) =>
-        form.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)!.value;
+        form.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`#${id}`)!
+          .value;
       const mode = form.dataset.vaultForm;
       const password = ['unlock', 'new', 'rekey'].includes(mode || '')
         ? input('vault-password')
@@ -495,16 +522,43 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
         .querySelectorAll<HTMLButtonElement>('button')
         .forEach((button) => (button.disabled = true));
       try {
+        if (mode === 'create-token') {
+          if (!local || !backing?.exists || !vault.unlocked || vault.dirty || !openingPassword)
+            throw new Error('Desbloquea y guarda el almacén antes de crear un token.');
+          const hours = Number(input('vault-token-duration'));
+          if (!tokenDurations.some((duration) => duration.hours === hours))
+            throw new Error('Elige una duración válida.');
+          const expires = new Date(Math.floor(Date.now() / 1000) * 1000 + hours * 3600000);
+          const created = await tokenRequest({
+            action: 'create',
+            expiresAt: expires.toISOString(),
+            reference: backing.reference,
+            version: backing.version,
+          });
+          let token;
+          try {
+            token = await sealUnlockToken(
+              created.publicKey,
+              created.expiresAt,
+              openingPassword,
+              created.binding,
+            );
+          } catch (cause) {
+            await tokenRequest({ action: 'revoke', id: created.id });
+            throw cause;
+          }
+          show(
+            'Token CLI creado',
+            `<p>Caduca ${escape(expires.toLocaleString())}. Copia el token ahora; no se conserva en la web al cerrar.</p><div class="form-field"><label for="vault-token">Token privado</label><textarea id="vault-token" readonly autocomplete="off" spellcheck="false"></textarea></div><button class="button quiet" type="button" data-vault-action="copy-token">Copiar token</button><p>Entrégalo al CLI mediante <code>--token-stdin</code> o una variable privada. No lo pegues en el chat ni en argumentos.</p>`,
+            'token-created',
+            'Cerrar',
+          );
+          dialog.querySelector<HTMLTextAreaElement>('#vault-token')!.value = token;
+          return;
+        }
         if (mode === 'unlock') {
           await vault.unlock(encoded, password);
           openingPassword = password;
-          if (local && backing)
-            await rememberRuntimePassword(
-              remote ? 'dinahosting' : 'local',
-              loadedEnvironment,
-              backing.path,
-              password,
-            );
         }
         if (mode === 'new') {
           if (local && (!backing || backing.exists))
@@ -522,12 +576,10 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
           selected = '';
           query = '';
           revealed = false;
-          if (local) pendingPassword = password;
         }
         if (mode === 'rekey') {
           await vault.rekey(password);
           openingPassword = password;
-          if (local) pendingPassword = password;
         }
         if (mode === 'add' || mode === 'edit') {
           const name = input('vault-name').trim();
@@ -647,7 +699,7 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
   async function refreshReferences() {
     if (!local || busy) return;
     busy = true;
-    const requestGeneration = generation;
+    const requestGeneration = ++generation;
     refresh();
     try {
       await refreshDeployment();
@@ -684,7 +736,7 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
     }
     busy = true;
     message = '';
-    const requestGeneration = generation;
+    const requestGeneration = ++generation;
     refresh();
     try {
       await refreshDeployment();
@@ -707,37 +759,20 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
         throw new Error(metadata.error || 'No se pudo consultar el proveedor configurado.');
       requirements = metadata.references || [];
       referenceWarnings = metadata.referenceWarnings || [];
-      if (!['file', 'aws-secrets-manager'].includes(metadata.provider))
-        throw new Error('Proveedor de secretos no disponible. Revisa la configuración.');
-      if (
-        !force &&
-        provider === metadata.provider &&
-        (metadata.provider === 'file'
-          ? backing?.path === metadata.file
-          : secretId === metadata.secretId)
-      )
-        return;
+      if (metadata.provider !== 'file' || !metadata.configured)
+        throw new Error('El almacén unificado local no está disponible. Reinicia el asistente.');
+      if (!force && backing?.path === metadata.file) return;
       vault.lock();
       backing = undefined;
       openingPassword = '';
-      encoded = filename = pendingPassword = '';
-      provider = metadata.provider;
-      secretId = metadata.secretId || '';
-      if (provider === 'aws-secrets-manager') return;
-      if (!metadata.configured)
-        throw new Error(
-          'Configura y aplica el acceso SFTP en Configuración para abrir el fichero de secretos de Dinahosting.',
-        );
+      encoded = filename = '';
       const stateResponse = await fetch(endpoint + '/state', { cache: 'no-store' });
       if (!stateResponse.ok) throw new Error('No se pudo conectar con el asistente.');
       csrf = (await stateResponse.json()).csrf;
-      const response = await fetch(
-        endpoint + '/secrets' + (remote ? '?target=' + encodeURIComponent(targetId) : ''),
-        {
-          cache: 'no-store',
-          headers: { 'X-CSRF-Token': csrf },
-        },
-      );
+      const response = await fetch(endpoint + '/secrets', {
+        cache: 'no-store',
+        headers: { 'X-CSRF-Token': csrf },
+      });
       const result = await response.json();
       if (!currentRequest()) return;
       if (loadedEnvironment !== (deploymentContext()?.environment || 'dev'))
@@ -752,40 +787,10 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
         exists: result.exists,
       };
       encoded = result.encoded;
-      pendingPassword = '';
       filename = result.path.split(/[\\/]/).pop() || 'secrets.enc.json';
       selected = query = '';
       revealed = false;
       lastActivity = Date.now();
-      const remembered = await savedRuntimePassword(
-        remote ? 'dinahosting' : 'local',
-        loadedEnvironment,
-        backing.path,
-      );
-      if (!currentRequest()) return;
-      if (remembered && result.exists) {
-        try {
-          await vault.unlock(encoded, remembered);
-        } catch {
-          message = 'La contraseña recordada no abre este fichero. Introduce la contraseña actual.';
-        }
-        if (!currentRequest()) {
-          vault.lock();
-          return;
-        }
-        if (vault.unlocked) {
-          try {
-            await rememberRuntimePassword(
-              remote ? 'dinahosting' : 'local',
-              loadedEnvironment,
-              backing.path,
-              remembered,
-            );
-          } catch (cause) {
-            message = errorText(cause);
-          }
-        }
-      }
     } catch (cause) {
       if (requestGeneration === generation) message = errorText(cause);
     } finally {
@@ -796,7 +801,6 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
   return {
     setupVault,
     vaultContext,
-    renderVaultSidebar,
     renderVault,
     vaultClick,
     loadConfigured,
@@ -821,28 +825,6 @@ function createVaultUI(source: 'general' | 'local' | 'dinahosting' = 'general', 
         if (backing?.exists && encoded && !vault.unlocked && !message) unlockDialog();
       },
     }),
-    previewSecret: (name: string, environment: string, file: string | undefined) => {
-      if (
-        provider !== 'file' ||
-        loadedEnvironment !== environment ||
-        !backing ||
-        backing.path !== file ||
-        !vault.unlocked
-      )
-        throw new Error('Desbloquea el sobre del destino en Secretos.');
-      return vault.value(name);
-    },
-    invalidate: () => {
-      generation++;
-      provider = undefined;
-      secretId = '';
-      backing = undefined;
-      pendingPassword = '';
-      if (!vault.dirty) vault.lock();
-      else
-        message =
-          'El contexto cambió. Descarga tus cambios cifrados antes de volver a abrir los secretos.';
-    },
   };
 }
 
@@ -869,13 +851,7 @@ async function openAdditionalFile(file: File) {
   const manager = additionalDocument();
   await manager.loadFile(file);
 }
-export function setupVault(
-  options: Parameters<typeof localVault.setupVault>[0] & {
-    localActive?: () => boolean;
-    remoteActive?: () => boolean;
-    remoteTarget?: () => string;
-  },
-) {
+export function setupVault(options: Parameters<typeof localVault.setupVault>[0]) {
   vaultOptions = options;
   localVault.setupVault({
     ...options,
@@ -896,8 +872,7 @@ export const renderVaultSidebar = () =>
       '',
     )}<button class="button quiet" data-vault-action="open-extra">Abrir fichero…</button><button class="button quiet" data-vault-action="new-extra">Nuevo fichero…</button><p>Los ficheros adicionales conservan su propia sesión. Solo el almacén unificado alimenta el sistema.</p></div></aside>`;
 export const renderVault = () => selectedDocument().renderVault();
-export const renderLocalVault = () => localVault.renderVault();
-export const openLocalVault = () => unifiedSource().open();
+export const openUnifiedVault = () => unifiedSource().open();
 export async function vaultClick(button: HTMLButtonElement) {
   const id = button.dataset.vaultDocument;
   if (id && documents.has(id)) {
@@ -930,18 +905,5 @@ export async function vaultClick(button: HTMLButtonElement) {
   return handled;
 }
 
-export const renderDinahostingVault = () => localVault.renderVault();
-export function previewRuntimeSecret(
-  destination: 'local' | 'dinahosting' | 'aws',
-  environment: string,
-  name: string,
-  source?: { provider?: string; file?: string },
-) {
-  return unifiedSecret(name);
-}
-export const openDinahostingVault = openLocalVault;
 export const hasUnsavedRuntimeSecrets = () =>
   [...documents.values()].some((v) => v.vaultContext().dirty || v.vaultContext().busy);
-export function invalidateRuntimeVaults() {
-  // The central source and extra files survive branch/destination changes.
-}

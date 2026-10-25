@@ -115,6 +115,34 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
                         },
                       }
                     : {}),
+                  ...(body.step === 'bootstrap'
+                    ? {
+                        prerequisites: {
+                          zone: 'fixture.example.com',
+                          hostedZoneId: 'ZFIXTURE',
+                          toolkits: 'eu-west-1: versión 30 · us-east-1: versión 30',
+                        },
+                      }
+                    : {}),
+                  ...(body.step === 'review'
+                    ? {
+                        review: {
+                          revision: 'a'.repeat(40),
+                          assembly: '.generated/dev/aws/review-fixture',
+                          stacks: [
+                            {
+                              name: 'fixture-dev-platform',
+                              region: 'eu-west-1',
+                              changed: true,
+                              tentative: true,
+                              resources: [
+                                { action: '+', type: 'AWS::S3::Bucket', id: 'FixtureBucket' },
+                              ],
+                            },
+                          ],
+                        },
+                      }
+                    : {}),
                   messages: [
                     body.step === 'identity'
                       ? 'Principal: arn:aws:sts::111122223333:assumed-role/Fixture/launcher'
@@ -151,15 +179,31 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
     await click({ view: 'process' });
   }
   await click({ process: 'install' });
-  await click({ step: '4' });
+  await click({ step: '3' });
   await click({ action: 'run' });
   assert.equal(checks.at(-1).step, 'repository');
-  await click({ step: '4' });
+  await click({ step: '3' });
   assert.ok(app.innerHTML.includes('<dd><code>' + 'a'.repeat(40)));
   failCheck = true;
   await click({ action: 'run' });
   assert.ok(!app.innerHTML.includes('<dd><code>' + 'a'.repeat(40)));
   failCheck = false;
+  await click({ action: 'run' });
+  await click({ step: '4' });
+  await click({ action: 'skip' });
+  await click({ action: 'run' });
+  assert.equal(checks.at(-1).step, 'review');
+  assert.match(app.innerHTML, /<h2>Revisar pruebas, síntesis y cambios/);
+  assert.match(app.innerHTML, /FixtureBucket/);
+  assert.match(app.innerHTML, /Provisional: catálogo o certificado pendiente/);
+  failCheck = true;
+  await click({ action: 'run' });
+  assert.doesNotMatch(app.innerHTML, /FixtureBucket/);
+  failCheck = false;
+  await click({ action: 'run' });
+  await click({ action: 'skip' });
+  await click({ step: '5' });
+  assert.doesNotMatch(app.innerHTML, /FixtureBucket/);
   await click({ process: 'test' });
   await click({ step: '1' });
   holdCheck = true;
@@ -188,7 +232,21 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   assert.match(app.innerHTML, /Pendiente de comprobar con STS/);
   failCheck = false;
   await click({ action: 'run' });
-  // Bootstrap is visible but cannot be executed or marked complete by a timer.
+  await click({ action: 'run' });
+  assert.equal(checks.at(-1).step, 'bootstrap');
+  await click({ step: '3' });
+  assert.match(app.innerHTML, /<dd><code>fixture.example.com/);
+  failCheck = true;
+  await click({ action: 'run' });
+  assert.doesNotMatch(app.innerHTML, /<dd><code>fixture.example.com/);
+  failCheck = false;
+  await click({ action: 'run' });
+  await click({ step: '3' });
+  await click({ action: 'skip' });
+  await click({ step: '3' });
+  assert.doesNotMatch(app.innerHTML, /<dd><code>fixture.example.com/);
+  await click({ step: '4' });
+  // The next step remains pending and cannot be marked complete by a timer.
   assert.match(app.innerHTML.match(/<button[^>]*data-action="run"[^>]*>/)[0], /disabled/);
   const count = checks.length;
   await click({ action: 'run' });
@@ -211,32 +269,27 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   assert.doesNotMatch(app.innerHTML, /<small>Comprobado<\/small>/);
   await click({ action: 'reset' });
   assert.doesNotMatch(app.innerHTML, /Omitido por el usuario/);
-  assert.equal(requests.length, 2, 'Instalar y actualizar comprueban Git limpio sin preguntar');
+  assert.equal(requests.length, 0, 'AWS no duplica el consentimiento Git local');
+  await click({ process: 'install' });
+  assert.doesNotMatch(app.innerHTML, /Comprobar que Git está limpio/);
+  assert.match(app.innerHTML, /Comprobar Git y rama remota/);
   context.dirty = true;
   context.context = 'dirty-context';
   await click({ process: 'install' });
-  await click({ step: '0' });
+  for (const step of ['0', '1', '2']) {
+    await click({ step });
+    await click({ action: 'skip' });
+  }
+  await click({ step: '3' });
+  failCheck = true;
   await click({ action: 'run' });
-  assert.equal(modal.open, true);
-  assert.match(modal.innerHTML, /podría no ser trazable/);
-  assert.equal(requests.length, 2, 'El aviso detiene el plan antes de confirmar');
-  await click({ close: '' });
-  assert.equal(modal.open, false);
-  assert.equal(requests.length, 2, 'Cancelar no ejecuta el paso');
-  await click({ action: 'skip' });
-  assert.equal(modal.open, true, 'Saltar también exige consentimiento');
-  context.context = 'changed-after-dialog';
-  await click({ action: 'confirm-git' });
-  assert.match(toast.textContent, /Git cambió/);
-  assert.equal(requests.length, 2, 'Una confirmación antigua no continúa');
-  await click({ action: 'run' });
-  await click({ action: 'confirm-git' });
-  assert.deepEqual(requests.at(-1), { context: context.context, confirmation: 'confirmed' });
-  await click({ view: 'history' });
-  assert.match(app.innerHTML, /Comprobado/);
+  assert.equal(checks.at(-1).step, 'repository');
+  assert.equal(modal.open, false, 'Git sucio no ofrece consentimiento para una publicación AWS');
+  assert.match(app.innerHTML, /role="alert"/);
+  assert.equal(requests.length, 0);
 });
 
-test('UI AWS: permite seleccionar perfil CLI y vaciar rol/sesión heredados sin pedir credenciales', async () => {
+test('UI AWS: permite seleccionar el perfil CLI sin pedir credenciales', async () => {
   const source = await readFile(
     new URL('../utils/deploy-assistant/deployment.ts', import.meta.url),
     'utf8',
@@ -249,7 +302,6 @@ test('UI AWS: permite seleccionar perfil CLI y vaciar rol/sesión heredados sin 
     exports,
     require: () => ({
       unifiedSource: () => ({ unlocked: () => false }),
-      migrateSftpProfile: (profile) => profile,
     }),
   });
   let html = exports.renderDeploymentConfiguration('aws');
@@ -258,14 +310,12 @@ test('UI AWS: permite seleccionar perfil CLI y vaciar rol/sesión heredados sin 
   assert.ok(!html.includes('name="credentials.rolearn"'));
   await exports.updateDeploymentProfile('aws', {
     'credentials.profile': 'fixture-sso',
-    'credentials.rolearn': 'fixture-role',
-    'credentials.sessionname': 'fixture-session',
   });
   html = exports.renderDeploymentConfiguration('aws');
   assert.match(html, /name="credentials.profile"[^>]*value="fixture-sso"/);
-  assert.match(html, /name="credentials.rolearn"/);
-  assert.match(html, /name="credentials.sessionname"/);
-  assert.match(html, /vaciar y configurar en el perfil CLI/);
+  assert.ok(!html.includes('name="credentials.rolearn"'));
+  assert.ok(!html.includes('name="credentials.sessionname"'));
+  assert.match(html, /roles y sus sesiones se configuran en ese perfil/);
   for (const destination of ['local', 'dinahosting'])
     assert.ok(
       !exports.renderDeploymentConfiguration(destination).includes('name="credentials.profile"'),

@@ -100,7 +100,7 @@ async function bundle(environment = 'dev') {
     'package.json': JSON.stringify({ name: 'fixture-project' }),
     REVISION: revision,
     ENVIRONMENT: environment,
-    APPLICATION: JSON.stringify({ mode: 'demo', templateApi: 1 }),
+    APPLICATION: JSON.stringify({ mode: 'demo', templateApi: 2 }),
     'config/base.yaml': 'schemaVersion: 1',
     'apps/backend/dist/server.js': 'fixture-backend',
     'apps/frontend/dist/index.html': 'fixture-frontend',
@@ -316,6 +316,7 @@ async function publishedUpdate(t) {
     environment: 'dev',
     destination: 'dinahosting',
     runtimeFile: directory + '/runtime.yaml',
+    serverRuntimeFile: '/server/dev/.local/runtime/' + generation + '/runtime.yaml',
     secretFile: directory + '/secrets.enc.json',
     keyEnv: 'FIXTURE_KEY',
     yaml: 'configuration:\n  demo:\n    signingSecret: ${secret.demo.signingKey}\n',
@@ -1817,7 +1818,21 @@ test('Passenger HTTP: verifica que los archivos privados están bloqueados sin d
   );
 });
 
-test('Passenger SFTP: conserva directivas, migra SetEnv, rota la generación y protege .local', async () => {
+test('Passenger SFTP: rechaza generaciones sin ruta de servidor antes de escribir', async () => {
+  const memory = memorySftp();
+  await assert.rejects(
+    configurePassenger(
+      memory.client,
+      settings,
+      { runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml', keyEnv: 'FIXTURE_KEY' },
+      'fixture-generation-key-16',
+    ),
+    /Configuración de Passenger/,
+  );
+  assert.equal(memory.writes.length, 0);
+});
+
+test('Passenger SFTP: conserva directivas, reemplaza SetEnv, rota la generación y protege .local', async () => {
   const memory = memorySftp();
   const rootFile = '/app/dev/.htaccess';
   memory.files.set(
@@ -1920,6 +1935,7 @@ test('Passenger SFTP: no retira bloqueos de acceso propios del usuario', async (
     settings,
     {
       runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+      serverRuntimeFile: '/server/dev/.local/runtime/id/runtime.yaml',
       keyEnv: 'FIXTURE_KEY',
     },
     'fixture-generation-key-16',
@@ -2198,7 +2214,7 @@ test('Dinahosting: el manifiesto transporta el producto completo y rechaza entra
   const output = resolve(root, 'release/node');
   await writeFile(
     resolve(output, 'APPLICATION'),
-    JSON.stringify({ mode: 'product', templateApi: 1 }),
+    JSON.stringify({ mode: 'product', templateApi: 2 }),
   );
   await assert.rejects(
     packageManifest(root, { environment: 'dev', revision }),
@@ -2687,6 +2703,7 @@ test(
     assert.equal([...memory.files.keys()].filter((path) => path.endsWith('.enc.json')).length, 1);
     const passenger = {
       runtimeFile: '/app/dev/.local/runtime/id/runtime.yaml',
+      serverRuntimeFile: '/server/dev/.local/runtime/id/runtime.yaml',
       keyEnv: 'FIXTURE_KEY',
     };
     await configurePassenger(good, target, passenger, 'fixture-generation-key-16');

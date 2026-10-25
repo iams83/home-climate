@@ -7,7 +7,6 @@ import {
   renderStepOperations,
   type ConfigurationPaths,
 } from './local.js';
-import { renderDinahostingVault } from './vault.js';
 import { unifiedSecret, unifiedSource } from './secret-source.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
 type Target = {
@@ -359,7 +358,7 @@ export function renderDinahosting(nextView: string) {
   const profileError = deploymentError('dinahosting');
   const heading = `<header class="workspace-heading"><span class="field-label">DINAHOSTING · ENTORNO ${data.checkout.branch === 'main' ? 'MAIN' : 'DEV'}</span><div class="local-controls">${action('config', 'Configuración', 'settings')}${current ? `<a class="button quiet" href="${escape(current.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Abrir aplicación</a>` : ''}</div></header>${current ? `<div class="target-strip"><div class="target-identity">${icon('server')}<div><strong>${escape(current.name)} <span class="badge accent">${escape(current.environment)}</span></strong><code>${escape(current.host)}:${escape(current.port)}${escape(current.remoteDir)}</code></div></div><button class="button quiet branch-label" data-deployment-action="branch">${icon('branch')}${escape(data.checkout.branch)}</button></div>` : '<div class="notice" role="status">El acceso SFTP de este entorno aún no está aplicado en esta sesión. Pulsa «Aplicar acceso SFTP» para usar la configuración guardada.</div>'}`;
   let content = '';
-  if (view === 'config' || view === 'secrets') content = configView();
+  if (view === 'config') content = configView();
   else if (view === 'history')
     content = `<h2 class="section-title">Historial Dinahosting de esta sesión</h2><section class="panel">${
       data.history.length

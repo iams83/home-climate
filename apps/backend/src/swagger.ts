@@ -34,7 +34,8 @@ export function swaggerInitializer(config: Config): string {
       if (target.origin !== window.location.origin || !target.pathname.startsWith(api + '/'))
         throw new Error('Swagger solo ejecuta solicitudes a la API de esta web.');
       request.credentials = 'same-origin';
-      if (!['GET', 'HEAD', 'OPTIONS'].includes((request.method || 'GET').toUpperCase())) {
+      const apiKey = Object.keys(request.headers || {}).some((name) => name.toLowerCase() === 'x-api-key');
+      if (!apiKey && !['GET', 'HEAD', 'OPTIONS'].includes((request.method || 'GET').toUpperCase())) {
         const response = await fetch(api + '/auth/session', { credentials: 'same-origin', cache: 'no-store' });
         if (!response.ok) throw new Error('No se pudo consultar la sesión.');
         const session = await response.json();

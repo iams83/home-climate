@@ -13,11 +13,7 @@ import {
 } from '../packages/config/dist/index.js';
 import { resolveRuntimeConfiguration, decryptSecrets } from '../apps/backend/dist/secrets.js';
 import { SecretVault } from '../utils/deploy-assistant/vault-model.mjs';
-import {
-  parseSftpUri,
-  migrateSftpProfile,
-  legacySftpFields,
-} from '../utils/deploy-assistant/sftp-uri.mjs';
+import { parseSftpUri } from '../utils/deploy-assistant/sftp-uri.mjs';
 import { configurationFixture } from './config-fixture.mjs';
 const root = await configurationFixture({ after });
 const scrypt = createRequire(new URL('../utils/deploy-assistant/vault-model.mjs', import.meta.url))(
@@ -61,8 +57,6 @@ test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña centr
       URL,
       require: () => ({
         ...previewExports,
-        migrateSftpProfile,
-        legacySftpFields,
         unifiedSource: () => source,
         unifiedSecret: source.value,
       }),
@@ -98,12 +92,6 @@ test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña centr
   await exports.updateDeploymentProfile('local', {});
   const local = calls.find(({ body }) => body?.destination === 'local');
   assert.equal(local.body['secrets.password'], undefined);
-  await exports.rememberRuntimePassword(
-    'local',
-    'dev',
-    '/fixture/central.enc.json',
-    'fixture-central-master-16',
-  );
   assert.equal(
     calls.some(({ url }) => url === '/api/deployment/runtime-key'),
     false,
@@ -113,7 +101,6 @@ test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña centr
     0,
     'La contraseña de apertura central nunca se guarda dentro del almacén',
   );
-  assert.equal(await exports.savedRuntimePassword('local'), '');
 });
 
 test('build: ignora montaje, YAML privado y snapshots, sin necesitar catálogo ni secretos', () => {

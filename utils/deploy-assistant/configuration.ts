@@ -2,11 +2,9 @@ import {
   deploymentContext,
   deploymentProfile,
   updateDeploymentProfile,
-  legacyRuntimeValues,
-  runtimeKeys,
   refreshDeployment,
 } from './deployment.js';
-import { previewRuntimeSecret } from './vault.js';
+import { unifiedSecret } from './secret-source.js';
 import { resolvePreviewSecrets, stringify } from './configuration-preview.js';
 
 type Destination = 'local' | 'dinahosting' | 'aws';
@@ -51,7 +49,6 @@ type Editor = {
   validating: boolean;
   error: string;
   notice: string;
-  migrating: boolean;
   generation: number;
   includeMount: boolean;
   resolution: 'source' | 'variables' | 'secrets';
@@ -117,7 +114,6 @@ function make(destination: Destination): Editor {
     validating: false,
     error: '',
     notice: '',
-    migrating: false,
     generation: 0,
     includeMount: true,
     resolution: 'variables',
@@ -143,7 +139,6 @@ async function load(editor: Editor) {
     editor.reference = result.reference;
     editor.result = result;
     editor.drafts = {};
-    editor.migrating = false;
     if (!editor.includeMount) await validate(editor);
   } catch (cause) {
     editor.error = (cause as Error).message;
@@ -155,14 +150,7 @@ async function load(editor: Editor) {
 function resultHTML(editor: Editor) {
   const secrets =
     editor.resolution === 'secrets' && editor.result.value !== undefined
-      ? resolvePreviewSecrets(editor.result.value, (name) =>
-          previewRuntimeSecret(
-            editor.destination,
-            editor.environment,
-            name,
-            editor.result.secretSource,
-          ),
-        )
+      ? resolvePreviewSecrets(editor.result.value, unifiedSecret)
       : null;
   const errors = [...editor.result.errors, ...(secrets?.errors || [])];
   const valid = editor.result.valid && !secrets?.errors.length;
@@ -194,10 +182,7 @@ function paintResult(editor: Editor) {
   const save = document.querySelector<HTMLButtonElement>('[data-configuration-action="save"]');
   if (save)
     save.disabled =
-      editor.saving ||
-      editor.validating ||
-      !(editor.result.saveValid ?? editor.result.valid) ||
-      !dirty(editor);
+      editor.saving || editor.validating || !editor.result.saveValid || !dirty(editor);
   const badge = document.querySelector('[data-runtime-dirty]');
   if (badge) badge.textContent = dirty(editor) ? 'Borrador sin guardar' : 'Guardado';
 }
@@ -241,8 +226,7 @@ export function renderRuntimeConfiguration(destination: Destination, disabled = 
   }
   const values = deploymentProfile(destination),
     file = editor.files.find((file) => file.id === editor.selected);
-  const legacy = legacyRuntimeValues(destination);
-  return `<section class="runtime-configuration" data-runtime-editor="${destination}"><div class="process-toolbar"><h2 class="section-title">Configuración del runtime</h2><span class="badge">${escape(editor.environment)} · ${escape(editor.branch)}</span></div><p class="workflow-note">La aplicación carga estas capas en este orden. El resultado incluye los borradores; el selector permite ver la fuente o resolver sus referencias. Guardar aplica todos los borradores, con reemplazo por fichero y detección de conflictos. Validar no comprueba conexiones ni reinicia servicios.</p><form data-runtime-references="${destination}" autocomplete="off"><div class="form-grid"><div class="form-field"><label for="runtime-private">YAML privado ${destination === 'dinahosting' ? 'del hosting (SFTP)' : 'local'}</label><input id="runtime-private" name="config.privatefile" value="${escape(values['config.privatefile'] || '')}" placeholder="${destination === 'dinahosting' ? '/ruta/privada/private.yaml' : escape((deploymentContext()?.root || '') + (destination === 'local' ? '/.local/local/private.yaml' : `/.local/${editor.environment}/aws/private.yaml`))}" /></div>${destination === 'aws' ? `<div class="form-field"><label for="runtime-catalog">Catálogo de recursos AWS</label><input id="runtime-catalog" name="config.resourcesfile" value="${escape(values['config.resourcesfile'] || '')}" placeholder="Sin catálogo" /></div>` : ''}</div><button class="button quiet" type="submit" ${disabled ? 'disabled' : ''}>Aplicar selección de ficheros</button><p class="vault-form-error" role="status"></p></form>${Object.keys(legacy).length ? `<div class="notice">Hay ajustes antiguos de runtime en el almacén unificado. Ya no se aplican como sobrescrituras. <button class="button quiet" data-configuration-action="migrate" ${disabled ? 'disabled' : ''}>Preparar traslado al YAML privado</button><details><summary>Campos pendientes</summary><code>${Object.keys(legacy).map(escape).join(', ')}</code></details></div>` : ''}${editor.error ? `<div class="notice production" role="alert">${escape(editor.error)}</div>` : ''}${editor.notice ? `<p class="notice" role="status">${escape(editor.notice)}</p>` : ''}<div class="yaml-file-list" aria-label="Capas de configuración">${editor.files.length ? editor.files.map((source, index) => `<button class="yaml-file ${source.id === editor!.selected ? 'active' : ''}" data-configuration-file="${escape(source.id)}"><span class="yaml-order">${index + 1}</span><span><strong>${escape(source.label)}</strong><code>${escape(source.path || 'Sin seleccionar')}</code></span><span class="badge">${source.location === 'sftp' ? 'SFTP' : 'LOCAL'} · ${!source.selected ? 'SIN SELECCIONAR' : !source.available ? 'NO DISPONIBLE' : source.exists ? 'EXISTE' : source.optional ? 'OPCIONAL AUSENTE' : 'FALTA'}</span></button>`).join('') : '<p class="notice">' + (editor.loading ? 'Leyendo las capas…' : 'Carga las capas para editar y validar.') + '</p>'}</div><div class="detail-actions"><button class="button quiet" data-configuration-action="reload" ${editor.loading || editor.saving ? 'disabled' : ''}>Recargar capas</button><button class="button quiet" data-configuration-action="download" ${!file ? 'disabled' : ''}>Descargar borrador</button><span data-runtime-dirty>${dirty(editor) ? 'Borrador sin guardar' : 'Guardado'}</span></div><div class="yaml-panels"><section class="panel"><div class="panel-heading"><span>${escape(file?.label || 'Editor YAML')} · ${file?.location === 'sftp' ? 'hosting' : 'checkout'}</span><span>Lectura / escritura</span></div>${file ? `<code class="yaml-path">${escape(file.path || 'Selecciona la ruta del YAML privado arriba')}</code>${file.error ? `<p class="notice">${escape(file.error)}</p>` : ''}<textarea class="yaml-editor" data-configuration-content aria-label="Contenido YAML ${escape(file.label)}" spellcheck="false" ${disabled || !file.selected || !file.available ? 'readonly' : ''}>${escape(editor.drafts[file.id] ?? (file.exists ? file.content : '{}\n'))}</textarea><div class="detail-actions"><button class="button primary" data-configuration-action="save" ${disabled || editor.saving || editor.validating || !(editor.result.saveValid ?? editor.result.valid) || !dirty(editor) ? 'disabled' : ''}>Guardar borradores</button></div>` : '<div class="empty-state">Selecciona una capa.</div>'}</section><section class="panel" data-runtime-result>${resultHTML(editor)}</section></div><p class="workflow-note">${destination === 'dinahosting' ? 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar y publicar el runtime y configurar Passenger.' : destination === 'aws' ? 'Estas capas se editan en el checkout. Selecciona un catálogo local real para resolver los recursos existentes. Los valores tentativos solo sirven para revisar la mezcla; guardar YAML no publica cambios en AWS.' : 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar el runtime, reconstruir y validar antes de encender el servidor.'}</p></section>`;
+  return `<section class="runtime-configuration" data-runtime-editor="${destination}"><div class="process-toolbar"><h2 class="section-title">Configuración del runtime</h2><span class="badge">${escape(editor.environment)} · ${escape(editor.branch)}</span></div><p class="workflow-note">La aplicación carga estas capas en este orden. El resultado incluye los borradores; el selector permite ver la fuente o resolver sus referencias. Guardar aplica todos los borradores, con reemplazo por fichero y detección de conflictos. Validar no comprueba conexiones ni reinicia servicios.</p><form data-runtime-references="${destination}" autocomplete="off"><div class="form-grid"><div class="form-field"><label for="runtime-private">YAML privado ${destination === 'dinahosting' ? 'del hosting (SFTP)' : 'local'}</label><input id="runtime-private" name="config.privatefile" value="${escape(values['config.privatefile'] || '')}" placeholder="${destination === 'dinahosting' ? '/ruta/privada/private.yaml' : escape((deploymentContext()?.root || '') + (destination === 'local' ? '/.local/local/private.yaml' : `/.local/${editor.environment}/aws/private.yaml`))}" /></div>${destination === 'aws' ? `<div class="form-field"><label for="runtime-catalog">Catálogo de recursos AWS</label><input id="runtime-catalog" name="config.resourcesfile" value="${escape(values['config.resourcesfile'] || '')}" placeholder="Sin catálogo" /></div>` : ''}</div><button class="button quiet" type="submit" ${disabled ? 'disabled' : ''}>Aplicar selección de ficheros</button><p class="vault-form-error" role="status"></p></form>${editor.error ? `<div class="notice production" role="alert">${escape(editor.error)}</div>` : ''}${editor.notice ? `<p class="notice" role="status">${escape(editor.notice)}</p>` : ''}<div class="yaml-file-list" aria-label="Capas de configuración">${editor.files.length ? editor.files.map((source, index) => `<button class="yaml-file ${source.id === editor!.selected ? 'active' : ''}" data-configuration-file="${escape(source.id)}"><span class="yaml-order">${index + 1}</span><span><strong>${escape(source.label)}</strong><code>${escape(source.path || 'Sin seleccionar')}</code></span><span class="badge">${source.location === 'sftp' ? 'SFTP' : 'LOCAL'} · ${!source.selected ? 'SIN SELECCIONAR' : !source.available ? 'NO DISPONIBLE' : source.exists ? 'EXISTE' : source.optional ? 'OPCIONAL AUSENTE' : 'FALTA'}</span></button>`).join('') : '<p class="notice">' + (editor.loading ? 'Leyendo las capas…' : 'Carga las capas para editar y validar.') + '</p>'}</div><div class="detail-actions"><button class="button quiet" data-configuration-action="reload" ${editor.loading || editor.saving ? 'disabled' : ''}>Recargar capas</button><button class="button quiet" data-configuration-action="download" ${!file ? 'disabled' : ''}>Descargar borrador</button><span data-runtime-dirty>${dirty(editor) ? 'Borrador sin guardar' : 'Guardado'}</span></div><div class="yaml-panels"><section class="panel"><div class="panel-heading"><span>${escape(file?.label || 'Editor YAML')} · ${file?.location === 'sftp' ? 'hosting' : 'checkout'}</span><span>Lectura / escritura</span></div>${file ? `<code class="yaml-path">${escape(file.path || 'Selecciona la ruta del YAML privado arriba')}</code>${file.error ? `<p class="notice">${escape(file.error)}</p>` : ''}<textarea class="yaml-editor" data-configuration-content aria-label="Contenido YAML ${escape(file.label)}" spellcheck="false" ${disabled || !file.selected || !file.available ? 'readonly' : ''}>${escape(editor.drafts[file.id] ?? (file.exists ? file.content : '{}\n'))}</textarea><div class="detail-actions"><button class="button primary" data-configuration-action="save" ${disabled || editor.saving || editor.validating || !editor.result.saveValid || !dirty(editor) ? 'disabled' : ''}>Guardar borradores</button></div>` : '<div class="empty-state">Selecciona una capa.</div>'}</section><section class="panel" data-runtime-result>${resultHTML(editor)}</section></div><p class="workflow-note">${destination === 'dinahosting' ? 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar y publicar el runtime y configurar Passenger.' : destination === 'aws' ? 'Estas capas se editan en el checkout. Selecciona un catálogo local real para resolver los recursos existentes. Los valores tentativos solo sirven para revisar la mezcla; guardar YAML no publica cambios en AWS.' : 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar el runtime, reconstruir y validar antes de encender el servidor.'}</p></section>`;
 }
 export function mountConfiguration() {
   const destination = document.querySelector<HTMLElement>('[data-runtime-editor]')?.dataset
@@ -284,31 +268,6 @@ export async function configurationClick(button: HTMLButtonElement) {
       link.download = file.path.split(/[\\/]/).pop() || 'borrador.yaml';
       link.click();
       URL.revokeObjectURL(url);
-    } else if (action === 'migrate') {
-      if (dirty(editor))
-        throw new Error('Guarda o descarga tus borradores antes de preparar el traslado.');
-      if (!deploymentProfile(destination)['config.privatefile']) {
-        if (destination === 'dinahosting')
-          throw new Error('Selecciona primero la ruta del YAML privado del hosting.');
-        await updateDeploymentProfile(destination, {
-          'config.privatefile':
-            (deploymentContext()?.root || '') +
-            (destination === 'local'
-              ? '/.local/local/private.yaml'
-              : `/.local/${editor.environment}/aws/private.yaml`),
-        });
-        await load(editor);
-      }
-      const migrated = await api(editor, 'migrate', {
-        legacy: JSON.stringify(legacyRuntimeValues(destination)),
-      });
-      editor.drafts.private = migrated.content;
-      editor.selected = 'private';
-      editor.migrating = true;
-      editor.notice =
-        'Revisa el borrador del YAML privado. Los ajustes antiguos se retirarán únicamente después de guardar este fichero.';
-      await validate(editor);
-      redraw();
     } else if (action === 'save') {
       editor.saving = true;
       const result = await api(editor, 'save', {
@@ -323,11 +282,6 @@ export async function configurationClick(button: HTMLButtonElement) {
           saved,
         );
         delete editor.drafts[saved.id];
-      }
-      if (editor.migrating && result.saved.some((file: Source) => file.id === 'private')) {
-        await updateDeploymentProfile(destination, {}, runtimeKeys);
-        editor.migrating = false;
-        editor.reference = '';
       }
       if (result.error)
         throw new Error(

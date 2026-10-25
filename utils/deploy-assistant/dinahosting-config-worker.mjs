@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { configurationPaths } from './config-paths.mjs';
 try {
   const root = process.argv[2];
-  const { loadConfig, loadLayers, secretNames, collectSecretReferences } = await import(
+  const { loadConfig, loadLayers, collectSecretReferences } = await import(
     pathToFileURL(resolve(root, 'packages/config/dist/index.js')).href
   );
   const options = {
@@ -24,16 +24,11 @@ try {
         files: c.services.files.provider,
         secrets: c.services.secrets.provider,
       },
-      requiredSecrets: [
-        ...collectSecretReferences(c.product?.secrets),
-        ...(c.demo?.enabled === false
-          ? []
-          : secretNames(c.demo?.signingSecret || 'demo.signingKey')),
-        ...(c.services.auth.provider === 'google' ? secretNames(c.services.auth.clientSecret) : []),
-        ...(c.services.database.provider === 'mysql'
-          ? secretNames(c.services.database.connectionSecret)
-          : []),
-      ],
+      requiredSecrets: collectSecretReferences({
+        services: c.services,
+        product: c.product?.secrets,
+        demo: c.demo?.enabled === false ? undefined : c.demo,
+      }),
     }),
   );
 } catch {

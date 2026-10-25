@@ -1,4 +1,13 @@
-export type RecordValue<T> = { value: T; revision: number; expiresAt?: number };
+import type { DocumentStore } from '@web-template-project/extension-api/backend';
+export type {
+  RecordValue,
+  DocumentKey,
+  DocumentQuery,
+  DocumentPage,
+  DocumentOperation,
+  DocumentTransaction,
+} from '@web-template-project/extension-api/backend';
+export { DocumentConflictError as ConflictError } from '@web-template-project/extension-api/backend';
 export function assertExpiration(expiresAt: number | undefined): void {
   if (
     expiresAt !== undefined &&
@@ -6,15 +15,7 @@ export function assertExpiration(expiresAt: number | undefined): void {
   )
     throw new TypeError('expiresAt debe ser un timestamp Unix representable como fecha');
 }
-export interface Repository {
-  get<T>(key: string): Promise<RecordValue<T> | undefined>;
-  put<T>(
-    key: string,
-    value: T,
-    options?: { expiresAt?: number; expectedRevision?: number },
-  ): Promise<number>;
-  consume<T>(key: string): Promise<RecordValue<T> | undefined>;
-  delete(key: string): Promise<void>;
+export interface Repository extends DocumentStore {
   close(): Promise<void>;
 }
 export interface FileStore {
@@ -27,7 +28,6 @@ export interface SecretStore {
   check(names?: readonly string[]): Promise<void>;
   get(name: string): Promise<string>;
 }
-export class ConflictError extends Error {}
 export class HttpError extends Error {
   constructor(
     public status: 400 | 401 | 403 | 404 | 409 | 503,

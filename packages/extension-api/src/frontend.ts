@@ -1,6 +1,12 @@
 import { sessionSchema, type SessionInfo } from '@web-template-project/contracts';
 import type { ServiceCapabilities } from '@web-template-project/contracts';
+const apiError = Symbol.for('web-template.api-error');
 export class ApiError extends Error {
+  readonly [apiError] = true;
+  // Host and product can load separate copies of the public API.
+  static [Symbol.hasInstance](value: unknown) {
+    return value instanceof Error && (value as ApiError)[apiError] === true;
+  }
   constructor(
     public status: number,
     public code: string,

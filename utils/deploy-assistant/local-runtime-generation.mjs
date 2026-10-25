@@ -66,11 +66,6 @@ const currentFile = (root, environment) => {
   return resolve(root, '.local', environment, 'local', 'current-runtime.json');
 };
 export async function saveLocalGeneration(root, template, encoded, signature) {
-  if (template.publicOnly)
-    throw new LocalError(
-      'El modo de saludo público se ha retirado. Genera el runtime de nuevo.',
-      400,
-    );
   validateEnvelope(encoded);
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(template.keyEnv || ''))
     throw new LocalError(
@@ -93,7 +88,6 @@ export async function saveLocalGeneration(root, template, encoded, signature) {
     keyEnv: template.keyEnv,
     passwordName: `launcher.runtime.local.${template.environment}.${template.generation}.password`,
     count: template.names.length,
-    publicOnly: Boolean(template.publicOnly),
     signature: digest(signature),
     runtimeVersion: digest(template.yaml),
     secretVersion: digest(encoded),
@@ -126,7 +120,6 @@ export async function loadLocalGeneration(root, environment) {
     'keyEnv',
     'passwordName',
     'count',
-    'publicOnly',
     'signature',
     'runtimeVersion',
     'secretVersion',
@@ -148,7 +141,6 @@ export async function loadLocalGeneration(root, environment) {
     metadata.directory !== paths.directory ||
     !Number.isSafeInteger(metadata.count) ||
     metadata.count < 0 ||
-    typeof metadata.publicOnly !== 'boolean' ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(metadata.keyEnv || '') ||
     metadata.passwordName !==
       `launcher.runtime.local.${environment}.${metadata.generation}.password` ||
@@ -162,8 +154,6 @@ export async function loadLocalGeneration(root, environment) {
   return metadata;
 }
 export async function verifyLocalGeneration(metadata) {
-  if (metadata.publicOnly)
-    throw new LocalError('El modo de saludo público se ha retirado. Genera el runtime de nuevo.');
   const [yaml, encoded] = await Promise.all([
     readRegular(metadata.runtimeFile),
     readRegular(metadata.secretFile),

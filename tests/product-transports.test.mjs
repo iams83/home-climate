@@ -1,3 +1,4 @@
+import { documentKey } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,81 @@ import { createApplication } from '../apps/backend/dist/application.js';
 import { configurationFixture } from './config-fixture.mjs';
 import { doubles } from './helpers.mjs';
 import { PlatformClient } from '../packages/extension-api/dist/frontend.js';
+import { ProductHttpError } from '../packages/extension-api/dist/backend.js';
 
+test('product-owned application credentials preserve scope checks, explicit rejection and session CSRF', async (t) => {
+  const config = loadConfig({
+    rootDir: await configurationFixture(t),
+    environment: 'dev',
+    destination: 'local',
+    env: {},
+  });
+  config.demo.enabled = false;
+  const services = doubles();
+  const id = 's'.repeat(43),
+    authenticatedAt = Date.now();
+  await services.repository.put(
+    { partition: 'session', sort: createHash('sha256').update(id).digest('hex') },
+    {
+      identity: { issuer: 'https://example.test', subject: 'alice' },
+      csrfToken: 'synthetic-csrf',
+      authenticatedAt,
+    },
+    { expiresAt: Date.now() / 1000 + 600 },
+  );
+  let valid = true,
+    secretReads = 0;
+  services.secrets.get = async () => {
+    secretReads++;
+    throw new Error('must not read fallback secrets');
+  };
+  const application = await createApplication({
+    config,
+    services,
+    product: () => ({
+      transports: [
+        {
+          path: '/persisted',
+          apiKeyScopes: ['fixture:read'],
+          async authenticateApiKey(request) {
+            const value = request.headers.get('x-api-key');
+            if (!value.startsWith('persisted.')) return;
+            if (!valid || value === 'persisted.rejected')
+              throw new ProductHttpError(401, 'FIXTURE_REJECTED');
+            return {
+              clientId: 'persisted',
+              scopes: value === 'persisted.low' ? [] : ['fixture:read'],
+            };
+          },
+          authorize() {},
+          fetch: (_request, identity) => Response.json(identity),
+        },
+      ],
+    }),
+  });
+  t.after(() => application.close());
+  const call = (headers, method = 'GET') =>
+    application.app.request('/api/product/persisted', { headers, method });
+  const cookie = `wts_${config.project.name}_dev=${id}`;
+  assert.equal((await call({ 'X-API-Key': 'persisted.valid' })).status, 200);
+  assert.equal((await call({ 'X-API-Key': 'persisted.low', Cookie: cookie })).status, 403);
+  assert.equal((await call({ 'X-API-Key': 'persisted.rejected', Cookie: cookie })).status, 401);
+  assert.equal(
+    (await call({ 'X-API-Key': 'persisted.valid', Authorization: 'Bearer fixture' })).status,
+    400,
+  );
+  assert.equal((await call({ 'X-API-Key': 'unknown.value' })).status, 401);
+  valid = false;
+  assert.equal((await call({ 'X-API-Key': 'persisted.valid', Cookie: cookie })).status, 401);
+  assert.equal((await call({ Cookie: cookie }, 'POST')).status, 403);
+  const session = await call(
+    { Cookie: cookie, Origin: config.app.origin, 'X-CSRF-Token': 'synthetic-csrf' },
+    'POST',
+  );
+  assert.equal(session.status, 200);
+  assert.equal((await session.json()).principal.authenticatedAt, authenticatedAt);
+  assert.equal(secretReads, 0);
+});
 test('streaming SSE revalida la sesión y cancela el productor al cerrar la aplicación', async (t) => {
   const config = loadConfig({
     rootDir: await configurationFixture(t),
@@ -19,7 +94,7 @@ test('streaming SSE revalida la sesión y cancela el productor al cerrar la apli
   const id = 's'.repeat(43),
     key = 'session:' + createHash('sha256').update(id).digest('hex');
   await services.repository.put(
-    key,
+    documentKey(key),
     { identity: { issuer: 'https://example.test', subject: 'alice' }, csrfToken: 'fixture' },
     { expiresAt: Date.now() / 1000 + 600 },
   );
@@ -56,12 +131,12 @@ test('streaming SSE revalida la sesión y cancela el productor al cerrar la apli
   t.mock.timers.enable({ apis: ['setInterval'] });
   const first = (await request()).body.getReader();
   assert.equal(new TextDecoder().decode((await first.read()).value), 'data: hello\n\n');
-  await services.repository.delete(key);
+  await services.repository.delete(documentKey(key));
   t.mock.timers.tick(15000);
   assert.equal((await first.read()).done, true);
   assert.equal(cancellations, 1);
   await services.repository.put(
-    key,
+    documentKey(key),
     { identity: { issuer: 'https://example.test', subject: 'alice' }, csrfToken: 'fixture' },
     { expiresAt: Date.now() / 1000 + 600 },
   );
@@ -189,7 +264,7 @@ test('Node transport preserves session expiry, bearer authentication, Origin and
     identity: { issuer: 'https://example.test', subject: 'alice' },
     csrfToken: 'csrf-fixture',
   };
-  await services.repository.put(key, value, { expiresAt: Date.now() / 1000 + 600 });
+  await services.repository.put(documentKey(key), value, { expiresAt: Date.now() / 1000 + 600 });
   const cookie = { cookie: `wts_${config.project.name}_dev=${id}` };
   assert.deepEqual(await (await request(cookie)).json(), { machine: false, subject: 'alice' });
   assert.equal((await request(cookie, 'POST')).status, 403);
@@ -211,9 +286,19 @@ test('Node transport preserves session expiry, bearer authentication, Origin and
     ).status,
     200,
   );
-  await services.repository.put(key, value, { expiresAt: 1 });
+  const lanOrigin = 'http://192.168.0.1:3000';
+  const lanHeaders = { ...cookie, origin: lanOrigin, 'x-csrf-token': 'csrf-fixture' };
+  assert.equal((await request(lanHeaders, 'POST')).status, 403);
+  config.app.additionalOrigins = [lanOrigin];
+  assert.equal((await request({ ...lanHeaders, 'x-csrf-token': 'wrong' }, 'POST')).status, 403);
+  assert.equal(
+    (await request({ ...lanHeaders, origin: 'http://192.168.0.1:3001' }, 'POST')).status,
+    403,
+  );
+  assert.equal((await request(lanHeaders, 'POST')).status, 200);
+  await services.repository.put(documentKey(key), value, { expiresAt: 1 });
   assert.equal((await request(cookie)).status, 401);
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
   assert.equal(
     (
       await application.app.request(

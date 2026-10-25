@@ -75,7 +75,10 @@ test('health: recursos públicos bajo raíz/montaje, sin sesión, login ni escri
       assert.equal(response.headers.get('set-cookie'), null);
       assert.equal(response.headers.get('X-Health-Diagnostics'), null);
     }
-    assert.deepEqual(calls, ['health:database', 'health:database']);
+    assert.deepEqual(calls, [
+      { partition: 'health', sort: 'database' },
+      { partition: 'health', sort: 'database' },
+    ]);
     const spec = await (await application.app.request(`${base}/api/openapi.json`)).json();
     assert.ok(spec.paths[`${base}/api/health`].get.responses['503']);
     assert.equal((await application.app.request(`${base}/api/health/database`)).status, 404);
@@ -193,7 +196,7 @@ test('health: MariaDB denegada conserva los otros estados y permite reintentar',
         return 'mariadb://fictional-user:fictional-password@db.invalid/fixture';
       },
     },
-    'mysql.connection',
+    '${secret.mysql.connection}',
     'fixture',
     1,
     () => ({

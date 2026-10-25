@@ -20,7 +20,7 @@ test('runtime Dinahosting: rutas compuestas con secretos se resuelven desde home
     layerContents: {
       ...configurationLayers(rootDir),
       [resolve(rootDir, 'config/deployments/dev/dinahosting.yaml')]:
-        `app:\n  publicUrl: https://fixture.example/app\n  homeDir: ${JSON.stringify(homeDir)}\nservices:\n  files:\n    directory: \${secret.storage}/files\n  database:\n    provider: nedb\n    file: \${secret.storage}/database.db\n`,
+        `app:\n  publicUrl: https://fixture.example/app\n  homeDir: ${JSON.stringify(homeDir)}\nservices:\n  files:\n    directory: \${secret.storage}/files\n  database:\n    provider: sqlite\n    file: \${secret.storage}/database.db\n`,
     },
   });
   const runtime = await resolveRuntimeConfiguration(config, {
@@ -31,11 +31,10 @@ test('runtime Dinahosting: rutas compuestas con secretos se resuelven desde home
   assert.equal(config.services.files.directory, '${secret.storage}/files');
 });
 
-test('secret: resuelve strings compuestos una sola vez y conserva la sintaxis antigua', async () => {
+test('secret: resuelve referencias explícitas una sola vez y rechaza nombres sin referencia', async () => {
   const values = {
     user: 'fixture-user',
     password: 'fixture-${secret.other}',
-    legacy: 'fixture-value',
   };
   const calls = [];
   const store = {
@@ -52,7 +51,8 @@ test('secret: resuelve strings compuestos una sola vez y conserva la sintaxis an
     'mysql://fixture-user:fixture-${secret.other}@localhost/fixture-user',
   );
   assert.deepEqual(calls, ['user', 'password']);
-  assert.equal(await resolveSecret('legacy', store), 'fixture-value');
+  await assert.rejects(resolveSecret('unwrapped.name', store), /Referencia de secreto requerida/);
+  assert.deepEqual(calls, ['user', 'password']);
 });
 
 test('secret: usa el proveedor AWS y falla cuando falta la entrada (SDK simulado)', async () => {

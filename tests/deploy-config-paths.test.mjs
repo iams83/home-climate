@@ -116,7 +116,7 @@ test('worker local: rutas del perfil privado sin catálogo ni valores privados',
   const resourcesFile = resolve(root, 'fixture-catalog.yaml');
   await writeFile(
     privateFile,
-    'services:\n  secrets:\n    provider: file\n    keyEnv: TEST_UNUSED_KEY\n  files:\n    provider: local\n    directory: ../fixture-files\n  database:\n    provider: nedb\n    file: fixture-data/dev.db\n  auth:\n    provider: google\n    clientId: fictional-private-field-not-forwarded\n    clientSecret: ${secret.google.clientSecret}\n',
+    'services:\n  secrets:\n    provider: file\n    keyEnv: TEST_UNUSED_KEY\n  files:\n    provider: local\n    directory: ../fixture-files\n  database:\n    provider: sqlite\n    file: fixture-data/dev.db\n  auth:\n    provider: google\n    clientId: fictional-private-field-not-forwarded\n    clientSecret: ${secret.google.clientSecret}\n',
   );
   await writeFile(
     resolve(root, 'config/deployments/dev/local.yaml'),
@@ -201,7 +201,7 @@ test('worker Dinahosting: rutas portables del paquete se trasladan al destino SF
   );
   await writeFile(
     resolve(bundle, 'config/destinations/dinahosting.yaml'),
-    'runtime:\n  mode: passenger\napp:\n  publicUrl: https://fixture.example\nservices:\n  files:\n    provider: local\n    directory: /hosting/private/files\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: google.clientSecret\n  database:\n    provider: nedb\n    file: /hosting/private/database.db\n  secrets:\n    provider: file\n    keyEnv: TEST_UNUSED_KEY\n',
+    'runtime:\n  mode: passenger\napp:\n  publicUrl: https://fixture.example\nservices:\n  files:\n    provider: local\n    directory: /hosting/private/files\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: ${secret.google.clientSecret}\n  database:\n    provider: sqlite\n    file: /hosting/private/database.db\n  secrets:\n    provider: file\n    keyEnv: TEST_UNUSED_KEY\n',
   );
   const absoluteResult = await exec(
     process.execPath,

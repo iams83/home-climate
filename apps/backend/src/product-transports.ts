@@ -1,3 +1,4 @@
+import { isAllowedBrowserOrigin } from './browser-origin.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -10,6 +11,7 @@ import { identitySchema } from '@web-template-project/contracts';
 import { resolveSecret } from './secrets.js';
 import type { Services } from './runtime.js';
 import { HttpError } from './ports.js';
+import { createApiKeyAuthenticator } from './api-keys.js';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const equal = (a: string, b: string) => {
@@ -23,6 +25,7 @@ export function productTransports(
   transports: ProductTransport[],
 ) {
   let closed = false;
+  const authenticateApiKey = createApiKeyAuthenticator(config, services.secrets);
   const sockets = new Set<Duplex>();
   const streams = new Set<() => void>();
   const entries = transports.map((transport) => ({
@@ -71,6 +74,20 @@ export function productTransports(
     upgrade = false,
   ): Promise<TransportIdentity> {
     if (closed) throw new HttpError(503, 'TRANSPORT_CLOSED');
+    if (request.headers.has('x-api-key')) {
+      if (request.headers.has('authorization')) throw new HttpError(400, 'AMBIGUOUS_CREDENTIALS');
+      if (transport.apiKeyScopes === undefined) throw new HttpError(403, 'API_KEY_NOT_ALLOWED');
+      const identity = {
+        machine: false,
+        application:
+          (await transport.authenticateApiKey?.(request)) ??
+          (await authenticateApiKey(request, transport.apiKeyScopes)),
+      };
+      if (transport.apiKeyScopes.some((scope) => !identity.application.scopes.includes(scope)))
+        throw new HttpError(403, 'API_KEY_SCOPE_REQUIRED');
+      await transport.authorize(identity);
+      return identity;
+    }
     const authorization = request.headers.get('authorization');
     if (authorization) {
       const reference = transport.secretAlias && config.product?.secrets[transport.secretAlias];
@@ -93,9 +110,14 @@ export function productTransports(
       ?.slice(name.length + 1);
     if (!id || !/^[a-zA-Z0-9_-]{43}$/.test(id) || config.services.auth.provider === 'none')
       throw new HttpError(401, 'AUTH_REQUIRED');
-    const session = await services.repository.get<{ identity: unknown; csrfToken: string }>(
-      `session:${hash(id)}`,
-    );
+    const session = await services.repository.get<{
+      identity: unknown;
+      csrfToken: string;
+      authenticatedAt?: number;
+    }>({
+      partition: 'session',
+      sort: hash(id),
+    });
     if (!session?.expiresAt || session.expiresAt <= Date.now() / 1000)
       throw new HttpError(401, 'AUTH_REQUIRED');
     const parsed = identitySchema.safeParse(session.value.identity);
@@ -103,7 +125,7 @@ export function productTransports(
       throw new HttpError(401, 'AUTH_REQUIRED');
     if (upgrade || !['GET', 'HEAD'].includes(request.method)) {
       if (
-        request.headers.get('origin') !== config.app.origin ||
+        !isAllowedBrowserOrigin(config, request.headers.get('origin')) ||
         (!upgrade && !equal(request.headers.get('x-csrf-token') ?? '', session.value.csrfToken))
       )
         throw new HttpError(403, 'CSRF_REJECTED');
@@ -111,7 +133,12 @@ export function productTransports(
     const { issuer, subject } = parsed.data;
     const identity = {
       machine: false,
-      principal: { issuer, subject, ownerKey: hash(`${issuer}\0${subject}`) },
+      principal: {
+        issuer,
+        subject,
+        ownerKey: hash(`${issuer}\0${subject}`),
+        authenticatedAt: session.value.authenticatedAt,
+      },
     };
     await transport.authorize(identity);
     return identity;

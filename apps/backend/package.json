@@ -13,19 +13,14 @@
     "@aws-sdk/lib-dynamodb": "3.1149.0",
     "@hono/node-server": "1.19.17",
     "@hono/zod-openapi": "1.6.3",
-    "@seald-io/nedb": "4.1.2",
     "@web-template-project/config": "0.1.0",
     "@web-template-project/contracts": "0.1.0",
+    "@web-template-project/demo": "0.1.0",
+    "@web-template-project/extension-api": "0.1.0",
     "hono": "4.13.13",
     "mariadb": "3.5.4",
     "openid-client": "6.8.8",
-    "proper-lockfile": "4.1.2",
     "swagger-ui-dist": "5.33.1",
-    "zod": "4.6.5",
-    "@web-template-project/extension-api": "0.1.0",
-    "@web-template-project/demo": "0.1.0"
-  },
-  "devDependencies": {
-    "@types/proper-lockfile": "4.1.4"
+    "zod": "4.6.5"
   }
 }

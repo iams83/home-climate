@@ -2,11 +2,13 @@
 
 Destino Node/Passenger con Google directo, MySQL/MariaDB, disco y secretos cifrados; no necesita cuenta AWS. Para ejecutarlo, sigue el [checklist](deployment/dinahosting.md). El contrato común está en [configuración](configuracion.md) y la evidencia/pendientes en [estado](estado.md).
 
+El [CLI de Deploy Assistant](../utils/deploy-assistant/CLI.md) permite operar desde agentes sin navegador: configuración, acceso SFTP, runtime, publicación y seguimiento. Conserva las confirmaciones por revisión/comparación y las intervenciones del panel descritas en el checklist.
+
 ## Requisitos
 
 MySQL/MariaDB y ficheros son opcionales con `provider: none`. Sin base de datos desactiva también auth; el launcher no necesitará la conexión SQL ni el secreto Google. La protección del runtime y de sus secretos sigue siendo necesaria. Consulta [recursos opcionales](configuracion.md#recursos-opcionales) y acepta solo los recursos habilitados en el checklist.
 
-Node **>= 22.16**, HTTPS y SFTP con huella SSH verificada. Si seleccionas MySQL/MariaDB, necesitas una base InnoDB propia por entorno. La cuenta utilizada tiene Node 22.23 según el usuario. Confirma permisos SQL y conectividad/TLS siguiendo [operación MySQL/MariaDB](desarrollo-local.md#mysql-y-mariadb-desde-local).
+Node **>= 22.16**, HTTPS y SFTP con huella SSH verificada. Si seleccionas MySQL/MariaDB, necesitas una base InnoDB propia por entorno. Confirma permisos SQL y conectividad/TLS siguiendo [operación MySQL/MariaDB](desarrollo-local.md#mysql-y-mariadb-desde-local).
 
 Dev/main necesitan aplicaciones Passenger distintas, y bases/directorios de datos distintos cuando estén habilitados. El entorno se guarda al compilar: rama `main` → main; cualquier otra rama con nombre → dev. Copiar el paquete a otra carpeta no cambia su entorno.
 
@@ -16,7 +18,7 @@ En un fork, configura los servicios en `product/config/destinations/dinahosting.
 
 - `app.publicUrl`: URL canónica, incluida la subcarpeta. Google debe autorizar su retorno `<publicUrl>/api/auth/callback`.
 - `app.homeDir`: directorio absoluto visto por Passenger, equivalente a la carpeta de `infrastructure.sftp.url` vista por SFTP. Pueden diferir por chroot. Solo se declara en Montaje/YAML privado.
-- Las rutas relativas de disco, NeDB y secretos parten de `app.homeDir`; las capas YAML siguen partiendo del proyecto. Disco utiliza `.local/files` inicialmente.
+- Las rutas relativas de disco, SQLite y secretos parten de `app.homeDir`; las capas YAML siguen partiendo del proyecto. Disco utiliza `.local/files` inicialmente.
 - `app.basePath`, `app.origin`, `app.apiBase` y `services.secrets.file` son calculados y de solo lectura. Declararlos en una capa editable falla.
 - Cada generación asigna `deployment.id` y calcula `services.secrets.file` como `.local/runtime/<ID>/secrets.enc.json`. No admite rutas absolutas ni salidas de `app.homeDir`.
 
@@ -38,7 +40,7 @@ services:
     clientSecret: ${secret.google.clientSecret}
 ```
 
-La API será `/demo/api`, Swagger `/demo/api/docs`. El servidor adapta la base de assets del frontend al montaje, incluidas rutas SPA anidadas. Los snapshots antiguos sin `app.homeDir` deben regenerarse.
+La API será `/demo/api`, Swagger `/demo/api/docs`. El servidor adapta la base de assets del frontend al montaje, incluidas rutas SPA anidadas.
 
 ### Montajes preparados
 
@@ -63,7 +65,7 @@ Ambos montajes referencian además `dinahosting.sftp.fingerprint`: huella SSH ve
 
 ## Crear y publicar el paquete
 
-Dinahosting no utiliza catálogo de recursos: configura MySQL, disco e identidad mediante YAML y referencias a secretos. El launcher ignora selecciones antiguas de catálogo sin leerlas por SFTP. Para arranques manuales, retira `WEB_TEMPLATE_RESOURCES` y `WEB_TEMPLATE_RESOURCES_FILE`; el cargador los rechaza en este destino.
+Dinahosting no utiliza catálogo de recursos: configura MySQL, disco e identidad mediante YAML y referencias a secretos. Para arranques manuales, retira `WEB_TEMPLATE_RESOURCES` y `WEB_TEMPLATE_RESOURCES_FILE`; el cargador los rechaza en este destino.
 
 El launcher construye y prueba `release/node/`, compara hashes, publica su contenido y la generación preparada, y configura Passenger. El bundle incluye dependencias JavaScript, frontend, Swagger y capas públicas; no requiere `npm install` en el hosting. Usa `start.cjs` como entrada. `ENVIRONMENT` y `REVISION` conservan la identidad compilada; no fijes variables que la contradigan.
 
@@ -77,7 +79,7 @@ WEB_TEMPLATE_RUNTIME_CONFIG=/RUTA_APP/.local/runtime/ID/runtime.yaml
 WEB_TEMPLATE_SECRETS_KEY_FILE=/RUTA_APP/.local/runtime/ID/passenger-key.json
 ```
 
-Las rutas son las vistas por Passenger bajo `app.homeDir`. El navegador entrega transitoriamente al launcher solo la contraseña de esa generación; la contraseña maestra permanece en el navegador. El launcher escribe `passenger-key.json` con `{keyEnv,password}` y permisos **0600**, sin descifrar el sobre ni conservar la clave en estado, logs o archivos locales. `start.cjs` la entrega en memoria al mismo proveedor file usado al arrancar y durante Google/SQL/HMAC; no la añade a `process.env`.
+Las rutas son las vistas por Passenger bajo `app.homeDir`. El cliente (navegador o CLI) entrega transitoriamente al launcher solo la contraseña de esa generación; la contraseña maestra permanece en la memoria del cliente. El launcher escribe `passenger-key.json` con `{keyEnv,password}` y permisos **0600**, sin descifrar el sobre ni conservar la clave en estado, logs o archivos locales. `start.cjs` la entrega en memoria al mismo proveedor file usado al arrancar y durante Google/SQL/HMAC; no la añade a `process.env`.
 
 Los `.htaccess` tienen **0644** para que Apache los lea y no contienen contraseñas. `.local/.htaccess` utiliza `Require all denied`. Snapshot, sobre y clave conservan **0600**; Node debe poder leerlos. El paso preserva directivas existentes, rechaza enlaces/conflictos, reemplaza atómicamente y verifica contenido/permisos. Un fallo bloquea la activación de la aplicación. La cuenta debe admitir [SetEnv](https://httpd.apache.org/docs/2.4/mod/mod_env.html#setenv), mod_rewrite y la protección de `.local`; si los rechaza, consultar soporte. No se genera `PassengerFriendlyErrorPages` porque el hosting lo rechaza en `.htaccess`.
 
@@ -126,7 +128,7 @@ Abre `<publicUrl>/api/health`, sin iniciar sesión. En main: [comprobar recursos
 
 Devuelve `ok`, `revision` y `resources` con `secrets`, `files`, `database` y `auth`: `OK` o `ERROR` para los habilitados, `DISABLED` para los desactivados. HTTP 200 indica que todos los habilitados están disponibles; HTTP 503 conserva el JSON completo para identificar los fallos. El [contrato de health](arquitectura.md#hello-world-y-contrato-http) especifica qué verifica cada recurso. No acredita escrituras SQL/S3 ni un login completo con Google.
 
-Consultar los fallos por SFTP en `<app.homeDir>/.local/diagnostics/health.log`: última comprobación fallida, fecha UTC y una línea `[health/check] HEALTH_<RECURSO>_UNAVAILABLE` por recurso fallido con un código permitido. No guarda valores, rutas ni mensajes originales. `X-Health-Diagnostics` indica `file`, `write-failed`, `stderr` o `reporter-failed`, con el significado de la tabla de login siguiente. Un éxito no borra el último fallo: comprobar su fecha. `database.log` de versiones anteriores ya no se actualiza.
+Consultar los fallos por SFTP en `<app.homeDir>/.local/diagnostics/health.log`: última comprobación fallida, fecha UTC y una línea `[health/check] HEALTH_<RECURSO>_UNAVAILABLE` por recurso fallido con un código permitido. No guarda valores, rutas ni mensajes originales. `X-Health-Diagnostics` indica `file`, `write-failed`, `stderr` o `reporter-failed`, con el significado de la tabla de login siguiente. Un éxito no borra el último fallo: comprobar su fecha.
 
 `ER_DBACCESS_DENIED_ERROR` indica acceso denegado a la **base seleccionada**. Revisar en el panel la base exacta y los privilegios del usuario SQL; la base de la URI, si existe, debe coincidir con `services.database.database`. El adaptador requiere CREATE, SELECT, INSERT, UPDATE y DELETE; no crea la base. Si cambias los secretos `dinahosting.<entorno>.mysql.connection` o `dinahosting.<entorno>.mysql.database`, genera y publica otro runtime y reinicia Passenger. No pegues las credenciales en registros ni conversaciones.
 
@@ -147,7 +149,7 @@ Los fallos de `GET <apiBase>/auth/login` que generan `PROVIDER_UNAVAILABLE` inte
 
 Si falta la carpeta tras reproducir el error, consulta esa cabecera en Red del navegador. Si falta también la cabecera en un 503, comprueba que Passenger cargó el paquete nuevo y que la respuesta procede de Node. La revisión `SHA-dirty` puede repetirse entre builds distintos del mismo checkout.
 
-Después de publicar esta versión y reiniciar Passenger, reproduce el login y consulta ese fichero mediante SFTP/explorador. En el montaje main preparado corresponde a `/home/lavandadev/www/web-template/.local/diagnostics/auth.log`. Comparte únicamente su línea de diagnóstico. Si aún utilizas una versión anterior, busca `[auth/login]` en la salida stderr de Node/Passenger; el registro de accesos HTTP o un `apache.error.log` sin entradas nuevas no identifica la fase del fallo.
+Después de publicar esta versión y reiniciar Passenger, reproduce el login y consulta ese fichero mediante SFTP/explorador. Comparte únicamente su línea de diagnóstico.
 
 | Fase                             | Comprobación                                                                              |
 | -------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -155,7 +157,7 @@ Después de publicar esta versión y reiniciar Passenger, reproduce el login y c
 | `AUTH_SECRET_UNAVAILABLE`        | Referencia Google, subconjunto cifrado, clave y permisos de la generación.                |
 | `AUTH_DISCOVERY_UNAVAILABLE`     | HTTPS saliente a accounts.google.com; revisar DNS, conexión y certificado.                |
 | `AUTH_AUTHORIZATION_UNAVAILABLE` | Construcción de la URL de autorización.                                                   |
-| `AUTH_STATE_STORAGE_UNAVAILABLE` | Acceso SQL y permisos de creación/escritura de records.                                   |
+| `AUTH_STATE_STORAGE_UNAVAILABLE` | Acceso SQL y permisos de creación/escritura de document_records_v2.                       |
 | `AUTH_LOGIN_UNAVAILABLE`         | Fallo inesperado al preparar el login; revisar el código permitido y stderr de Passenger. |
 
 Solo se añaden códigos de una lista cerrada, como `ENOTFOUND`, `ECONNREFUSED` o `ER_ACCESS_DENIED_ERROR`. Comparte únicamente esa línea, nunca el log completo ni secretos. Un secreto Google incorrecto suele fallar después del retorno; no explica por sí solo un fallo previo a la redirección. Tras cambiar configuración o secretos, generar y publicar otro runtime antes de reiniciar.

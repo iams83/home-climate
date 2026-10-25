@@ -7,6 +7,7 @@ import { writeConfiguration } from './config-fixture.mjs';
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
 import { checkAwsPrerequisite } from '../utils/deploy-assistant/aws-preflight.mjs';
 import { LocalError, publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
+import { minimumBootstrapVersion } from '../utils/deploy-assistant/aws-bootstrap.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(resolve(tmpdir(), 'template-aws-preflight-'));
@@ -436,4 +437,448 @@ test('AWS identidad: rechaza respuestas inválidas y descarta cambios durante la
       /Cambió la cuenta, región o selección/,
     );
   }
+});
+
+const bootstrapConfig = () => ({
+  project: { name: 'web-template-project' },
+  app: { publicUrl: 'https://web-template-project.lavandadev.net' },
+  infrastructure: {
+    aws: {
+      accountId: caller.Account,
+      region: 'eu-west-1',
+      dns: { hostedZoneId: 'ZFIXTURE', zoneName: 'lavandadev.net' },
+    },
+  },
+});
+const bootstrapReply = (args) => {
+  const region = args[args.indexOf('--region') + 1];
+  switch (args[0]) {
+    case 'sts':
+      return caller;
+    case 'route53':
+      return {
+        id: '/hostedzone/ZFIXTURE',
+        name: 'LavandaDev.net.',
+        private: false,
+        nameServers: ['ns-1.awsdns-01.com.', 'ns-2.awsdns-02.net'],
+      };
+    case 'cloudformation':
+      return {
+        id: `arn:aws:cloudformation:${region}:${caller.Account}:stack/CDKToolkit/fixture-id`,
+        status: 'CREATE_COMPLETE',
+      };
+    case 'ssm':
+      return {
+        name: '/cdk-bootstrap/hnb659fds/version',
+        type: 'String',
+        value: '30',
+        arn: `arn:aws:ssm:${region}:${caller.Account}:parameter/cdk-bootstrap/hnb659fds/version`,
+      };
+    default:
+      assert.fail('Consulta inesperada: ' + args[0]);
+  }
+};
+const bootstrapOptions = (extra = {}) => ({
+  ...identityOptions(),
+  step: 'bootstrap',
+  effective: async () => ({ valid: true, config: bootstrapConfig() }),
+  execute: async (_, args) => ({ stdout: JSON.stringify(bootstrapReply(args)) }),
+  ...extra,
+});
+
+test('AWS DNS/bootstrap HTTP: perfil main/dev, zona pública y toolkit en ambas regiones sin escrituras', async (t) => {
+  const calls = [];
+  let duringQuery = () => {};
+  const s = await serverFixture(t, {
+    awsExecute: async (command, args, settings) => {
+      assert.equal(command, 'aws');
+      const [service, operation] = args;
+      assert.ok(
+        [
+          'sts/get-caller-identity',
+          'route53/get-hosted-zone',
+          'cloudformation/describe-stacks',
+          'ssm/get-parameter',
+        ].includes(`${service}/${operation}`),
+      );
+      assert.ok(args.includes('--query'));
+      assert.equal(settings.timeout, 10000);
+      assert.equal(settings.maxBuffer, 16 * 1024);
+      assert.equal(settings.windowsHide, true);
+      if (service === 'cloudformation') {
+        assert.equal(args[args.indexOf('--stack-name') + 1], 'CDKToolkit');
+        assert.equal(
+          args[args.indexOf('--query') + 1],
+          'Stacks[0].{id:StackId,status:StackStatus}',
+        );
+      }
+      if (service === 'ssm') {
+        assert.equal(args[args.indexOf('--name') + 1], '/cdk-bootstrap/hnb659fds/version');
+        assert.ok(args.includes('--no-with-decryption'));
+        assert.ok(!args.includes('--with-decryption'));
+      }
+      if (service === 'route53') assert.equal(args[args.indexOf('--id') + 1], 'ZFIXTURE');
+      assert.equal(
+        args[args.indexOf('--profile') + 1],
+        'fixture-' + (calls.length < 6 ? 'main' : 'dev'),
+      );
+      calls.push([service, args[args.indexOf('--region') + 1]]);
+      duringQuery(service);
+      return {
+        stdout: JSON.stringify({
+          ...bootstrapReply(args),
+          credentials: 'fixture-private-never-publish',
+        }),
+      };
+    },
+  });
+  for (const environment of ['main', 'dev']) {
+    s.change({ environment, branch: environment, context: environment + '-context' });
+    const saved = await fetch(s.origin + '/api/deployment/profile', {
+      method: 'POST',
+      headers: { Origin: s.origin, 'Content-Type': 'application/json', 'X-CSRF-Token': s.csrf },
+      body: JSON.stringify({
+        destination: 'aws',
+        context: environment + '-context',
+        'credentials.profile': 'fixture-' + environment,
+      }),
+    });
+    assert.equal(saved.status, 200);
+    const response = await s.post({ step: 'bootstrap' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.environment, environment);
+    assert.deepEqual(result.prerequisites, {
+      zone: 'lavandadev.net',
+      hostedZoneId: 'ZFIXTURE',
+      nameServers: 'ns-1.awsdns-01.com., ns-2.awsdns-02.net',
+      toolkits: 'eu-west-1: versión 30 · us-east-1: versión 30',
+    });
+    assert.match(result.messages.join(' '), /Solo lectura/);
+    assert.ok(!JSON.stringify(result).includes('fixture-private'));
+  }
+  assert.deepEqual(calls.slice(0, 6), [
+    ['sts', 'eu-west-1'],
+    ['route53', 'eu-west-1'],
+    ['cloudformation', 'eu-west-1'],
+    ['ssm', 'eu-west-1'],
+    ['cloudformation', 'us-east-1'],
+    ['ssm', 'us-east-1'],
+  ]);
+  duringQuery = (service) => {
+    if (service === 'ssm')
+      s.change({ environment: 'dev', branch: 'dev', context: 'changed-context' });
+  };
+  const stale = await s.post({ step: 'bootstrap' });
+  assert.equal(stale.status, 409);
+  assert.ok(!Object.hasOwn(await stale.json(), 'prerequisites'));
+});
+
+test('AWS DNS/bootstrap: no duplica us-east-1 y mantiene el entorno CLI aislado', async () => {
+  const config = bootstrapConfig();
+  config.infrastructure.aws.region = 'us-east-1';
+  const calls = [];
+  const result = await checkAwsPrerequisite(
+    bootstrapOptions({
+      effective: async () => ({ valid: true, config }),
+      env: {
+        ...publicEnvironment(),
+        AWS_SECRET_ACCESS_KEY: 'fixture-private',
+        AWS_ENDPOINT_URL: 'fixture-private',
+        AWS_PROFILE: 'wrong-profile',
+        WEB_TEMPLATE_PRIVATE_CONFIG: 'fixture-private',
+        HTTPS_PROXY: 'fixture-proxy',
+      },
+      execute: async (_, args, settings) => {
+        for (const key of [
+          'AWS_SECRET_ACCESS_KEY',
+          'AWS_ENDPOINT_URL',
+          'AWS_PROFILE',
+          'WEB_TEMPLATE_PRIVATE_CONFIG',
+        ])
+          assert.equal(settings.env[key], undefined);
+        assert.equal(settings.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS, 'true');
+        assert.equal(settings.env.HTTPS_PROXY, 'fixture-proxy');
+        assert.equal(args[args.indexOf('--profile') + 1], 'default');
+        calls.push(args[0]);
+        return { stdout: JSON.stringify(bootstrapReply(args)) };
+      },
+    }),
+  );
+  assert.deepEqual(calls, ['sts', 'route53', 'cloudformation', 'ssm']);
+  assert.equal(result.prerequisites.toolkits, 'us-east-1: versión 30');
+});
+
+test('AWS DNS/bootstrap: exige cuenta y DNS válidos antes de consultar recursos', async () => {
+  let calls = 0;
+  await assert.rejects(
+    checkAwsPrerequisite(
+      bootstrapOptions({
+        execute: async () => {
+          calls++;
+          return {
+            stdout: JSON.stringify({
+              Account: '999988887777',
+              Arn: caller.Arn.replace(caller.Account, '999988887777'),
+            }),
+          };
+        },
+      }),
+    ),
+    /cuenta devuelta por STS no coincide/,
+  );
+  assert.equal(calls, 1);
+  for (const dns of [
+    { hostedZoneId: 'REPLACE_ZONE', zoneName: 'example.com' },
+    { hostedZoneId: '--debug', zoneName: 'example.com' },
+    { hostedZoneId: 'ZFIXTURE', zoneName: 'REPLACE_ZONE' },
+  ]) {
+    const config = bootstrapConfig();
+    config.infrastructure.aws.dns = dns;
+    await assert.rejects(
+      checkAwsPrerequisite(
+        bootstrapOptions({
+          effective: async () => ({ valid: true, config }),
+          execute: () => assert.fail('No consultar AWS con DNS inválido'),
+        }),
+      ),
+      /Completa infrastructure.aws.dns/,
+    );
+  }
+});
+
+test('AWS DNS/bootstrap: rechaza zona privada, ID/dominio ajenos y respuestas malformadas', async () => {
+  for (const zone of [
+    null,
+    {},
+    { id: 'ZWRONG' },
+    { id: 12 },
+    { id: 'ZFIXTURE', name: 'other.example.com', private: false },
+    { ...bootstrapReply(['route53']), private: true },
+    { ...bootstrapReply(['route53']), private: null },
+    { ...bootstrapReply(['route53']), nameServers: [] },
+    { ...bootstrapReply(['route53']), nameServers: ['fixture-private invalid'] },
+  ]) {
+    await assert.rejects(
+      checkAwsPrerequisite(
+        bootstrapOptions({
+          execute: async (_, args) => ({
+            stdout: JSON.stringify(args[0] === 'route53' ? zone : bootstrapReply(args)),
+          }),
+        }),
+      ),
+      /zona|Zona|Route 53/,
+    );
+  }
+});
+
+test('AWS DNS/bootstrap: toolkit ausente/antiguo, rollback o región/cuenta incorrecta no acreditan preparación', async () => {
+  for (const [service, replacement, expected] of [
+    ['cloudformation', null, /CDKToolkit esperado/],
+    [
+      'cloudformation',
+      {
+        id: `arn:aws:cloudformation:eu-west-1:${caller.Account}:stack/CDKToolkit/fixture`,
+        status: 'UPDATE_IN_PROGRESS',
+      },
+      /no está listo/,
+    ],
+    [
+      'cloudformation',
+      {
+        id: `arn:aws:cloudformation:eu-west-1:${caller.Account}:stack/CDKToolkit/fixture`,
+        status: 'UPDATE_ROLLBACK_COMPLETE',
+      },
+      /no está listo/,
+    ],
+    [
+      'cloudformation',
+      {
+        id: 'arn:aws:cloudformation:us-east-1:999988887777:stack/CDKToolkit/fixture',
+        status: 'CREATE_COMPLETE',
+      },
+      /CDKToolkit esperado/,
+    ],
+    ['ssm', null, /parámetro público/],
+    [
+      'ssm',
+      { ...bootstrapReply(['ssm', '--region', 'eu-west-1']), value: '5' },
+      /antiguo.*versión 5.*al menos 6/,
+    ],
+    [
+      'ssm',
+      { ...bootstrapReply(['ssm', '--region', 'eu-west-1']), value: 'fixture-private' },
+      /parámetro público/,
+    ],
+    [
+      'ssm',
+      { ...bootstrapReply(['ssm', '--region', 'eu-west-1']), type: 'SecureString' },
+      /parámetro público/,
+    ],
+    ['ssm', { ...bootstrapReply(['ssm', '--region', 'us-east-1']) }, /parámetro público/],
+  ]) {
+    await assert.rejects(
+      checkAwsPrerequisite(
+        bootstrapOptions({
+          execute: async (_, args) => ({
+            stdout: JSON.stringify(args[0] === service ? replacement : bootstrapReply(args)),
+          }),
+        }),
+      ),
+      (error) => {
+        assert.match(error.message, expected);
+        assert.ok(!error.message.includes('fixture-private'));
+        return true;
+      },
+    );
+  }
+});
+
+test('AWS DNS/bootstrap: permisos, recursos ausentes, sesión y red producen errores saneados', async () => {
+  for (const [service, details, properties, expected] of [
+    ['route53', 'NoSuchHostedZone', {}, /No existe la zona/],
+    [
+      'cloudformation',
+      'ValidationError: Stack with id CDKToolkit does not exist',
+      {},
+      /Falta el bootstrap.*eu-west-1.*npx cdk bootstrap/,
+    ],
+    ['ssm', 'ParameterNotFound', {}, /Falta el bootstrap.*eu-west-1/],
+    ['route53', 'AccessDenied', {}, /Faltan permisos.*No se ha acreditado que falten recursos/],
+    ['cloudformation', 'AccessDenied', {}, /Faltan permisos/],
+    ['ssm', 'AccessDeniedException', {}, /Faltan permisos/],
+    ['ssm', 'ExpiredToken', {}, /acceso AWS ha caducado/],
+    ['route53', 'Could not connect', {}, /No se pudo consultar Route 53/],
+    ['route53', '', { killed: true }, /tiempo permitido/],
+    ['route53', '', { code: 'ENOENT' }, /No se encuentra AWS CLI/],
+  ]) {
+    await assert.rejects(
+      checkAwsPrerequisite(
+        bootstrapOptions({
+          execute: async (_, args) => {
+            if (args[0] === service)
+              throw Object.assign(new Error('fixture-private-message'), {
+                stderr: details + ' fixture-private-stderr',
+                ...properties,
+              });
+            return { stdout: JSON.stringify(bootstrapReply(args)) };
+          },
+        }),
+      ),
+      (error) => {
+        assert.match(error.message, expected);
+        assert.ok(!error.message.includes('fixture-private'));
+        return true;
+      },
+    );
+  }
+  for (const service of ['route53', 'cloudformation', 'ssm'])
+    await assert.rejects(
+      checkAwsPrerequisite(
+        bootstrapOptions({
+          execute: async (_, args) => ({
+            stdout:
+              args[0] === service
+                ? 'fixture-private-invalid-json'
+                : JSON.stringify(bootstrapReply(args)),
+          }),
+        }),
+      ),
+      /no devolvió una respuesta JSON válida/,
+    );
+});
+
+test('AWS DNS/bootstrap: descarta cambios concurrentes en DNS, cuenta, región, proyecto o perfil', async () => {
+  for (const modify of [
+    (c) => (c.infrastructure.aws.dns.hostedZoneId = 'ZOTHER'),
+    (c) => (c.infrastructure.aws.dns.zoneName = 'other.example.com'),
+    (c) => (c.infrastructure.aws.accountId = '999988887777'),
+    (c) => (c.infrastructure.aws.region = 'us-east-1'),
+    (c) => (c.project.name = 'other-project'),
+    (c, profile) => (profile['credentials.profile'] = 'other-profile'),
+  ]) {
+    const config = bootstrapConfig(),
+      profile = {};
+    await assert.rejects(
+      checkAwsPrerequisite(
+        bootstrapOptions({
+          effective: async () => ({ valid: true, config }),
+          profile: () => profile,
+          execute: async (_, args) => {
+            if (args[0] === 'ssm') modify(config, profile);
+            return { stdout: JSON.stringify(bootstrapReply(args)) };
+          },
+        }),
+      ),
+      /Cambió la configuración DNS/,
+    );
+  }
+});
+
+test('AWS DNS/bootstrap: versión mínima coincide con el DefaultStackSynthesizer instalado', async (t) => {
+  const { App, Stack, CfnResource, DefaultStackSynthesizer } = await import('aws-cdk-lib');
+  const root = await fixture(t);
+  const app = new App({ autoSynth: false, outdir: resolve(root, 'cdk-output') });
+  const stack = new Stack(app, 'BootstrapContract', {
+    env: { account: caller.Account, region: 'eu-west-1' },
+    synthesizer: new DefaultStackSynthesizer(),
+  });
+  new CfnResource(stack, 'Handle', { type: 'AWS::CloudFormation::WaitConditionHandle' });
+  const artifact = app.synth().getStackArtifact(stack.artifactId);
+  assert.equal(artifact.requiresBootstrapStackVersion, minimumBootstrapVersion);
+  assert.equal(artifact.bootstrapStackVersionSsmParameter, '/cdk-bootstrap/hnb659fds/version');
+});
+
+test('AWS revisión HTTP: trabajo exclusivo, CSRF/contexto y liberación tras fallar', async (t) => {
+  let release, entered;
+  const ready = new Promise((done) => (entered = done));
+  const s = await serverFixture(t, {
+    awsExecute: async (file, args) => {
+      if (file === 'git') {
+        if (args.includes('ls-remote')) return { stdout: 'a'.repeat(40) + '\trefs/heads/main\n' };
+        if (args[0] === 'remote')
+          return { stdout: 'git@github.com:fixture-owner/fixture-repository.git' };
+        if (args[0] === 'rev-parse') return { stdout: 'a'.repeat(40) };
+        if (args[0] === 'branch') return { stdout: 'main' };
+        return { stdout: '' };
+      }
+      if (file === 'aws') return { stdout: JSON.stringify(caller) };
+      assert.ok(args.includes('check'));
+      entered();
+      await new Promise((done) => (release = done));
+      throw new Error('fixture-private-test-error');
+    },
+  });
+  assert.equal((await s.post({ step: 'review' }, { 'X-CSRF-Token': '' })).status, 403);
+  assert.equal((await s.post({ step: 'review', context: 'wrong' })).status, 409);
+  const first = s.post({ step: 'review' });
+  await ready;
+  const duplicate = await s.post({ step: 'review' });
+  assert.equal(duplicate.status, 409);
+  assert.match((await duplicate.json()).error, /Espеra|Espera/);
+  const changed = await fetch(s.origin + '/api/deployment/profile', {
+    method: 'POST',
+    headers: { Origin: s.origin, 'Content-Type': 'application/json', 'X-CSRF-Token': s.csrf },
+    body: JSON.stringify({
+      context: 'main-context',
+      destination: 'aws',
+      'credentials.profile': 'other-profile',
+    }),
+  });
+  assert.equal(changed.status, 409);
+  release();
+  const failed = await first;
+  assert.equal(failed.status, 409);
+  assert.match((await failed.json()).error, /npm run check/);
+  assert.equal((await s.post({ step: 'identity' })).status, 200, 'Liberar bloqueo tras fallar');
+});
+
+test('AWS revisión HTTP: exige detener la aplicación local antes de reconstruir', async (t) => {
+  const s = await serverFixture(t, {
+    controller: { activity: () => ({ running: true }), close: async () => {} },
+    awsExecute: () => assert.fail('No comenzar la revisión con aplicación local en marcha'),
+  });
+  const response = await s.post({ step: 'review' });
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /Detén la aplicación local/);
 });

@@ -1,57 +1,42 @@
 # Estado y próximos pasos
 
-Evidencia vigente al **18 de octubre de 2026**. Los contratos están en [arquitectura](arquitectura.md) y [configuración](configuracion.md); el historial de cambios pertenece a Git.
+Revisado el **25 de octubre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
 
-## Operación real
+## Implementado
 
-| Destino     | Verificado                                                                                                                                                                                                | Pendiente                                                                                                                        |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Local       | El usuario confirma instalación, actualización y desinstalación repetidas. Google, nota, fichero, HMAC y reutilización tras reiniciar.                                                                    | Persistencia de la demo con MariaDB.                                                                                             |
-| Dinahosting | Instalación, actualización y desinstalación previamente confirmadas por el usuario. Nueva instalación main con 403 de Apache: identificado un resto del bloqueo de Desinstalación en el `.htaccess` raíz. | Corrección del launcher implementada; pendiente confirmar recuperación HTTP y repetir el [checklist](deployment/dinahosting.md). |
-| AWS         | Infraestructura/pipelines implementados; launcher con Git, configuración, herramientas locales, identidad STS y rama remota implementados y cuatro planes incrementales.                                  | Proceso del launcher y publicación de subconjuntos de secretos; primera publicación real y aceptación dev/main.                  |
+- Identidad proyecto/entorno/revisión, OIDC Google/Cognito, sesiones persistentes, Origin/CSRF y API keys con permisos explícitos. Los transportes admiten verificadores de credenciales del producto, revalidación y fecha de autenticación para operaciones sensibles. [Contrato](autenticacion.md).
+- Documentos API 2 con claves compuestas, consultas ordenadas, revisiones, TTL, consumo atómico y transacciones idempotentes en SQLite, MySQL/MariaDB y DynamoDB. Ficheros disco/S3 y secretos cifrados/Secrets Manager; recursos opcionales explícitos.
+- Producto aislado, demo generada mediante `fork:init`, transportes Node HTTP/SSE/WebSocket y bundles Node/Passenger y Lambda HTTP. El protocolo y la coordinación de cada producto permanecen fuera del núcleo.
+- Deploy Assistant Local/Dinahosting con generaciones, procesos, planes y SFTP; [CLI por ID/cursor](../utils/deploy-assistant/CLI.md) y tokens temporales de 1/4/8 horas o 3/7 días. Los canales privados conservan los secretos fuera del contexto del agente.
+- Puente LAN Local gestionado por el servidor con `runtime.lanHost`; arranque con rollback, cierre conjunto y smoke sobre ambos orígenes. [Acceso LAN](desarrollo-local.md#acceso-desde-la-lan).
+- CDK/CodePipeline y comprobaciones previas AWS del launcher: configuración, herramientas, STS, Git/rama remota, DNS/bootstrap y pruebas/síntesis/diff. Aprovisionamiento, publicación de generaciones de secretos y retirada desde el launcher siguen pendientes; sus pasos no se presentan como ejecutados. [Operación AWS](aws.md).
 
-Comprobación actual del frontend en Local/main: «Backend conectado», saludo, cuatro recursos OK, recomprobación y lectura privada con la sesión existente. La UI se actualiza con Lit y mantiene la CSP sin scripts inline ni intentos de `eval`. Regresiones en [frontend-health](../tests/frontend-health.test.mjs) y [frontend-runtime](../tests/frontend-runtime.test.mjs).
+El snapshot vigente contiene `deployment` y `configuration`; las referencias usan `${deployment.environment}` y `${secret.nombre}`. La API de extensión es mayor 2. Regenera runtime y paquete al actualizar estos contratos; no se convierten formatos retirados ni se leen, importan o modifican datos privados.
 
-Estilos del launcher comprobados en navegador: «Operaciones previstas» usa el componente compartido de Local/Dinahosting/AWS, y «Runtime local seleccionado» presenta las rutas con tipografía monoespaciada y ajuste de línea. El resumen se revisó con datos ficticios y rutas largas, sin leer secretos reales; TypeScript del asistente correcto.
+## Verificación
 
-Se han retirado los marcos exteriores de los paneles, las operaciones y las rutas del runtime, conservando fondos y separadores internos. El formato CSS está comprobado; falta revisar visualmente este último ajuste, ya que el navegador no pudo conectar con el launcher.
+Base genérica integrada y verificada con Node **24.22.1** y npm **11.19.1**, sin modo de desarrollo del núcleo, perfiles privados ni SQL externo. La demo de plantilla se comprueba independientemente del negocio de Argos.
 
-MariaDB **11.8**: caducidad, persistencia del adaptador, CAS entre pools, revisiones y consumo atómico comprobados con una base real. Falta verificar la demo tras reiniciar.
+| Comprobación                 | dev                                                                | main                                                               |
+| ---------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Frontera, TypeScript y build | Correctos                                                          | Correctos                                                          |
+| Aplicación y launcher        | 391 pruebas: 390 correctas, SQL externo omitido                    | 391 pruebas: 390 correctas, SQL externo omitido                    |
+| Infraestructura              | 12 correctas                                                       | 12 correctas                                                       |
+| Empaquetado                  | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable |
+| Síntesis CDK                 | Cuatro stacks                                                      | Cuatro stacks                                                      |
 
-## Comprobaciones automatizadas
+En dev, aplicación e infraestructura pasaron dentro de `check` y empaquetado mediante `test:release`; main completó `npm run check`. Se mantuvo una revisión explícita fija durante cada build/prueba. Ambas pruebas Lambda HTTP se ejecutaron y pasaron en la demo. Los enlaces locales de las guías también se comprueban.
 
-Node **24.19.0**, npm **11.17.0**, sin perfiles privados y con SQL externo desactivado. Las pruebas de sockets/procesos se ejecutaron fuera del aislamiento de Windows.
+La cobertura incluye contrato de documentos y concurrencia simulada, sesiones, scopes, credenciales persistentes del producto, identidad de errores entre bundles, LAN HTTP/WS y CSRF, generaciones y tokens del CLI, recuperación SFTP/Passenger y comprobaciones previas AWS. SQLite/disco y sockets loopback se prueban en temporales. OIDC, DynamoDB, MySQL y consultas AWS usan transportes simulados; síntesis y pruebas no acreditan IAM efectivo, hosting ni hardware.
 
-| Comprobación            | Resultado                                                                                                                                                          |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Aplicación y launcher   | **320 correctas en main**, una integración SQL real omitida. Última comprobación anterior en dev: 302 correctas.                                                   |
-| TypeScript del launcher | Correcto.                                                                                                                                                          |
-| Passenger y planes      | **76 regresiones correctas**: reinstalación retira solo el bloqueo global generado por Desinstalación; conserva reglas propias, protección privada e idempotencia. |
-| Recursos opcionales     | Configuración/snapshot, runtime, health, UI y smoke con `provider: none` correctos; sin accesos a recursos desactivados ni fallback en memoria.                    |
-| Infraestructura         | **11 correctas**, incluidas combinaciones opcionales en dev/main; cuatro stacks sintetizados.                                                                      |
-| Empaquetado             | **8 correctas en dev y en main**, incluido Lambda sin base de datos, ficheros ni Cognito, sin llamadas AWS.                                                        |
-| Documentación           | Enlaces y anclajes locales, formato y comandos contrastados con las fuentes.                                                                                       |
+Existe aceptación previa de identidad, zona y toolkit CDK en la instalación configurada; no se ha repetido ni ampliado durante esta integración. La primera publicación AWS y la aceptación dev/main con servicios reales siguen pendientes. La evidencia anterior de Local/Dinahosting tampoco acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
-Transportes Node incorporados a la API pública mayor 1 y demo de eco WebSocket comprobados en dev/main: raíz/subcarpeta, sesión y Origin, revalidación por mensaje y periódica, revocación, tamaño/binario, aislamiento entre conexiones, reconexión y descarte de respuestas tardías. El fork generado incluye su propio eco; el proxy Vite transporta upgrade y conserva Origin externo. SSE cancela su productor al revocar sesión o cerrar la aplicación. La caché de credenciales máquina comparte lecturas, caduca en un segundo y falla sin reutilizar valores vencidos.
+## Pendientes prioritarios
 
-El paquete Passenger simulado devuelve el eco sobre un socket real; las dos regresiones Lambda HTTP siguen ejecutándose. La comprobación de rechazo AWS para productos exclusivamente Node se omite en la plantilla, que admite AWS. Los controles de Lit se comprobaron también en un DOM de prueba con dependencias de Argos: campo editable, envío por formulario, respuesta de solo lectura y texto escapado. Esto no acredita un navegador con Google real ni el proxy público de Dinahosting; queda pendiente ejecutar allí el [checklist WebSocket](deployment/dinahosting.md#aceptación-y-recuperación).
+1. Aceptar las instalaciones con el [checklist por destino](deployment/README.md): sesiones, permisos, persistencia tras reinicio y copias/restauración.
+2. Verificar MySQL/MariaDB y DynamoDB reales: concurrencia, consultas, transacciones, idempotencia, TTL y permisos sobre el esquema vigente.
+3. Operar retención física, caducados y copias/restauración conforme a [desarrollo local](desarrollo-local.md#mysql-y-mariadb-desde-local).
+4. Cerrar AWS: caché HTML, retención de assets y cabeceras CloudFront, bases Docker por digest, aprovisionamiento del launcher, generaciones de secretos y retirada.
+5. Aceptar la interfaz del launcher en una instalación real: accesibilidad, responsive, almacén y conflictos.
 
-Cobertura relevante:
-
-- Sesión/CSRF, revisión condicional, caducidad y respuestas tardías; selección de proveedores y seis composiciones públicas.
-- Launcher: generaciones cifradas, recuperación/renovación SFTP, consentimiento Git, huella de fuentes, arranque manual, omisiones y aceptación. Las pruebas de protocolo no acreditan el panel real ni el efecto de `.htaccess` en Apache.
-- Secretos AWS: tres regresiones correctas de referencias, pertenencia al proyecto/entorno/cuenta/región y rechazo HTTP al cargar/guardar un `secretId` incompatible con CDK/IAM, también sin catálogo real. Perfiles públicos versionados válidos con la referencia al catálogo.
-- Proceso AWS incremental: cuatro pruebas de configuración main/dev, marcadores y secretos incompatibles, HTTP/contexto/CSRF y herramientas con entorno aislado. La prueba de UI verifica los cuatro planes, omisiones, pasos pendientes sin simulación, errores y descarte de respuestas tardías. Sin consultas reales a secretos ni AWS; falta aceptación del panel reiniciado.
-- Identidad AWS: STS simulado comprueba perfiles main/dev y default explícito, cuenta/ARN, proyección sin credenciales, sesión caducada, perfil ausente, red/timeout, configuración/selección/contexto cambiantes y errores saneados. UI verifica selector de perfil, migración de rol/sesión y retirada de una identidad previa al fallar. Pendiente comprobar el perfil y acceso reales desde el launcher.
-- Rama remota AWS: siete regresiones con Git real y repositorio bare local para main/dev, rama auxiliar, checkout sucio, commits sin publicar y rama ausente; además URL GitHub, fallos saneados, cambios concurrentes y HTTP/contexto/CSRF. UI verifica ejecución y retirada del SHA al fallar. El transporte de GitHub se sustituye por el bare de prueba; pendiente aceptar el acceso GitHub real desde el launcher.
-- [Actualización de un fork](../tests/product-update.test.mjs): historial Git real, sustitución de demo por negocio, dependencia propia y conflicto de lockfile. Conserva las fuentes del producto y comprueba rutas privadas, archivos estáticos y bundle Lambda HTTP API v2 sin llamadas a AWS.
-- CDK/IAM: separación por proyecto/entorno, permisos y frontera del producto, retención y política HTTPS del bucket. Síntesis, SDK/OIDC simulados y Passenger simulado no acreditan despliegue ni permisos efectivos.
-
-## Siguiente trabajo
-
-1. **Mantener Local/Dinahosting y aceptar forks reales.** Conservar regresiones y verificar el flujo demo → negocio → actualización con los proveedores de cada fork. La validación de esta plantilla no valida automáticamente un proyecto derivado.
-2. **Completar el launcher AWS.** Aceptar STS y rama remota con el acceso real y continuar con DNS/bootstrap; después síntesis/diff, plataformas/pipelines, seguimiento por SHA, catálogo automático, generaciones en Secrets Manager, control previo a Publish y desmantelamiento. Seguir las [fases acordadas](aws.md#estado-recuperación-y-fases-de-implementación).
-3. **Aceptar AWS en main**, entorno elegido para la primera publicación; después comprobar dev y coexistencia. Verificar identidad, IAM, DNS/TLS y servicios habilitados. Resolver caché HTML, retención de assets y cabeceras del frontend CloudFront. Seguir el [checklist AWS](deployment/aws.md).
-4. **Verificar recuperación y retirada AWS.** Probar restauración, retención/eliminación y reinstalación; fijar imágenes base por digest tras construirlas.
-
-También pendientes: persistencia de la demo con MariaDB y revisión visual/accesible del gestor de secretos, switch, guardado, arrastre, conflictos y responsive del launcher. Mejoras no bloqueantes: OpenAPI con cookie/CSRF/413 y diagnósticos operativos saneados más completos.
+Los cambios del núcleo se revisan, verifican y registran según [forks](forks.md#actualizar-web-template). Cada producto conserva sus fallos y aceptación en `product/docs/estado.md`.

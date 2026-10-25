@@ -32,9 +32,10 @@ export class FoundationStack extends Stack {
     files?.policy!.applyRemovalPolicy(RemovalPolicy.RETAIN);
     const table =
       c.providers.database === 'dynamodb'
-        ? new dynamodb.Table(this, 'Records', {
+        ? new dynamodb.Table(this, 'DocumentsV2', {
             tableName: c.names.table,
             partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+            sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
             billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
             timeToLiveAttribute: 'expiresAt',
             pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },

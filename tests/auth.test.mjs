@@ -14,7 +14,7 @@ const config = loadConfig({
   environment: 'dev',
   env: {},
 });
-function setup(services = doubles()) {
+function setup(services = doubles(), additionalOrigins = []) {
   const provider = {
     async check() {},
     async authorization(t, redirect) {
@@ -31,7 +31,11 @@ function setup(services = doubles()) {
   };
   return {
     ...createApp(
-      { ...config, rootDir: resolve(import.meta.dirname, '..') },
+      {
+        ...config,
+        app: { ...config.app, additionalOrigins },
+        rootDir: resolve(import.meta.dirname, '..'),
+      },
       { services, identityProvider: provider, serveFrontend: false },
     ),
     services,
@@ -65,6 +69,43 @@ function headers(s) {
     'Content-Type': 'application/json',
   };
 }
+test('LAN session writes require an explicitly allowed origin and a valid CSRF token', async (t) => {
+  const origin = 'http://192.168.0.1:3000';
+  const application = setup(doubles(), [origin]);
+  t.after(() => application.close());
+  const session = await login(application.app);
+  const body = JSON.stringify({ text: 'LAN', expectedRevision: 0 });
+  for (const extra of [
+    { Origin: 'http://192.168.0.2:3000' },
+    { Origin: origin + '.evil.test' },
+    { Origin: 'null' },
+    { Origin: '' },
+    { Origin: origin, 'X-CSRF-Token': 'wrong' },
+  ]) {
+    const response = await application.app.request('/api/product/note', {
+      method: 'PUT',
+      headers: { ...headers(session), ...extra },
+      body,
+    });
+    assert.equal(response.status, 403);
+  }
+  assert.equal(
+    (
+      await application.app.request('/api/product/note', {
+        method: 'PUT',
+        headers: { ...headers(session), Origin: origin },
+        body,
+      })
+    ).status,
+    200,
+  );
+  const start = await application.app.request('/api/auth/login');
+  assert.equal(
+    new URL(start.headers.get('location')).searchParams.get('redirect_uri'),
+    config.app.origin + '/api/auth/callback',
+    'Additional origins do not change OAuth callbacks',
+  );
+});
 test('público, API 404 JSON y recursos protegidos', async () => {
   const { app } = setup();
   assert.equal((await app.request('/api/hello')).status, 200);
@@ -201,7 +242,7 @@ test('state ligado a cookie, consumo único, caducidad y callback inválido', as
   const next = await app.request('/api/auth/login'),
     s = new URL(next.headers.get('location')).searchParams.get('state');
   services.repository.records.get(
-    'oauth:' + createHash('sha256').update(s).digest('hex'),
+    JSON.stringify(['oauth', createHash('sha256').update(s).digest('hex')]),
   ).expiresAt = 1;
   assert.equal(
     (
@@ -226,15 +267,15 @@ test('caducidad de sesión se valida aun sin borrado TTL', async () => {
   const { app, services } = setup(),
     session = await login(app);
   for (const [key, r] of services.repository.records)
-    if (key.startsWith('session:')) r.expiresAt = 1;
+    if (JSON.parse(key)[0] === 'session') r.expiresAt = 1;
   const result = await (
     await app.request('/api/auth/session', { headers: { cookie: session.cookie } })
   ).json();
   assert.equal(result.authenticated, false);
 });
 
-test('NeDB real: login de uso único, nota y sesión persisten tras reiniciar, logout invalida', async (t) => {
-  const directory = await mkdtemp(resolve(tmpdir(), 'template-login-nedb-'));
+test('SQLite real: login de uso único, nota y sesión persisten tras reiniciar, logout invalida', async (t) => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'template-login-sqlite-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const local = loadConfig({
     rootDir: config.rootDir,

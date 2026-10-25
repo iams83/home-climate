@@ -6,6 +6,7 @@ import { FileSecrets, AwsSecrets, resolveRuntimeConfiguration } from './secrets.
 import { createServices } from './runtime.js';
 import { createAuthFailureReporter } from './auth-diagnostics.js';
 import { createHealthFailureReporter } from './health-diagnostics.js';
+import { createLanBridge } from './lan-bridge.js';
 declare global {
   var PhusionPassenger: { configure(options: { autoInstall: boolean }): void } | undefined;
 }
@@ -59,11 +60,12 @@ export async function startServer(
       },
     }),
   );
+  const server = createServer(getRequestListener(application.app.fetch));
+  let bridge: Awaited<ReturnType<typeof createLanBridge>> | undefined;
   try {
     await startupStage('LISTEN_FAILED', () =>
       globalThis.PhusionPassenger?.configure({ autoInstall: false }),
     );
-    const server = createServer(getRequestListener(application.app.fetch));
     application.attachTransports(server);
     server.requestTimeout = 30000;
     server.headersTimeout = 15000;
@@ -79,11 +81,44 @@ export async function startServer(
           else server.listen(config.runtime.port, config.runtime.host, resolve);
         }),
     );
+    let lanUrl: string | undefined;
+    if (config.runtime.lanHost) {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('LAN_BRIDGE_ADDRESS_INVALID');
+      bridge = await startupStage('LAN_BRIDGE_FAILED', () =>
+        createLanBridge({
+          host: config.runtime.lanHost!,
+          port: config.runtime.port,
+          targetHost: address.address,
+          targetPort: address.port,
+        }),
+      );
+      const url = new URL(config.app.publicUrl);
+      url.hostname = config.runtime.lanHost;
+      lanUrl = url.href.replace(/\/$/, '');
+      const closeHttp = server.close.bind(server);
+      const relay = bridge;
+      server.close = (callback) => {
+        void Promise.all([
+          relay.close(),
+          new Promise<void>((resolve, reject) =>
+            closeHttp((error) => (error ? reject(error) : resolve())),
+          ),
+        ]).then(
+          () => callback?.(),
+          (error: Error) => callback?.(error),
+        );
+        return server;
+      };
+      console.log(`Acceso LAN disponible en ${lanUrl}`);
+    }
     console.log(
       `Aplicación ${config.project.name} (${config.deployment.environment}/${config.deployment.destination}) iniciada`,
     );
-    return server;
+    return Object.assign(server, { lanUrl });
   } catch (error) {
+    await bridge?.close().catch(() => {});
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await application.close().catch(() => {});
     throw error;
   }

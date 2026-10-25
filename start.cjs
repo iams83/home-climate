@@ -15,6 +15,8 @@ const diagnostics = {
   LISTEN_FAILED:
     'No se pudo abrir el socket o puerto. Revisa permisos y la configuración de Passenger.',
   EADDRINUSE: 'El puerto o socket está ocupado. Revisa el proceso que lo utiliza.',
+  LAN_BRIDGE_FAILED:
+    'No se pudo abrir el puente LAN. Revisa runtime.lanHost, la interfaz y el puerto configurados.',
   STARTUP_KEY_INVALID:
     'No se pudo leer la clave privada del runtime. Repite Configurar Passenger automáticamente y comprueba los permisos del archivo de clave.',
 };

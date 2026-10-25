@@ -46,6 +46,14 @@ test('huella: ediciones de igual tamaño, altas y bajas de fuentes cambian el re
   const withoutProduct = sourceFingerprint(root);
   await put('product/frontend/public/robots.txt', 'User-agent: *');
   assert.notEqual(sourceFingerprint(root), withoutProduct);
+  for (const path of ['tests/release/fixture.test.mjs', 'product/tests/release/fixture.test.mjs']) {
+    const before = sourceFingerprint(root);
+    await put(path, 'release regression');
+    const added = sourceFingerprint(root);
+    assert.notEqual(added, before, path);
+    await put(path, 'changed regression');
+    assert.notEqual(sourceFingerprint(root), added, path);
+  }
 });
 
 test('huella: cubre paquetes compartidos del producto y excluye la aplicación local independiente', async (t) => {

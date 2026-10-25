@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { Config } from '@web-template-project/config';
 import { loadProductMetadata, serviceCapabilities } from '@web-template-project/config';
@@ -6,10 +7,13 @@ import type {
   ProductBackend,
   ProductBackendContext,
   ProductTransport,
+  DocumentKey,
+  DocumentQuery,
 } from '@web-template-project/extension-api/backend';
 import type { Services } from './runtime.js';
 import { resolveSecret } from './secrets.js';
 import { routeRegistry, type ExtensionRoute } from './extension-routes.js';
+import { validateKey, validateTransaction } from './document-repository.js';
 export async function prepareProduct(
   config: Config,
   services: Services,
@@ -41,6 +45,10 @@ export async function prepareProduct(
       ).createProductBackend as ProductBackend);
     if (typeof factory !== 'function') throw new Error('PRODUCT_BACKEND_INVALID');
     const namespace = `product:${config.project.name}:${config.deployment.environment}:`;
+    const documentKey = (key: DocumentKey) => {
+      validateKey(key);
+      return { ...key, partition: namespace + key.partition };
+    };
     const filesPrefix = `product/${config.project.name}/${config.deployment.environment}/`;
     const fileKey = (key: string) => {
       if (
@@ -61,10 +69,38 @@ export async function prepareProduct(
       capabilities: serviceCapabilities(config.services),
       routes: routeRegistry(`${config.app.apiBase}/product`, routes),
       documents: {
-        get: (key) => services.repository.get(namespace + key),
-        put: (key, value, options) => services.repository.put(namespace + key, value, options),
-        consume: (key) => services.repository.consume(namespace + key),
-        delete: (key) => services.repository.delete(namespace + key),
+        get: (key) => services.repository.get(documentKey(key)),
+        put: (key, value, options) => services.repository.put(documentKey(key), value, options),
+        consume: (key) => services.repository.consume(documentKey(key)),
+        delete: (key) => services.repository.delete(documentKey(key)),
+        query: async <T>(query: DocumentQuery) => {
+          validateKey({ partition: query.partition, sort: 'query' });
+          const page = await services.repository.query<T>({
+            ...query,
+            partition: namespace + query.partition,
+          });
+          return {
+            ...page,
+            items: page.items.map((item) => ({
+              ...item,
+              key: { ...item.key, partition: item.key.partition.slice(namespace.length) },
+            })),
+          };
+        },
+        transact: (transaction) => {
+          validateTransaction(transaction);
+          return services.repository.transact({
+            requestId: createHash('sha256')
+              .update(namespace)
+              .update('\0')
+              .update(transaction.requestId)
+              .digest('hex'),
+            operations: transaction.operations.map((operation) => ({
+              ...operation,
+              key: documentKey(operation.key),
+            })),
+          });
+        },
       },
       files: {
         check: () => services.files.check(),
@@ -93,6 +129,12 @@ export async function prepareProduct(
       if (
         !/^\/[a-z][a-z0-9-]*$/.test(transport.path) ||
         transports.some((t) => t.path === transport.path)
+      )
+        throw new Error('PRODUCT_TRANSPORT_INVALID');
+      if (
+        transport.apiKeyScopes !== undefined &&
+        (!Array.isArray(transport.apiKeyScopes) ||
+          transport.apiKeyScopes.some((s) => !/^[a-z][a-z0-9:_-]{0,95}$/.test(s)))
       )
         throw new Error('PRODUCT_TRANSPORT_INVALID');
       if (transport.secretAlias !== undefined && !config.product?.secrets[transport.secretAlias])

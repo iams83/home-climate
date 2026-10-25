@@ -2,9 +2,11 @@
 
 [Índice](README.md) · [Proveedores y secretos](../desarrollo-local.md)
 
+Para un agente, sigue el [flujo Local del CLI](../../utils/deploy-assistant/CLI.md#actualización-local-desde-un-agente). Usa este checklist para los requisitos del destino y la aceptación funcional; el CLI registra las mismas confirmaciones y permite monitorizar por ID.
+
 Si has desactivado recursos con `provider: none`, omite sus pasos de configuración/prueba y acepta las funciones habilitadas del producto. Sin base de datos, desactiva también auth. [Recursos opcionales](../configuracion.md#recursos-opcionales).
 
-Por defecto: destino **local**, entorno inferido de Git (**main → main; otras ramas → dev**), URL `http://localhost:3000`, Node, NeDB embebida, disco privado, sobre cifrado y Google directo. Prepara Google y los secretos antes de arrancar. El saludo, health y Swagger son rutas públicas de la aplicación encendida.
+Por defecto: destino **local**, entorno inferido de Git (**main → main; otras ramas → dev**), URL `http://localhost:3000`, Node, SQLite embebida, disco privado, sobre cifrado y Google directo. Prepara Google y los secretos antes de arrancar. El saludo, health y Swagger son rutas públicas de la aplicación encendida.
 
 Puedes usar el [asistente local](../../utils/deploy-assistant/README.md#servidor-local): instalar/actualizar genera `runtime.yaml` y un subconjunto cifrado en `.local/<entorno>/local/deployments/<UUID>/`. El plan espera en **Arrancar el servidor manualmente**: encender **Servidor local** con el switch de la cabecera. Al confirmar el arranque, avanza a **Comprobar la publicación** y después pide **Aceptar el flujo funcional**. Cada arranque, incluido el forzado, exige esa generación y el almacén unificado desbloqueado. El checklist siguiente utiliza terminal. En ambos casos, smoke y aceptación se realizan con el servidor encendido.
 
@@ -66,8 +68,8 @@ Para ejecutar desde terminal una generación preparada por el launcher, seleccio
 
 - [ ] Iniciar sesión con Google, guardar/recuperar la nota, escribir/leer/borrar un fichero y comprobar HMAC.
 - [ ] En WebSocket, escribir «Hola», pulsar Enviar o Enter y comprobar el eco en «Respuesta del servidor». Probar reconexión y logout; la respuesta se limpia al salir. En HMR, Vite conserva el prefijo y adapta Origin solo para sus dos orígenes locales permitidos.
-- [ ] Detener con Ctrl+C, arrancar y confirmar persistencia de sesión, nota y fichero; comprobar logout/nuevo login. NeDB admite un único proceso por fichero.
-- [ ] Registrar evidencia en `product/docs/` y conservar copias de datos/secretos; detener Node antes de una copia consistente de NeDB.
+- [ ] Detener con Ctrl+C, arrancar y confirmar persistencia de sesión, nota y fichero; comprobar logout/nuevo login. Comprueba además las restricciones de procesos del producto.
+- [ ] Registrar evidencia en `product/docs/` y conservar copias de datos/secretos; detener Node antes de una copia consistente de SQLite.
 
 ## Cada actualización y desarrollo
 

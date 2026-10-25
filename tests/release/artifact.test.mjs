@@ -1,3 +1,4 @@
+import { documentKey } from '../helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readdir, readFile } from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { WebSocket } from 'ws';
 const root = resolve(import.meta.dirname, '../..'),
   release = resolve(root, 'release/node');
 import { createHash, randomBytes } from 'node:crypto';
-import { NedbRepository } from '../../apps/backend/dist/nedb-repository.js';
+import { SqliteRepository } from '../../apps/backend/dist/sqlite-repository.js';
 import { encryptSecrets } from '../../apps/backend/dist/secrets.js';
 import { smoke } from '../../scripts/smoke.mjs';
 import { publicConfigurationFiles } from '../../scripts/release-config.mjs';
@@ -137,10 +138,10 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
         `${project}-${environment}-${base ? base.slice(1) : 'root'}.db`,
       );
       const sessionId = randomBytes(32).toString('base64url');
-      const seed = new NedbRepository(databaseFile);
+      const seed = new SqliteRepository(databaseFile);
       try {
         await seed.put(
-          'session:' + createHash('sha256').update(sessionId).digest('hex'),
+          documentKey('session:' + createHash('sha256').update(sessionId).digest('hex')),
           {
             identity: { issuer: 'https://test.example', subject: 'artifact' },
             csrfToken: 'test-csrf',
@@ -152,7 +153,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
       }
       await writeFile(
         process.env.WEB_TEMPLATE_PRIVATE_CONFIG,
-        `app:\n  homeDir: ${JSON.stringify(privateDir)}\n  publicUrl: http://localhost:3000${base}\nservices:\n  database:\n    provider: nedb\n    file: ${JSON.stringify(databaseFile)}\n  auth:\n    provider: google\n    clientId: ${base === '/login-error' ? "''" : 'fictional-google-client'}\n    clientSecret: \u0024{secret.google.clientSecret}\n`,
+        `app:\n  homeDir: ${JSON.stringify(privateDir)}\n  publicUrl: http://localhost:3000${base}\nservices:\n  database:\n    provider: sqlite\n    file: ${JSON.stringify(databaseFile)}\n  auth:\n    provider: google\n    clientId: ${base === '/login-error' ? "''" : 'fictional-google-client'}\n    clientSecret: \u0024{secret.google.clientSecret}\n`,
       );
       process.env.WEB_TEMPLATE_RUNTIME_CONFIG = resolve(privateDir, 'runtime.yaml');
       await writeFile(

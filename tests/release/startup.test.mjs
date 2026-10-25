@@ -32,7 +32,7 @@ test('arranque Passenger: faltan variables; termina inmediatamente sin esperar a
   assert.match(result.stderr, /Faltan WEB_TEMPLATE_DESTINATION/);
 });
 
-test('entrada: clave privada por fichero, sustitución de variable antigua y errores sin valores secretos', async () => {
+test('entrada: clave privada por fichero, entorno intacto y errores sin valores secretos', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'template-startup-key-'));
   await mkdir(join(dir, 'apps/backend/dist'), { recursive: true });
   await copyFile(entry, join(dir, 'start.cjs'));
@@ -81,7 +81,7 @@ test('arranque bundle: distingue configuración, clave ausente y sobre incorrect
   };
   await writeFile(
     privateFile,
-    `app:\n  homeDir: ${JSON.stringify(dir)}\n  publicUrl: https://example.invalid\nservices:\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: \u0024{secret.mysql.database}\n`,
+    `app:\n  homeDir: ${JSON.stringify(dir)}\n  publicUrl: https://example.invalid\nservices:\n  database:\n    provider: mysql\n    connectionSecret: \u0024{secret.mysql.connection}\n    database: \u0024{secret.mysql.database}\n`,
   );
   const invalid = run(dir, { ...variables, WEB_TEMPLATE_DESTINATION: 'not-a-destination' });
   assert.equal(invalid.status, 1);
@@ -102,9 +102,11 @@ test('arranque bundle: distingue configuración, clave ausente y sobre incorrect
   assert.match(incorrect.stderr, /No se pudieron resolver los secretos/);
   assert.doesNotMatch(incorrect.stderr, /fictional-|private.yaml/);
   // El launcher utiliza EADDRINUSE para distinguir un puerto ocupado de otros fallos.
+  // Argos inicializa sus documentos antes de escuchar; esta prueba de puerto
+  // utiliza SQLite temporal y no depende de una conexión MySQL ficticia.
   await writeFile(
     privateFile,
-    `app:\n  homeDir: ${JSON.stringify(dir)}\n  publicUrl: https://example.invalid\nservices:\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: fictional-db\n`,
+    `app:\n  homeDir: ${JSON.stringify(dir)}\n  publicUrl: https://example.invalid\nservices:\n  database:\n    provider: sqlite\n    file: ${JSON.stringify(join(dir, 'occupied.sqlite'))}\n`,
   );
   const occupied = spawnSync(
     process.execPath,

@@ -56,6 +56,8 @@ La identidad de un usuario procede de `issuer + subject` (`sub` OIDC). El backen
 
 ## Usar la API de backend
 
+Para aceptar credenciales de aplicaciones además de sesiones, consulta [autenticación simultánea](autenticacion.md). Las rutas y los transportes deben admitirlas expresamente y autorizar los recursos del producto con `application.clientId` y sus permisos.
+
 Importa exclusivamente la API pública, por ejemplo:
 
 ```ts
@@ -72,14 +74,17 @@ export const createProductBackend: ProductBackend = ({ routes, documents }) => {
       output: z.object({ text: z.string() }),
     },
     async ({ principal }) => {
-      const record = await documents.get<{ text: string }>(`profile:${principal!.ownerKey}`);
+      const record = await documents.get<{ text: string }>({
+        partition: 'profile',
+        sort: principal!.ownerKey,
+      });
       return { text: record?.value.text ?? '' };
     },
   );
 };
 ```
 
-Las rutas son relativas a `/product`. `access` es obligatorio: `session` protege lecturas y escrituras; `public` solo admite GET. La plantilla carga/valida sesión, aplica Origin/CSRF en escrituras, valida JSON y conserva los errores API JSON. `input` declara el esquema del cuerpo JSON y `output` el de la respuesta 200; ambos se incorporan a OpenAPI. No registres un router raíz ni escribas middleware para sustituir esos controles.
+Las rutas son relativas a `/product`. `access` es obligatorio: `session`, `apiKey`, `sessionOrApiKey` o `public` (solo GET). Las aplicaciones exigen declarar `apiKeyScopes`; la plantilla valida la credencial y el producto autoriza sus recursos. En escrituras de sesión se aplica Origin/CSRF. `input` declara el esquema JSON y `output` el de la respuesta 200; se validan y documentan en OpenAPI. No registres un router raíz ni sustituyas esos controles.
 
 El contexto de arranque entrega documentos, ficheros, lector de secretos por alias, configuración, proyecto/entorno y `onDispose`. Los documentos y ficheros tienen prefijos propios de proyecto/entorno; el producto no obtiene el repositorio de sesiones ni su operación `close`. Los recursos propios deben registrar su cierre con `onDispose` al crearse. La fábrica admite inicialización asíncrona.
 
@@ -101,7 +106,9 @@ Para una aplicación independiente que solo se ejecuta en local, declara sus dir
 
 `context.capabilities` indica si `database`, `files` y `auth` están habilitados; también llega a `mountProduct`. Registra y muestra solo las funciones que necesitan los recursos disponibles. Los puertos desactivados rechazan operaciones con `DATABASE_DISABLED` o `FILES_DISABLED`. Configura `provider: none` bajo `product/config/` según [recursos opcionales](configuracion.md#recursos-opcionales); no necesitas modificar el núcleo para una web sin persistencia. Sin base de datos, auth también debe ser `none`.
 
-`Repository` no ofrece listados, consultas ni transacciones entre documentos. Si el negocio necesita otra semántica, crea puertos y adaptadores propios bajo `product/backend/`. No asumas que NeDB, DynamoDB y MySQL ofrecen una API más amplia que el puerto común.
+La API pública mayor 2 ofrece `DocumentStore` con claves `{partition, sort}`, consultas ordenadas con cursor y transacciones declarativas `put/delete/check`. El núcleo aplica el espacio del proyecto/entorno a todas las claves, consultas y recibos de idempotencia. El producto organiza sus entidades e índices mediante esas operaciones; no importa adaptadores internos. El [contrato de documentos](arquitectura.md#identidad-sesión-y-datos) define límites, revisiones, caducidad y reintentos.
+
+Para desarrollar cambios genéricos del núcleo, selecciona explícitamente `WEB_TEMPLATE_CORE_DEVELOPMENT=1` al ejecutar build/check. Solo omite la comparación Git; conserva el análisis de imports y la frontera del producto. Tras revisar, verificar y guardar el núcleo en un commit, registra esa base en `product/template.json.acceptedRevision` mediante un commit de integración y vuelve al modo normal. La base puede revisarse primero en el historial de Argos, el único consumidor actual; las mejoras genéricas deben publicarse también en web-template. Ese campo nunca justifica añadir negocio al núcleo.
 
 ## Usar frontend y configuración
 
@@ -140,10 +147,10 @@ Las capas del producto se intercalan después de las de plantilla en cada nivel.
    ```
 
 3. Resuelve los cambios del núcleo y los manifiestos. Si hay conflicto en `package-lock.json`, deja un JSON válido y ejecuta `npm install` para reconciliarlo con **todos** los workspaces, incluidos los del producto. Revisa el resultado; no descartes las dependencias funcionales del fork.
-4. Actualiza `acceptedRevision` en `product/template.json` con el SHA de plantilla incorporado. `check:boundaries` comprueba que el núcleo coincide con esa revisión, exceptuando el lockfile. No uses ese campo para ocultar cambios propios en el núcleo; las correcciones genéricas deben incorporarse a upstream. Guarda el merge y los metadatos en un commit.
+4. Actualiza `acceptedRevision` en `product/template.json` con el SHA del núcleo revisado e incorporado. `check:boundaries` comprueba que coincide con esa revisión, exceptuando el lockfile. Las correcciones genéricas deben incorporarse a upstream; el negocio permanece en `product/`. Guarda el merge y los metadatos en un commit.
 5. Ejecuta `npm ci`, `npm ci --prefix utils/deploy-assistant` y `npm run check` en dev y main, manteniendo `APP_REVISION` durante cada ejecución. Comprueba también `aws:synth` si afecta a infraestructura y las pruebas del producto. Las suites declaradas vacías fallan.
 6. Publica y acepta primero dev y después main con el [checklist](deployment/README.md), smoke y el flujo funcional propio. El launcher publica el checkout actual: no integra versiones de upstream. Una reversión de código no revierte datos; las migraciones propias necesitan recuperación independiente.
 
-El objetivo de una actualización compatible es conservar las fuentes y configuración funcional de `product/`; solo cambian los metadatos de incorporación y, cuando corresponde, el lockfile. Una versión de API incompatible falla antes de arrancar/publicar y requiere una migración explícita. No se presupone compatibilidad entre versiones mayores ni ausencia de regresiones por haber obtenido un merge limpio.
+La actualización conserva el negocio de `product/` y adapta sus puntos de integración al contrato vigente. `product/template.json` declara explícitamente `mode: "product"` y `templateApi: 2`; el paquete genera su marcador `APPLICATION` con esos mismos campos. La demo sin producto utiliza `mode: "demo"` solo en el marcador del paquete. Los cambios de API/configuración se aplican al producto; no se añaden adaptadores para contratos retirados en el núcleo. Un merge limpio no sustituye las pruebas ni la aceptación real.
 
 No edites `.generated/`, `release/`, `dist/` o `node_modules/`: los builds generan las entradas seleccionadas del producto y los paquetes las transportan. El paquete incluye solo sus seis YAML públicos; montajes, configuración privada, código de pruebas y datos no se copian como runtime.

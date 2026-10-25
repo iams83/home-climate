@@ -1,3 +1,4 @@
+import { documentKey } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
@@ -13,7 +14,6 @@ import { createServices } from '../apps/backend/dist/runtime.js';
 import { createApplication } from '../apps/backend/dist/application.js';
 import { configurationFixture, configurationLayers } from './config-fixture.mjs';
 import { doubles } from './helpers.mjs';
-
 function options(root, environment, destination, services) {
   const layers = configurationLayers(root);
   const mount = resolve(root, `config/deployments/${environment}/${destination}.yaml`);
@@ -46,7 +46,6 @@ function options(root, environment, destination, services) {
   };
 }
 const none = { provider: 'none' };
-
 test('recursos opcionales: dev/main y los tres destinos cargan y conservan none sin referencias residuales', async (t) => {
   const root = await configurationFixture(t);
   for (const environment of ['dev', 'main'])
@@ -72,7 +71,6 @@ test('recursos opcionales: dev/main y los tres destinos cargan y conservan none 
       assert.deepEqual(reloaded.services, c.services);
     }
 });
-
 test('recursos opcionales: login exige persistencia y none rechaza parámetros sobrantes', async (t) => {
   const root = await configurationFixture(t);
   assert.throws(
@@ -84,7 +82,6 @@ test('recursos opcionales: login exige persistencia y none rechaza parámetros s
     /Configuración inválida/,
   );
 });
-
 test('recursos opcionales: arranque, producto público, health y sesión sin usar disco, OAuth ni memoria como fallback', async (t) => {
   const root = await configurationFixture(t);
   const config = loadConfig(
@@ -92,7 +89,7 @@ test('recursos opcionales: arranque, producto público, health y sesión sin usa
   );
   const services = createServices(config, { secrets: doubles().secrets });
   for (const operation of ['get', 'put', 'consume', 'delete'])
-    await assert.rejects(services.repository[operation]('key', 'value'), {
+    await assert.rejects(services.repository[operation](documentKey('key'), 'value'), {
       code: 'DATABASE_DISABLED',
     });
   for (const operation of ['check', 'get', 'put', 'delete'])
@@ -133,7 +130,7 @@ test('recursos opcionales: arranque, producto público, health y sesión sin usa
           description: 'Recurso desactivado',
           output: z.unknown(),
         },
-        () => documents.get('key'),
+        () => documents.get(documentKey('key')),
       );
     },
   });
@@ -166,7 +163,6 @@ test('recursos opcionales: arranque, producto público, health y sesión sin usa
     assert.equal(spec.paths['/demo/api' + path], undefined);
   assert.equal((await application.app.request('/demo/api/auth/login')).status, 404);
 });
-
 test('recursos opcionales: desactivar ficheros conserva login, base de datos y demo de notas', async (t) => {
   const root = await configurationFixture(t);
   const config = loadConfig(options(root, 'dev', 'local', { files: none }));

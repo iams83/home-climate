@@ -4,17 +4,17 @@ Ejecuta los comandos desde la raíz del repositorio. Los ejemplos usan PowerShel
 
 Los pasos de aprovisionamiento y aceptación de base de datos, ficheros y login se aplican solo si están habilitados. Puedes elegir `provider: none` según [recursos opcionales](../configuracion.md#recursos-opcionales); sin base de datos también debes desactivar auth. Verifica las funciones del producto y la persistencia de sus recursos habilitados.
 
-| Destino     | Checklist                     | Configuración predeterminada                                            |
-| ----------- | ----------------------------- | ----------------------------------------------------------------------- |
-| Local       | [local](local.md)             | main → main; otras → dev, Node, NeDB, disco, secretos cifrados y Google |
-| Dinahosting | [Dinahosting](dinahosting.md) | Node/Passenger, MySQL/MariaDB, disco, secretos cifrados y Google        |
-| AWS         | [AWS](aws.md)                 | Ramas dev/main, Lambda Docker, DynamoDB, S3, Secrets Manager y Cognito  |
+| Destino     | Checklist                     | Configuración predeterminada                                              |
+| ----------- | ----------------------------- | ------------------------------------------------------------------------- |
+| Local       | [local](local.md)             | main → main; otras → dev, Node, SQLite, disco, secretos cifrados y Google |
+| Dinahosting | [Dinahosting](dinahosting.md) | Node/Passenger, MySQL/MariaDB, disco, secretos cifrados y Google          |
+| AWS         | [AWS](aws.md)                 | Ramas dev/main, Lambda Docker, DynamoDB, S3, Secrets Manager y Cognito    |
 
-Los checklists describen instalación, actualización y aceptación. Los contratos y detalles de proveedores permanecen en [configuración](../configuracion.md), [desarrollo local](../desarrollo-local.md), [Dinahosting](../dinahosting.md) y [AWS](../aws.md). [Estado](../estado.md) concentra la evidencia: el usuario confirma que instalación, actualización y desinstalación de Local y Dinahosting están depuradas, probadas varias veces y funcionando correctamente. AWS todavía requiere verificación real.
+Los checklists describen instalación, actualización y aceptación. Los contratos y detalles de proveedores permanecen en [configuración](../configuracion.md), [desarrollo local](../desarrollo-local.md), [Dinahosting](../dinahosting.md) y [AWS](../aws.md). [Estado](../estado.md) distingue la aceptación anterior de Local/Dinahosting de la aceptación pendiente del contrato actual. AWS requiere su primera publicación real.
 
 ## Revisión que se publica
 
-En el launcher, instalación y actualización de todos los destinos comienzan comprobando Git. Con el checkout limpio continúan sin confirmación; con cambios preparados, sin preparar o archivos no versionados no ignorados, preguntan si se quiere continuar sabiendo que la versión podría no ser trazable. Cancelar detiene el avance. La confirmación pierde vigencia si cambia el estado revisado; Saltar paso exige el mismo aviso. En AWS este paso es real y local, mientras que los posteriores siguen simulados. Los comandos de terminal siguientes conservan su comportamiento; revisa `git status --short` antes de construir/publicar.
+En el launcher, instalación y actualización de Local/Dinahosting comienzan comprobando Git. Con el checkout limpio continúan sin confirmación; con cambios preparados, sin preparar o archivos no versionados no ignorados, preguntan si se quiere continuar sabiendo que la versión podría no ser trazable. Cancelar detiene el avance. La confirmación pierde vigencia si cambia el estado revisado; Saltar paso exige el mismo aviso. AWS reúne checkout limpio, origin correcto y HEAD publicado en el entorno en **Comprobar Git y rama remota**; no permite consentir cambios locales para acreditar ese paso. Omitirlo solo explora el plan, sin acreditar la revisión. Configuración, herramientas, STS y DNS/bootstrap son comprobaciones reales; el aprovisionamiento restante está pendiente. Los comandos de terminal siguientes conservan su comportamiento; revisa `git status --short` antes de construir/publicar.
 
 `npm run build` (también desde `release`, `test` y `check`) ejecuta [scripts/build.mjs](../../scripts/build.mjs). Sin `APP_REVISION`, captura el SHA completo de `HEAD` y añade `-dirty` si hay cambios staged, unstaged o archivos no versionados que Git no ignore. El cálculo de esa revisión consulta solo metadatos Git. Los datos privados y las salidas ignoradas no afectan al marcador.
 

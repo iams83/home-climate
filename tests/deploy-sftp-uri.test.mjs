@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  parseSftpUri,
-  migrateSftpProfile,
-  legacySftpFields,
-} from '../utils/deploy-assistant/sftp-uri.mjs';
+import { parseSftpUri } from '../utils/deploy-assistant/sftp-uri.mjs';
 import { validateProfile } from '../utils/deploy-assistant/deployment-runtime.mjs';
 
 test('URI SFTP: decodifica credenciales/ruta sin alterar la contraseña y admite puerto e IPv6', () => {
@@ -55,29 +51,4 @@ test('URI SFTP: rechaza protocolo, credenciales incompletas, traversal y paráme
       status: 400,
     });
   }
-});
-test('URI SFTP: migra perfiles completos sin duplicados, respeta una URI existente y conserva datos incompletos', () => {
-  const old = {
-    'sftp.host': '::1',
-    'sftp.port': '2222',
-    'sftp.rootpath': '/app/dev files',
-    'sftp.username': 'user@host',
-    'sftp.password': ' p:/@#% ',
-    'sftp.fingerprint': 'SHA256:fixture',
-    'config.privatefile': '/private/private.yaml',
-  };
-  const migrated = migrateSftpProfile(old);
-  assert.equal(
-    legacySftpFields.some((key) => key in migrated),
-    false,
-  );
-  assert.equal(migrated['sftp.fingerprint'], old['sftp.fingerprint']);
-  assert.equal(migrated['config.privatefile'], old['config.privatefile']);
-  assert.equal(parseSftpUri(migrated['sftp.uri']).password, old['sftp.password']);
-  assert.deepEqual(migrateSftpProfile(migrated), migrated);
-  const selected = { ...old, 'sftp.uri': 'sftp://new:password@host/app/main' };
-  assert.equal(migrateSftpProfile(selected)['sftp.uri'], selected['sftp.uri']);
-  const incomplete = { ...old, 'sftp.password': '' };
-  assert.deepEqual(migrateSftpProfile(incomplete), incomplete);
-  assert.deepEqual(old['sftp.password'], ' p:/@#% ');
 });

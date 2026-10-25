@@ -63,6 +63,19 @@ export const slugSchema = z
   .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/)
   .max(32);
 const nonempty = z.string().min(1);
+const browserOrigin = z.string().refine((value) => {
+  try {
+    const url = new URL(value);
+    return (
+      ['http:', 'https:'].includes(url.protocol) &&
+      !url.hostname.includes('*') &&
+      url.origin === value
+    );
+  } catch {
+    return false;
+  }
+}, 'Debe ser un origen HTTP(S) exacto, sin ruta ni barra final');
+const secretReference = nonempty.refine((value) => /\$\{secret\.[a-zA-Z0-9_.-]+\}/.test(value));
 const secrets = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('file'), file: nonempty, keyEnv: nonempty }).strict(),
   z.object({ provider: z.literal('aws-secrets-manager'), secretId: nonempty }).strict(),
@@ -74,11 +87,11 @@ const files = z.discriminatedUnion('provider', [
 ]);
 const database = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('none') }).strict(),
-  z.object({ provider: z.literal('nedb'), file: nonempty }).strict(),
+  z.object({ provider: z.literal('sqlite'), file: nonempty }).strict(),
   z
     .object({
       provider: z.literal('mysql'),
-      connectionSecret: nonempty,
+      connectionSecret: secretReference,
       database: nonempty,
       connectionLimit: z.number().int().min(1).max(20).default(5),
     })
@@ -88,10 +101,37 @@ const database = z.discriminatedUnion('provider', [
 const auth = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('none') }).strict(),
   z
-    .object({ provider: z.literal('google'), clientId: z.string(), clientSecret: nonempty })
+    .object({ provider: z.literal('google'), clientId: z.string(), clientSecret: secretReference })
     .strict(),
   z.object({ provider: z.literal('cognito'), issuer: nonempty, clientId: nonempty }).strict(),
 ]);
+const apiKeys = z
+  .discriminatedUnion('provider', [
+    z.object({ provider: z.literal('none') }).strict(),
+    z
+      .object({
+        provider: z.literal('secrets'),
+        clients: z
+          .array(
+            z
+              .object({
+                id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+                secret: z.string().regex(/^\$\{secret\.[a-zA-Z0-9_.-]+\}$/),
+                scopes: z.array(z.string().regex(/^[a-z][a-z0-9:_-]{0,95}$/)).max(64),
+                enabled: z.boolean().default(true),
+                expiresAt: z.number().int().positive().optional(),
+              })
+              .strict(),
+          )
+          .max(100)
+          .refine(
+            (clients) => new Set(clients.map((c) => c.id)).size === clients.length,
+            'API_KEY_DUPLICATE_CLIENT',
+          ),
+      })
+      .strict(),
+  ])
+  .default({ provider: 'none' });
 const awsInfrastructureSchema = z
   .object({
     aws: z
@@ -135,6 +175,7 @@ export const configSchema = z
         apiPath: z.literal('/api'),
         apiBase: nonempty,
         origin: z.string().url(),
+        additionalOrigins: z.array(browserOrigin).max(20).default([]),
         sessionSeconds: z.number().int().min(60).max(86400).default(28800),
       })
       .strict(),
@@ -143,9 +184,10 @@ export const configSchema = z
         mode: z.enum(['node', 'passenger', 'lambda']),
         host: nonempty.default('127.0.0.1'),
         port: z.number().int().min(1).max(65535).default(3000),
+        lanHost: z.ipv4().optional(),
       })
       .strict(),
-    services: z.object({ secrets, files, database, auth }).strict(),
+    services: z.object({ secrets, files, database, auth, apiKeys }).strict(),
     demo: z
       .object({ enabled: z.boolean().default(true), signingSecret: nonempty })
       .strict()
@@ -253,14 +295,23 @@ function yaml(path: string, optional = false): Map {
 }
 export function secretNames(value: string): string[] {
   const names = Array.from(value.matchAll(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g), (m) => m[1]!);
-  return Array.from(new Set(names.length ? names : [value]));
+  return Array.from(new Set(names));
 }
 export function collectSecretReferences(value: unknown): string[] {
   const names = new Set<string>();
   function visit(item: unknown) {
     if (typeof item === 'string')
       for (const match of item.matchAll(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g)) names.add(match[1]!);
-    else if (item && typeof item === 'object') Object.values(item).forEach(visit);
+    else if (item && typeof item === 'object') {
+      if (
+        'provider' in item &&
+        item.provider === 'secrets' &&
+        'clients' in item &&
+        Array.isArray(item.clients)
+      )
+        item.clients.filter((client) => client?.enabled !== false).forEach(visit);
+      else Object.values(item).forEach(visit);
+    }
   }
   visit(value);
   return [...names].sort();
@@ -290,21 +341,11 @@ export function runtimeSnapshot(config: Config) {
       configuration.services.secrets.file = portable(configuration.services.secrets.file);
     if (configuration.services.files.provider === 'local')
       configuration.services.files.directory = portable(configuration.services.files.directory);
-    if (configuration.services.database.provider === 'nedb')
+    if (configuration.services.database.provider === 'sqlite')
       configuration.services.database.file = portable(configuration.services.database.file);
   }
-  const reference = (value: string) =>
-    value.includes('${secret.') ? value : '${secret.' + value + '}';
-  if (configuration.services.auth.provider === 'google')
-    configuration.services.auth.clientSecret = reference(configuration.services.auth.clientSecret);
-  if (configuration.services.database.provider === 'mysql')
-    configuration.services.database.connectionSecret = reference(
-      configuration.services.database.connectionSecret,
-    );
-  configuration.demo.signingSecret =
-    config.demo.enabled && config.services.auth.provider !== 'none'
-      ? reference(configuration.demo.signingSecret)
-      : 'disabled';
+  if (!config.demo.enabled || config.services.auth.provider === 'none')
+    configuration.demo.signingSecret = 'disabled';
   return {
     deployment: {
       environment: config.deployment.environment,
@@ -324,7 +365,7 @@ export function resolveReferences(
   let visits = 0;
   function reference(key: string, stack: string[]): unknown {
     if (
-      !/^(environment|project\.name|paths\.privateDir|deployment\.(id|environment|destination)|resources\.[a-zA-Z0-9_.-]+|config\.[a-zA-Z0-9_.-]+)$/.test(
+      !/^(project\.name|paths\.privateDir|deployment\.(id|environment|destination)|resources\.[a-zA-Z0-9_.-]+|config\.[a-zA-Z0-9_.-]+)$/.test(
         key,
       ) ||
       key.split('.').some((part) => ['__proto__', 'prototype', 'constructor'].includes(part))
@@ -490,9 +531,7 @@ export function loadLayers(options: LoadOptions = {}) {
   let raw: unknown = {};
   let deploymentId = options.deploymentId;
   const deploymentIdSchema =
-    destination === 'dinahosting'
-      ? z.union([z.string().uuid(), z.string().regex(/^[A-Za-z0-9]{8}$/)])
-      : z.string().uuid();
+    destination === 'dinahosting' ? z.string().regex(/^[A-Za-z0-9]{8}$/) : z.string().uuid();
   if (deploymentId !== undefined && !deploymentIdSchema.safeParse(deploymentId).success)
     throw new Error('Configuración inválida: deployment.id: identificador inválido');
   const privateFile = options.privateFile ?? env.WEB_TEMPLATE_PRIVATE_CONFIG;
@@ -525,36 +564,28 @@ export function loadLayers(options: LoadOptions = {}) {
       ? yaml(resolve(rootDir, runtimeFile))
       : (JSON.parse(runtimeJSON!) as Map);
     assertSafe(snapshot);
-    let snapshotDeployment: {
-      environment?: 'dev' | 'main';
-      destination?: 'local' | 'dinahosting' | 'aws';
-      id?: string;
-    } = {};
-    if (snapshot.deployment !== undefined) {
-      const metadata = z
-        .object({
-          environment: environmentSchema.optional(),
-          destination: z.enum(['local', 'dinahosting', 'aws']).optional(),
-          id: deploymentIdSchema.optional(),
-        })
-        .strict()
-        .safeParse(snapshot.deployment);
-      if (!metadata.success || (deploymentId && deploymentId !== metadata.data.id))
-        throw new Error(
-          'Configuración inválida: deployment.id: metadatos inválidos o incompatibles',
-        );
-      deploymentId = metadata.data.id;
-      snapshotDeployment = metadata.data;
-    }
+    const metadata = z
+      .object({
+        deployment: z
+          .object({
+            environment: environmentSchema,
+            destination: z.enum(['local', 'dinahosting', 'aws']),
+            id: deploymentIdSchema.optional(),
+          })
+          .strict(),
+        configuration: z.record(z.string(), z.unknown()),
+      })
+      .strict()
+      .safeParse(snapshot);
+    if (!metadata.success || (deploymentId && deploymentId !== metadata.data.deployment.id))
+      throw new Error('Configuración inválida: deployment.id: metadatos inválidos o incompatibles');
+    deploymentId = metadata.data.deployment.id;
     if (
-      (snapshotDeployment.environment ?? snapshot.environment) !== environment ||
-      (snapshotDeployment.destination ?? snapshot.destination) !== destination ||
-      (snapshot.environment !== undefined && snapshot.environment !== environment) ||
-      (snapshot.destination !== undefined && snapshot.destination !== destination) ||
-      !isMap(snapshot.configuration)
+      metadata.data.deployment.environment !== environment ||
+      metadata.data.deployment.destination !== destination
     )
       throw new Error('La configuración efectiva pertenece a otro entorno/destino');
-    raw = snapshot.configuration;
+    raw = metadata.data.configuration;
   } else
     for (const [path, optional] of [
       [resolve(rootDir, 'config/base.yaml'), false],
@@ -592,7 +623,6 @@ export function loadLayers(options: LoadOptions = {}) {
   if (!catalog && env.WEB_TEMPLATE_RESOURCES_FILE)
     catalog = yaml(resolve(env.WEB_TEMPLATE_RESOURCES_FILE));
   const context: Map = {
-    environment,
     project: raw.project,
     paths: { privateDir: options.previewPrivateDir ?? privateDir },
     resources: catalog?.resources ?? {},
@@ -718,6 +748,8 @@ export function loadConfig(options: LoadOptions = {}): Config {
   } else if (c.product) throw new Error('PRODUCT_DEFINITION_REQUIRED');
   if (c.services.auth.provider === 'none') c.demo.enabled = false;
   if (!c.demo.enabled) c.demo.signingSecret = 'disabled';
+  else if (!secretNames(c.demo.signingSecret).length)
+    throw new Error('Configuración inválida: demo.signingSecret: referencia de secreto requerida');
   if (loaded.destination === 'dinahosting') {
     if (
       !c.app.homeDir ||
@@ -733,6 +765,16 @@ export function loadConfig(options: LoadOptions = {}): Config {
   } else if (c.app.homeDir !== undefined)
     throw new Error('Configuración inválida: app.homeDir: solo se admite en Dinahosting');
   const storageRoot = loaded.destination === 'dinahosting' ? c.app.homeDir! : loaded.rootDir;
+  if (
+    c.runtime.lanHost !== undefined &&
+    (loaded.destination !== 'local' ||
+      c.runtime.mode !== 'node' ||
+      !['127.0.0.1', 'localhost', '::1'].includes(c.runtime.host) ||
+      !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(c.runtime.lanHost))
+  )
+    throw new Error(
+      'runtime.lanHost requiere destino Local, Node en loopback y una IPv4 privada de la interfaz LAN.',
+    );
   const storagePath = (path: string) =>
     options.previewRoot ? posix.resolve(storageRoot, path) : resolve(storageRoot, path);
   if (
@@ -750,7 +792,7 @@ export function loadConfig(options: LoadOptions = {}): Config {
     c.services.secrets.file = storagePath(c.services.secrets.file);
   if (c.services.files.provider === 'local' && !c.services.files.directory.includes('${secret.'))
     c.services.files.directory = storagePath(c.services.files.directory);
-  if (c.services.database.provider === 'nedb' && !c.services.database.file.includes('${secret.'))
+  if (c.services.database.provider === 'sqlite' && !c.services.database.file.includes('${secret.'))
     c.services.database.file = storagePath(c.services.database.file);
   const base = normalizeBasePath(c.app.basePath);
   const url = new URL(c.app.publicUrl);
@@ -769,12 +811,17 @@ export function loadConfig(options: LoadOptions = {}): Config {
   if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
     throw new Error('HTTP solo se admite en localhost');
   if (
+    loaded.destination !== 'local' &&
+    c.app.additionalOrigins.some((origin) => origin.startsWith('http:'))
+  )
+    throw new Error('app.additionalOrigins necesita HTTPS fuera de Local');
+  if (
     loaded.destination === 'aws' &&
     (c.runtime.mode !== 'lambda' || c.services.files.provider === 'local')
   )
     throw new Error('AWS necesita Lambda y almacenamiento de ficheros persistente remoto');
-  if (c.runtime.mode === 'lambda' && c.services.database.provider === 'nedb')
-    throw new Error('NeDB necesita disco persistente; no se admite en Lambda');
+  if (c.runtime.mode === 'lambda' && c.services.database.provider === 'sqlite')
+    throw new Error('SQLite necesita disco persistente; no se admite en Lambda');
   return {
     ...c,
     ...{
@@ -869,11 +916,14 @@ export function loadAwsDeployment(options: LoadOptions = {}) {
   const providers = z
     .object({
       secrets: z.object({ provider: z.string(), secretId: nonempty.optional() }),
-      database: z.object({ provider: z.enum(['none', 'nedb', 'mysql', 'dynamodb']) }),
+      database: z.object({ provider: z.enum(['none', 'sqlite', 'mysql', 'dynamodb']) }),
       files: z.object({ provider: z.enum(['none', 'local', 's3']) }),
       auth: z.object({ provider: z.enum(['none', 'google', 'cognito']) }),
     })
     .parse(c.raw.services);
+  apiKeys.parse(
+    resolveReferences((c.raw.services as Map).apiKeys, c.context, true, 'services.apiKeys'),
+  );
   if (
     resolveReferences(providers.secrets.provider, c.context, false, 'services.secrets.provider') ===
     'aws-secrets-manager'
@@ -935,6 +985,7 @@ export function serviceCapabilities(services: Config['services']) {
     database: services.database.provider !== 'none',
     files: services.files.provider !== 'none',
     auth: services.auth.provider !== 'none',
+    ...(services.apiKeys?.provider === 'secrets' ? { apiKeys: true as const } : {}),
   };
 }
 
@@ -954,13 +1005,11 @@ export function loadProductMetadata(rootDir: string) {
     return undefined;
   }
   const data = JSON.parse(readFileSync(existsSync(packaged) ? packaged : source, 'utf8'));
-  if (data.templateApi !== 1) throw new Error('PRODUCT_API_INCOMPATIBLE');
+  if (data.templateApi !== 2) throw new Error('PRODUCT_API_INCOMPATIBLE');
   if (data.mode === 'demo' && existsSync(packaged)) return undefined;
-  if (data.templateApi !== 1 || (data.mode !== undefined && data.mode !== 'product'))
-    throw new Error('PRODUCT_API_INCOMPATIBLE');
+  if (data.mode !== 'product') throw new Error('PRODUCT_API_INCOMPATIBLE');
   return {
     ...data,
-    mode: 'product' as const,
     artifactDirectory: existsSync(packaged) ? '_product' : '.generated/product',
   };
 }
@@ -980,7 +1029,7 @@ export function loadProductDefinition(rootDir: string): ProductDefinition | unde
   }
   if (
     !definition ||
-    definition.templateApi !== 1 ||
+    definition.templateApi !== 2 ||
     !Number.isInteger(definition.configVersion) ||
     definition.configVersion < 1 ||
     !definition.publicSchema?.safeParse ||

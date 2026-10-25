@@ -1,3 +1,4 @@
+import { documentKey } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -25,13 +26,12 @@ import {
 } from '../scripts/product.mjs';
 import { copyPublicConfiguration } from '../scripts/release-config.mjs';
 import { createRuntimeConfiguration } from '../utils/deploy-assistant/runtime-configuration.mjs';
-
 const configFor = (root) =>
   loadConfig({ rootDir: root, environment: 'dev', destination: 'local', env: {} });
 async function session(config, services, expiresAt = Math.floor(Date.now() / 1000) + 600) {
   const id = 's'.repeat(43);
   await services.repository.put(
-    'session:' + createHash('sha256').update(id).digest('hex'),
+    documentKey('session:' + createHash('sha256').update(id).digest('hex')),
     { identity: { issuer: 'https://example.test', subject: 'alice' }, csrfToken: 'csrf-fixture' },
     { expiresAt },
   );
@@ -81,7 +81,9 @@ test('producto: las rutas privadas cargan sesión; escrituras conservan CSRF y d
           output: z.object({ revision: z.number() }),
         },
         async ({ input }) => ({
-          revision: await documents.put('session:reserved', input, { expectedRevision: 0 }),
+          revision: await documents.put(documentKey('session:reserved'), input, {
+            expectedRevision: 0,
+          }),
         }),
       );
       routes.register(
@@ -125,8 +127,12 @@ test('producto: las rutas privadas cargan sesión; escrituras conservan CSRF y d
     ).status,
     200,
   );
-  assert.ok(services.repository.records.has(`product:${config.project.name}:dev:session:reserved`));
-  assert.ok(!services.repository.records.has('session:reserved'));
+  assert.ok(
+    services.repository.records.has(
+      JSON.stringify([`product:${config.project.name}:dev:session`, 'reserved']),
+    ),
+  );
+  assert.ok(!services.repository.records.has(JSON.stringify(['session', 'reserved'])));
   assert.equal(
     (
       await app.app.request('/api/product/record', {
@@ -147,7 +153,6 @@ test('producto: las rutas privadas cargan sesión; escrituras conservan CSRF y d
   await session(config, services, Math.floor(Date.now() / 1000) - 1);
   assert.equal((await app.app.request('/api/product/private', { headers })).status, 401);
 });
-
 test('producto: cierre idempotente, limpieza al fallar y rechazo de registro inseguro', async (t) => {
   const config = configFor(await configurationFixture(t));
   for (const invalid of [
@@ -189,7 +194,6 @@ test('producto: cierre idempotente, limpieza al fallar y rechazo de registro ins
   await Promise.all([application.close(), application.close()]);
   assert.deepEqual(events, ['clean', 'product', 'repository']);
 });
-
 test('cliente: 401 invalida respuestas anteriores y no expone el token CSRF', async () => {
   let release;
   const client = new PlatformClient('/mount/api', async (path) => {
@@ -213,7 +217,6 @@ test('cliente: 401 invalida respuestas anteriores y no expone el token CSRF', as
   await assert.rejects(pending, /SESSION_CHANGED/);
   assert.equal(client.state.authenticated, false);
 });
-
 async function productFixture(t) {
   const root = await configurationFixture(t);
   execFileSync('git', ['init'], { cwd: root, stdio: 'pipe' });
@@ -322,7 +325,27 @@ test('fork generado: configuración, build, bundle, secretos declarados y versio
   );
   assert.throws(() => loadProductMetadata(root), /PRODUCT_API_INCOMPATIBLE/);
 });
-
+test('metadatos: fuente y paquete exigen el modo y la API vigentes', async (t) => {
+  const root = await productFixture(t);
+  const source = resolve(root, 'product/template.json');
+  const packaged = resolve(root, 'APPLICATION');
+  for (const path of [source, packaged]) {
+    for (const value of [
+      { templateApi: 2 },
+      { mode: 'unknown', templateApi: 2 },
+      { mode: 'product', templateApi: 1 },
+      { mode: 'demo', templateApi: 1 },
+    ]) {
+      await writeFile(path, JSON.stringify(value));
+      assert.throws(() => loadProductMetadata(root), /PRODUCT_API_INCOMPATIBLE/);
+    }
+    await writeFile(path, JSON.stringify({ mode: 'demo', templateApi: 2 }));
+    if (path === packaged) assert.equal(loadProductMetadata(root), undefined);
+    else assert.throws(() => loadProductMetadata(root), /PRODUCT_API_INCOMPATIBLE/);
+    await writeFile(path, JSON.stringify({ mode: 'product', templateApi: 2 }));
+    assert.equal(loadProductMetadata(root).mode, 'product');
+  }
+});
 test('frontera: impide importar el núcleo y módulos de servidor desde el navegador', async (t) => {
   const root = await productFixture(t);
   await checkBoundaries(root);
@@ -341,7 +364,6 @@ test('frontera: impide importar el núcleo y módulos de servidor desde el naveg
   await writeFile(resolve(root, 'product/contracts/src/internal.ts'), "import '@project/backend';");
   await assert.rejects(checkBoundaries(root), /PRODUCT_BROWSER_IMPORT/);
 });
-
 test('frontera: paquetes compartidos declarados de navegador y aplicaciones locales independientes', async (t) => {
   const root = await productFixture(t);
   await mkdir(resolve(root, 'product/widgets/src'), { recursive: true });
@@ -368,4 +390,42 @@ test('frontera: paquetes compartidos declarados de navegador y aplicaciones loca
   await assert.rejects(checkBoundaries(root), /PRODUCT_LOCAL_APPLICATION_INVALID/);
   await writeFile(metadataFile, JSON.stringify({ ...metadata, localApplications: '../outside' }));
   await assert.rejects(checkBoundaries(root), /PRODUCT_LOCAL_APPLICATION_INVALID/);
+});
+
+test('documentos: errores de idempotencia y commit incierto conservan estado HTTP y códigos públicos', async (t) => {
+  const { DocumentRequestMismatchError, DocumentCommitUnknownError } =
+    await import('../packages/extension-api/dist/backend.js');
+  let failure;
+  const application = await createApplication({
+    config: configFor(await configurationFixture(t)),
+    services: doubles(),
+    product: ({ routes }) =>
+      routes.register(
+        {
+          method: 'get',
+          path: '/document-failure',
+          access: 'public',
+          output: z.object({}),
+          description: 'Synthetic failure',
+        },
+        () => {
+          throw failure;
+        },
+      ),
+    appOptions: { serveFrontend: false },
+  });
+  t.after(() => application.close());
+  for (const [error, status, code] of [
+    [
+      new DocumentRequestMismatchError('synthetic private detail'),
+      409,
+      'DOCUMENT_REQUEST_MISMATCH',
+    ],
+    [new DocumentCommitUnknownError('synthetic private detail'), 503, 'DOCUMENT_COMMIT_UNKNOWN'],
+  ]) {
+    failure = error;
+    const response = await application.app.request('/api/product/document-failure');
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { error: { code } });
+  }
 });

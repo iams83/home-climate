@@ -19,8 +19,8 @@ demo:
 #    provider: local
 #    directory: /ruta/privada/files
 #  database:
-#    provider: nedb
-#    file: /ruta/privada/proyecto-dev.db
+#    provider: sqlite
+#    file: /ruta/privada/proyecto-dev.sqlite
 # Para MySQL/MariaDB, añade dentro de services (al mismo nivel que auth):
 #  database:
 #    provider: mysql

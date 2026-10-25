@@ -10,11 +10,11 @@ async function fixture(t, resource) {
   await mkdir(resolve(root, '.generated/product'), { recursive: true });
   await writeFile(
     resolve(root, 'product/template.json'),
-    JSON.stringify({ mode: 'product', templateApi: 1 }),
+    JSON.stringify({ mode: 'product', templateApi: 2 }),
   );
   await writeFile(
     resolve(root, 'product/definition/index.cjs'),
-    "exports.definition={templateApi:1,configVersion:1,publicSchema:{safeParse(){}},serverSchema:{safeParse(){}},secretAliases:[],destinations:['aws']};",
+    "exports.definition={templateApi:2,configVersion:1,publicSchema:{safeParse(){}},serverSchema:{safeParse(){}},secretAliases:[],destinations:['aws']};",
   );
   await writeFile(
     resolve(root, '.generated/product/infra.cjs'),

@@ -14,11 +14,11 @@ services:
     directory: .local/files
   database:
     provider: mysql
-    connectionSecret: mysql.connection
+    connectionSecret: ${secret.mysql.connection}
     # Sustituir por la base asignada en el YAML privado de cada instalación.
-    database: '${project.name}_${environment}'
+    database: '${project.name}_${deployment.environment}'
     connectionLimit: 5
   auth:
     provider: google
     clientId: 721026182938-aa1u4fv0n7f6honu4q9pj1es5lfp0bd9.apps.googleusercontent.com
-    clientSecret: google.clientSecret
+    clientSecret: ${secret.google.clientSecret}

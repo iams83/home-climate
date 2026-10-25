@@ -1,34 +1,12 @@
-import { ConflictError } from '../apps/backend/dist/ports.js';
-export class MemoryRepository {
-  records = new Map();
-  async get(key) {
-    const r = this.records.get(key);
-    return r && (r.expiresAt === undefined || r.expiresAt > Date.now() / 1000)
-      ? structuredClone(r)
-      : undefined;
-  }
-  async put(key, value, options = {}) {
-    const r = this.records.get(key);
-    if (options.expectedRevision !== undefined && (r?.revision ?? 0) !== options.expectedRevision)
-      throw new ConflictError();
-    const revision = (r?.revision ?? 0) + 1;
-    this.records.set(key, {
-      value: structuredClone(value),
-      revision,
-      ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
-    });
-    return revision;
-  }
-  async consume(key) {
-    const r = await this.get(key);
-    this.records.delete(key);
-    return r;
-  }
-  async delete(key) {
-    this.records.delete(key);
-  }
-  async close() {}
-}
+import { MemoryDocuments } from './document-fixture.mjs';
+export class MemoryRepository extends MemoryDocuments {}
+export const documentKey = (value) => {
+  if (typeof value !== 'string') return value;
+  const at = value.indexOf(':');
+  return at < 0
+    ? { partition: value, sort: 'record' }
+    : { partition: value.slice(0, at), sort: value.slice(at + 1) };
+};
 export function doubles() {
   const repository = new MemoryRepository(),
     filesMap = new Map();

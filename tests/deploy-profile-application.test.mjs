@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { migrateSftpProfile, legacySftpFields } from '../utils/deploy-assistant/sftp-uri.mjs';
 
 test('destinos: Local ocupado no bloquea Dinahosting main; reintentos conservan destinos ya aplicados', async () => {
   const source = await readFile(
@@ -28,8 +27,6 @@ test('destinos: Local ocupado no bloquea Dinahosting main; reintentos conservan 
       exports: ui,
       URL,
       require: () => ({
-        migrateSftpProfile,
-        legacySftpFields,
         onSourceChanged: (callback) => {
           sourceChanged = callback;
         },

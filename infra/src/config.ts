@@ -11,7 +11,7 @@ export function infrastructureConfig(options: LoadOptions = {}) {
     foundation: `${stem}-foundation`,
     certificate: `${stem}-certificate`,
     application: `${stem}-application`,
-    table: `${stem}-records`,
+    table: `${stem}-documents-v2`,
     files: `${stem}-files-${aws.accountId}`,
     web: `${stem}-web-${aws.accountId}`,
     artifacts: `${stem}-artifacts-${aws.accountId}`,

@@ -13,10 +13,10 @@ export function configurationLayers(root, project = 'web-template-project') {
         secrets: { provider: 'file', keyEnv: 'WEB_TEMPLATE_SECRETS_KEY' },
         files: { provider: 'local', directory: '${paths.privateDir}/files' },
         database: {
-          provider: 'nedb',
-          file: '${paths.privateDir}/${project.name}-${environment}.db',
+          provider: 'sqlite',
+          file: '${paths.privateDir}/${project.name}-${deployment.environment}.db',
         },
-        auth: { provider: 'google', clientId: '', clientSecret: 'google.clientSecret' },
+        auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' },
       },
     },
     'destinations/dinahosting.yaml': {
@@ -26,11 +26,11 @@ export function configurationLayers(root, project = 'web-template-project') {
         files: { provider: 'local', directory: '.local/files' },
         database: {
           provider: 'mysql',
-          connectionSecret: 'mysql.connection',
-          database: '${project.name}-${environment}',
+          connectionSecret: '${secret.mysql.connection}',
+          database: '${project.name}-${deployment.environment}',
           connectionLimit: 5,
         },
-        auth: { provider: 'google', clientId: '', clientSecret: 'google.clientSecret' },
+        auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' },
       },
     },
     'destinations/aws.yaml': {

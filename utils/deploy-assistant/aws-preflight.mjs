@@ -4,56 +4,16 @@ import { access } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { LocalError, npmCli, publicEnvironment } from './local-runtime.mjs';
 import { checkAwsRepository } from './aws-repository.mjs';
+import { awsSelection, awsCliEnvironment } from './aws-access.mjs';
+import { checkAwsBootstrap } from './aws-bootstrap.mjs';
+import { checkAwsReview } from './aws-review.mjs';
 
 const exec = promisify(execFile);
 
 async function checkIdentity({ root, state, effective, profile, env, execute }) {
-  async function scope() {
-    const result = await effective('aws', state);
-    if (!result.valid)
-      throw new LocalError(result.errors.join(' ') || 'La configuración AWS no es válida.', 400);
-    const { accountId: account, region } = result.config.infrastructure.aws;
-    if (!/^\d{12}$/.test(account) || account === '000000000000')
-      throw new LocalError('Configura infrastructure.aws.accountId antes de comprobar STS.', 400);
-    if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region))
-      throw new LocalError('Configura una región AWS válida antes de comprobar STS.', 400);
-    const selection = { ...profile() };
-    const name = selection['credentials.profile'] || 'default';
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.@+=,-]{0,127}$/.test(name))
-      throw new LocalError(
-        'Perfil AWS CLI inválido. Usa un nombre de hasta 128 caracteres sin espacios ni caracteres de control.',
-        400,
-      );
-    if (selection['credentials.rolearn'] || selection['credentials.sessionname'])
-      throw new LocalError(
-        'Configura el rol y su sesión en el perfil AWS CLI y vacía los campos heredados de rol/sesión en Configuración. El launcher no los aplica por separado.',
-        400,
-      );
-    return {
-      account,
-      region,
-      name,
-      signature: JSON.stringify([account, region, Object.entries(selection).sort()]),
-    };
-  }
+  const scope = () => awsSelection({ effective, state, profile });
   const selected = await scope();
-  // CLI owns profile/SSO authentication; only the public STS projection crosses this boundary.
-  // Never forward ambient keys, endpoint overrides, debug flags or private runtime variables.
-  const identityEnv = {
-    ...publicEnvironment(env),
-    ...Object.fromEntries(
-      Object.entries(env).filter(([key]) =>
-        /^(AWS_CONFIG_FILE|AWS_SHARED_CREDENTIALS_FILE|AWS_CA_BUNDLE|HTTPS_PROXY|HTTP_PROXY|NO_PROXY)$/i.test(
-          key,
-        ),
-      ),
-    ),
-    AWS_PAGER: '',
-    AWS_CLI_AUTO_PROMPT: 'off',
-    AWS_EC2_METADATA_DISABLED: 'true',
-    AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true',
-    AWS_MAX_ATTEMPTS: '1',
-  };
+  const identityEnv = awsCliEnvironment(env);
   let output;
   try {
     output = await execute(
@@ -169,10 +129,39 @@ export async function checkAwsPrerequisite({
   env = process.env,
   execute = exec,
   profile = () => ({}),
+  guard,
+  signal,
 }) {
-  if (!['configuration', 'dependencies', 'identity', 'repository'].includes(step))
+  if (
+    !['configuration', 'dependencies', 'identity', 'repository', 'bootstrap', 'review'].includes(
+      step,
+    )
+  )
     throw new LocalError('Este paso AWS está pendiente de implementación.', 400);
   if (step === 'identity') return checkIdentity({ root, state, effective, profile, env, execute });
+  if (step === 'review')
+    return checkAwsReview({
+      root,
+      state,
+      effective,
+      profile,
+      env,
+      execute,
+      guard,
+      signal,
+      identity: () => checkIdentity({ root, state, effective, profile, env, execute }),
+      repository: () => checkAwsRepository({ root, state, effective, env, execute }),
+    });
+  if (step === 'bootstrap')
+    return checkAwsBootstrap({
+      root,
+      state,
+      effective,
+      profile,
+      env,
+      execute,
+      identity: () => checkIdentity({ root, state, effective, profile, env, execute }),
+    });
   if (step === 'repository') return checkAwsRepository({ root, state, effective, env, execute });
   if (step === 'configuration') {
     const result = await effective('aws', state);

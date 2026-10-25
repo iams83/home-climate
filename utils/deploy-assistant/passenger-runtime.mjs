@@ -122,7 +122,7 @@ async function save(client, path, transform, mode = 0o644) {
   }
 }
 export async function configurePassenger(client, target, runtime, password) {
-  const runtimeFile = runtime.serverRuntimeFile ?? runtime.runtimeFile;
+  const runtimeFile = runtime.serverRuntimeFile;
   if (
     typeof password !== 'string' ||
     Buffer.byteLength(password) < 16 ||
@@ -209,7 +209,7 @@ export async function verifyDirectoryHttpBlock(client, target) {
 }
 export async function verifyPassengerSelection(client, target, runtime) {
   const text = (await read(client, posix.join(target.remoteDir, '.htaccess'))).text;
-  const expected = `SetEnv WEB_TEMPLATE_RUNTIME_CONFIG ${quote(runtime.serverRuntimeFile ?? runtime.runtimeFile)}`;
+  const expected = `SetEnv WEB_TEMPLATE_RUNTIME_CONFIG ${quote(runtime.serverRuntimeFile)}`;
   const selections = text
     .split(/\r?\n/)
     .filter((line) => /^\s*SetEnv\s+WEB_TEMPLATE_RUNTIME_CONFIG\b/i.test(line));

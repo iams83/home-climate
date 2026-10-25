@@ -15,7 +15,7 @@ export function metadata(directory) {
   }
   const value = JSON.parse(readFileSync(path, 'utf8'));
   if (
-    value.templateApi !== 1 ||
+    value.templateApi !== 2 ||
     value.mode !== 'product' ||
     !/^[a-f0-9]{40,64}$/.test(value.acceptedRevision ?? '') ||
     !Array.isArray(value.suites) ||
@@ -43,7 +43,7 @@ export async function publicFiles(directory) {
   }
   return result;
 }
-export async function checkBoundaries(directory = root) {
+export async function checkBoundaries(directory = root, { coreDevelopment = false } = {}) {
   const info = metadata(directory);
   if (!info) return;
   const localApplications = info.localApplications ?? [];
@@ -90,7 +90,8 @@ export async function checkBoundaries(directory = root) {
     ],
     { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   ).trim();
-  if (changes) throw new Error('PRODUCT_CORE_MODIFIED: ' + changes.split(/\r?\n/).join(', '));
+  if (changes && !coreDevelopment)
+    throw new Error('PRODUCT_CORE_MODIFIED: ' + changes.split(/\r?\n/).join(', '));
   for (const required of [
     'backend/src/index.ts',
     'frontend/src/index.ts',
@@ -174,7 +175,9 @@ export async function checkBoundaries(directory = root) {
   }
 }
 export async function buildProduct(directory = root) {
-  await checkBoundaries(directory);
+  await checkBoundaries(directory, {
+    coreDevelopment: directory === root && process.env.WEB_TEMPLATE_CORE_DEVELOPMENT === '1',
+  });
   if (!metadata(directory)) return;
   execFileSync(
     process.execPath,
@@ -257,7 +260,7 @@ export async function initializeProduct(name, directory = root) {
     JSON.stringify(
       {
         mode: 'product',
-        templateApi: 1,
+        templateApi: 2,
         sourceRevision: revision,
         acceptedRevision: revision,
         suites: ['app'],
@@ -272,7 +275,7 @@ export async function packageProduct(directory, output) {
   const info = metadata(directory);
   await writeFile(
     resolve(output, 'APPLICATION'),
-    JSON.stringify(info ? { mode: 'product', templateApi: 1 } : { mode: 'demo', templateApi: 1 }) +
+    JSON.stringify(info ? { mode: 'product', templateApi: 2 } : { mode: 'demo', templateApi: 2 }) +
       '\n',
   );
   if (!info) return;
@@ -310,7 +313,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log('Producto creado. Revisa product/, ejecuta npm install y npm run check.');
   } else if (mode === 'build') await buildProduct();
   else if (mode === 'check') {
-    await checkBoundaries();
-    console.log('Frontera del producto correcta.');
+    await checkBoundaries(root, {
+      coreDevelopment: process.env.WEB_TEMPLATE_CORE_DEVELOPMENT === '1',
+    });
+    console.log(
+      process.env.WEB_TEMPLATE_CORE_DEVELOPMENT === '1'
+        ? 'Imports del producto correctos; comparación Git del núcleo omitida en desarrollo explícito.'
+        : 'Frontera del producto correcta.',
+    );
   } else throw new Error('Uso: product.mjs init NOMBRE | build | check');
 }

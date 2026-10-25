@@ -6,6 +6,8 @@ Lee [selección y precedencia](#selección-y-precedencia) para elegir capas; [va
 
 ## Selección y precedencia
 
+El login Google/Cognito y las [API keys de aplicaciones](autenticacion.md) son servicios independientes: `services.auth` y `services.apiKeys`. El segundo queda desactivado si no se configura.
+
 El destino predeterminado es `local`; selecciona `WEB_TEMPLATE_DESTINATION=local|dinahosting|aws` cuando corresponda. En local/Dinahosting el build infiere `main` de la rama `main` y `dev` de cualquier otra rama con nombre. HEAD separado requiere seleccionar una rama. Guarda el entorno en `.generated/ENVIRONMENT` y `ENVIRONMENT` del paquete; Passenger lo carga sin Git. Si el entorno del checkout contradice el del build, recompila. La selección explícita sigue disponible para CI/pruebas.
 
 `WEB_TEMPLATE_ENVIRONMENT=dev|main` permite seleccionar el entorno en CI/pruebas y fuentes sin Git; el pipeline AWS la fija a su rama. Si se define al arrancar un paquete, debe coincidir con `ENVIRONMENT`.
@@ -26,13 +28,13 @@ Cada nivel contiene lo que conoce su ámbito:
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `config/base.yaml`                            | Versión de esquema, proyecto y ruta API.                                                                                                               |
 | `config/environments/{dev,main}.yaml`         | Política de sesión independiente del destino; ambos conservan ocho horas.                                                                              |
-| `config/destinations/local.yaml`              | Node, NeDB, disco, sobre cifrado y Google; parámetros completos.                                                                                       |
+| `config/destinations/local.yaml`              | Node, SQLite, disco, sobre cifrado y Google; parámetros completos.                                                                                     |
 | `config/destinations/dinahosting.yaml`        | Passenger, MySQL/MariaDB, disco, sobre cifrado y Google; base parametrizada por proyecto/entorno.                                                      |
 | `config/destinations/aws.yaml`                | Lambda, DynamoDB, S3, Secrets Manager y Cognito; referencias al catálogo, cuenta/región, zona, repositorio y herramientas comunes.                     |
 | `config/deployments/<entorno>/<destino>.yaml` | URL y directorio app.homeDir de Dinahosting; retornos adicionales Cognito en AWS. Las seis combinaciones están incluidas.                              |
 | YAML privado seleccionado                     | Particularidades de la instalación: ID OAuth público, base asignada, URL/montaje o rutas reales. Los valores secretos pertenecen al sobre del runtime. |
 
-Los montajes Dinahosting dev/main están preparados para esta instalación; confirma sus rutas según [la guía del destino](dinahosting.md). AWS conserva marcadores públicos pendientes de personalizar y obtiene los identificadores reales del catálogo. Local utiliza la misma URL en ambas ramas porque ejecuta el checkout actual. El montaje es opcional si otra capa proporciona la URL y, en Dinahosting, app.homeDir; una mezcla sin URL válida falla.
+Los montajes Dinahosting dev/main contienen valores de referencia; configura los del producto según [la guía del destino](dinahosting.md). AWS conserva marcadores públicos pendientes de personalizar y obtiene los identificadores reales del catálogo. Local utiliza la misma URL en ambas ramas porque ejecuta el checkout actual. El montaje es opcional si otra capa proporciona la URL y, en Dinahosting, app.homeDir; una mezcla sin URL válida falla.
 
 Las URL de los montajes AWS se derivan de `project.name` y `infrastructure.aws.dns.zoneName`; cambiar esos campos actualiza el dominio calculado. Las pruebas de protocolos generan perfiles ficticios independientes de esta instalación y una comprobación adicional valida las seis composiciones públicas versionadas.
 
@@ -65,7 +67,7 @@ Ubicación y consumidores:
 | Acceso de publicación                 | Bloque YAML `infrastructure.sftp`, con `${secret.*}` para sus credenciales | Launcher; se excluye del snapshot del servidor.       |
 | Secretos publicados                   | Subconjunto cifrado por generación, o Secrets Manager                      | Servidor en ejecución.                                |
 
-El desbloqueo y la migración de perfiles anteriores están en la [guía del asistente](../utils/deploy-assistant/README.md#secretos-del-runtime). Las claves de apertura de generaciones se guardan cifradas en el almacén unificado; la contraseña de ese mismo almacén permanece en memoria, fuera de su contenido.
+El desbloqueo y la generación del runtime están en la [guía del asistente](../utils/deploy-assistant/README.md#secretos-del-runtime). Las claves de apertura de generaciones se guardan cifradas en el almacén unificado; la contraseña de ese mismo almacén permanece en memoria, fuera de su contenido.
 
 Las opciones explícitas de `loadConfig/loadLayers` prevalecen sobre las variables de entorno; las pruebas las utilizan para aislar perfiles.
 
@@ -90,15 +92,15 @@ No hay carga automática de `.env`. Define las variables en la terminal, Passeng
 | `APP_REVISION`                       | Revisión explícita para CI/pruebas; sin ella el build captura SHA Git y `-dirty`. El runtime valida que coincida con la revisión guardada                                                                                                                                       |
 | `WEB_TEMPLATE_RUN_MYSQL_TESTS`       | `1` activa la integración MySQL/MariaDB externa con el perfil seleccionado; no es configuración del servidor                                                                                                                                                                    |
 
-Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas de directorio privado, YAML privado y catálogo seleccionadas en variables se resuelven desde el cwd; el snapshot relativo parte de `WEB_TEMPLATE_ROOT`. Se recomienda seleccionar todas estas rutas como absolutas. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`. En local la raíz privada y `files/` se comparten entre ramas; las bases NeDB y los sobres de runtime se distinguen por entorno. Una ruta explícita para los datos sigue prevaleciendo sobre su valor por defecto.
+Usa rutas absolutas para raíz, directorio privado, archivo privado y catálogo. Las rutas relativas de directorio privado, YAML privado y catálogo seleccionadas en variables se resuelven desde el cwd; el snapshot relativo parte de `WEB_TEMPLATE_ROOT`. Se recomienda seleccionar todas estas rutas como absolutas. Para rutas privadas portables dentro del YAML utiliza `${paths.privateDir}`. En local la raíz privada y `files/` se comparten entre ramas; las bases SQLite y los sobres de runtime se distinguen por entorno. Una ruta explícita para los datos sigue prevaleciendo sobre su valor por defecto.
 
-En Dinahosting, `app.homeDir` es obligatorio y absoluto: el directorio que ve el proceso Node/Passenger, equivalente a la carpeta de `infrastructure.sftp.url` vista por SFTP. Pueden tener nombres distintos si SFTP restringe su raíz. Se declara solo en Montaje o YAML privado; no se lee al compilar. Las rutas relativas de almacenamiento (`services.files.directory`, NeDB y el sobre cifrado) se resuelven desde `app.homeDir`, independientemente del cwd o de dónde esté el paquete. En Local parten de `rootDir` (`WEB_TEMPLATE_ROOT`). Las rutas de las capas YAML siguen partiendo de la raíz del proyecto.
+En Dinahosting, `app.homeDir` es obligatorio y absoluto: el directorio que ve el proceso Node/Passenger, equivalente a la carpeta de `infrastructure.sftp.url` vista por SFTP. Pueden tener nombres distintos si SFTP restringe su raíz. Se declara solo en Montaje o YAML privado; no se lee al compilar. Las rutas relativas de almacenamiento (`services.files.directory`, SQLite y el sobre cifrado) se resuelven desde `app.homeDir`, independientemente del cwd o de dónde esté el paquete. En Local parten de `rootDir` (`WEB_TEMPLATE_ROOT`). Las rutas de las capas YAML siguen partiendo de la raíz del proyecto.
 
-Los directorios de ficheros y NeDB admiten rutas absolutas para datos externos. El valor inicial Dinahosting para ficheros es `.local/files`; `${paths.privateDir}` equivale por defecto a `<app.homeDir>/.local`. Una ruta absoluta idéntica en dos instalaciones comparte datos: utiliza otra por entorno.
+Los directorios de ficheros y SQLite admiten rutas absolutas para datos externos. El valor inicial Dinahosting para ficheros es `.local/files`; `${paths.privateDir}` equivale por defecto a `<app.homeDir>/.local`. Una ruta absoluta idéntica en dos instalaciones comparte datos: utiliza otra por entorno.
 
-En Local, `services.secrets.file` es calculado y de solo lectura: declararlo en Base, Entorno, Destino, Montaje o YAML privado produce un error, incluso si otra capa lo reemplaza o se declara el mismo valor. El resultado efectivo del launcher muestra `.local/<entorno>/local/deployments/${deployment.id}/secrets.enc.json`; al generar `runtime.yaml`, se fija el UUID concreto. El snapshot es la entrada que admite ese campo para ejecutar el servidor. Sin snapshot, el arranque manual calcula `.local/<entorno>/local/secrets.enc.json`. Ninguna de estas rutas apunta al almacén unificado `.local/local/secrets.enc.json`; la antigua variable `WEB_TEMPLATE_UNIFIED_SECRETS_FILE` ya no selecciona un sobre.
+En Local, `services.secrets.file` es calculado y de solo lectura: declararlo en Base, Entorno, Destino, Montaje o YAML privado produce un error, incluso si otra capa lo reemplaza o se declara el mismo valor. El resultado efectivo del launcher muestra `.local/<entorno>/local/deployments/${deployment.id}/secrets.enc.json`; al generar `runtime.yaml`, se fija el UUID concreto. El snapshot es la entrada que admite ese campo para ejecutar el servidor. Sin snapshot, el arranque manual calcula `.local/<entorno>/local/secrets.enc.json`. Ninguna de estas rutas apunta al almacén unificado `.local/local/secrets.enc.json`.
 
-En Dinahosting se aplica la misma regla de solo lectura y rechazo en las cinco capas. El resultado efectivo muestra `.local/runtime/${deployment.id}/secrets.enc.json`; el snapshot sustituye el marcador por un ID aleatorio de ocho caracteres alfanuméricos (se admiten UUID de generaciones anteriores). La ruta es relativa a `app.homeDir` y no admite rutas absolutas ni salidas de ese directorio. La transferencia la sitúa bajo la carpeta SFTP equivalente. Sin snapshot, el cargador calcula `.local/secrets.enc.json` dentro de `app.homeDir`. El launcher muestra para `WEB_TEMPLATE_RUNTIME_CONFIG` la ruta absoluta que ve Passenger, aunque sea distinta de SFTP.
+En Dinahosting se aplica la misma regla de solo lectura y rechazo en las cinco capas. El resultado efectivo muestra `.local/runtime/${deployment.id}/secrets.enc.json`; el snapshot sustituye el marcador por un ID aleatorio de ocho caracteres alfanuméricos. La ruta es relativa a `app.homeDir` y no admite rutas absolutas ni salidas de ese directorio. La transferencia la sitúa bajo la carpeta SFTP equivalente. Sin snapshot, el cargador calcula `.local/secrets.enc.json` dentro de `app.homeDir`. El launcher muestra para `WEB_TEMPLATE_RUNTIME_CONFIG` la ruta absoluta que ve Passenger, aunque sea distinta de SFTP.
 
 El build conserva entorno/revisión para frontend y backend; cambiarlos exige recompilar. El HTML solo incorpora identidad pública, sin secretos ni catálogo. Consulta el [contrato de revisión y smoke](deployment/README.md#revisión-que-se-publica) para selección Git, CI y paquetes sin Git.
 
@@ -126,6 +128,15 @@ Este fragmento muestra los campos comunes; un perfil completo también necesita 
 
 `runtime.mode` admite node, passenger y lambda. Host/puerto son los del servidor Node; Passenger utiliza su socket cuando el proceso está bajo Passenger. `sessionSeconds` admite de 60 a 86400 segundos.
 
+`runtime.lanHost` es opcional y exclusivo de Local/Node con host de loopback.
+Selecciona una IPv4 privada de la interfaz para el puente TCP automático, en
+el mismo puerto del runtime. Se conserva en el snapshot y no se proyecta al
+frontend. El servidor crea y cierra el puente junto con la aplicación; si no
+puede abrirlo, rechaza el arranque. Su origen exacto se admite para sesiones y
+WebSocket sin modificar el callback OAuth. Consulta [acceso LAN](desarrollo-local.md#acceso-desde-la-lan).
+
+`app.additionalOrigins` permite orígenes adicionales para escrituras de sesión y handshakes WebSocket; por defecto es `[]` y `app.origin` siempre está permitido. Cada entrada debe ser un origen exacto, sin ruta, barra final, credenciales, consulta, fragmento ni comodines. HTTP adicional solo se admite en Local; los demás destinos exigen HTTPS. No habilita CORS ni cambia el callback OAuth, las cookies, los permisos o CSRF. Consulta [acceso LAN](desarrollo-local.md#acceso-desde-la-lan).
+
 ## Proveedores
 
 | Bloque en services | provider              | Campos obligatorios                                                              |
@@ -135,7 +146,7 @@ Este fragmento muestra los campos comunes; un perfil completo también necesita 
 | files              | `local`               | `directory`                                                                      |
 | files              | `s3`                  | `bucket`                                                                         |
 | files              | `none`                | Ninguno; sin almacenamiento de ficheros                                          |
-| database           | `nedb`                | `file`                                                                           |
+| database           | `sqlite`              | `file`                                                                           |
 | database           | `mysql`               | `connectionSecret`, `database`; `connectionLimit` opcional (1–20, por defecto 5) |
 | database           | `dynamodb`            | `table`                                                                          |
 | database           | `none`                | Ninguno; sin repositorio de documentos                                           |
@@ -143,9 +154,9 @@ Este fragmento muestra los campos comunes; un perfil completo también necesita 
 | auth               | `cognito`             | `issuer`, `clientId`                                                             |
 | auth               | `none`                | Ninguno; sin login ni sesiones                                                   |
 
-Los campos de texto de los servicios, `demo.signingSecret` y el bloque `deployment` admiten `${secret.nombre}`, completa o dentro de otros strings. El usuario elige los nombres: no existe un espacio obligatorio por destino. `services.secrets` y los selectores `provider` no admiten estas referencias, porque permiten abrir el proveedor. Los campos numéricos siguen siendo numéricos; los valores públicos de app/proyecto no admiten secretos.
+Los campos privados de texto de los servicios, `demo.signingSecret` y `infrastructure.sftp` admiten `${secret.nombre}`, completa o dentro de otros strings. El usuario elige los nombres: no existe un espacio obligatorio por destino. `services.secrets`, los selectores `provider` y los metadatos `deployment` no admiten secretos. Los campos numéricos siguen siendo numéricos; los valores públicos de app/proyecto no admiten secretos.
 
-Node y Lambda resuelven los parámetros de servicios en memoria al arrancar. `auth.clientSecret`, `database.connectionSecret` y la firma de la demo se consultan al consumirlos, conservando compatibilidad con nombres lógicos antiguos. `demo.signingSecret` tiene el valor predeterminado `${secret.demo.signingKey}`. El snapshot convierte esos nombres antiguos a referencias para recoger todas sus dependencias. La proyección pública no incorpora valores. El login Google permite clientId vacío en el perfil inicial; requiere completarlo y disponer de su secreto para autenticar.
+Node y Lambda resuelven los parámetros privados de servicios en memoria al arrancar. `auth.clientSecret`, `database.connectionSecret` y la firma de la demo exigen referencias explícitas `${secret.nombre}` y se consultan al consumirlos; no aceptan nombres sin envolver. `demo.signingSecret` vale inicialmente `${secret.demo.signingKey}`. La proyección pública no incorpora valores. El login Google permite clientId vacío en el perfil inicial; requiere completarlo y disponer de su secreto para autenticar.
 
 ```yaml
 services:
@@ -166,7 +177,7 @@ infrastructure:
     fingerprint: SHA256:HUELLA_VERIFICADA
 ```
 
-El bloque `deployment` contiene únicamente los metadatos calculados `environment`, `destination` e `id`. En configuraciones anteriores, mueve `deployment.provider` a `infrastructure.provider` y `deployment.url/password/fingerprint` a `infrastructure.sftp.url/password/fingerprint`; las claves antiguas se rechazan. Conserva los nombres de las referencias `${secret.*}` y realiza el mismo cambio en cualquier YAML privado seleccionado.
+El bloque `deployment` contiene únicamente los metadatos calculados `environment`, `destination` e `id`. Los parámetros de publicación se declaran exclusivamente en `infrastructure` y quedan fuera del runtime.
 
 La contraseña separada se codifica como componente URL antes de conectar. Si interpolas credenciales dentro de `url`, guarda sus componentes con percent-encoding. Estos secretos se usan para publicar y no se incluyen en el sobre remoto salvo que un campo del runtime también los referencie.
 
@@ -175,6 +186,8 @@ La contraseña separada se codifica como componente URL antes de conectar. Si in
 La configuración se valida al cargarla, pero algunas conexiones y secretos se abren al primer uso. `config:check` no acredita proveedores operativos. `/health` comprueba secretos, ficheros, base de datos e identidad sin iniciar sesión; devuelve estados individuales y 503 si falla alguno. Smoke y la página principal utilizan ese contrato; consulta [alcance de las comprobaciones](arquitectura.md#hello-world-y-contrato-http). No hay fallback silencioso entre proveedores.
 
 Los bloques completos están en [local](../config/destinations/local.yaml), [Dinahosting](../config/destinations/dinahosting.yaml) y [AWS](../config/destinations/aws.yaml).
+
+La API de documentos 2 usa `sqlite`, `mysql` o `dynamodb`. Local crea `<proyecto>-<entorno>.sqlite`; SQLite/MySQL usan `document_records_v2` y DynamoDB una tabla con `pk/sk`. Los runtimes y productos deben corresponder a esa API; cambiar de esquema no convierte datos automáticamente.
 
 ### Recursos opcionales
 
@@ -208,17 +221,17 @@ AWS omite la tabla DynamoDB y el bucket S3 de datos desactivados, sus entradas d
 
 En un fork, declara estos cambios bajo `product/config/` y adapta sus rutas según `capabilities`. Si has conservado código de la demo, actualiza su registro condicional o retíralo; elimina también el alias/referencia `signingKey` de tu producto si ya no utiliza HMAC. El launcher permite aceptar una configuración con auth desactivado; verifica únicamente las funciones y la persistencia de los recursos habilitados. El almacén de secretos continúa configurándose con su proveedor habitual.
 
-Dinahosting selecciona `mysql` en su capa de destino con nombre `${project.name}_${environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. NeDB tiene un propietario por fichero y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
+Dinahosting selecciona `mysql` en su capa de destino con nombre `${project.name}_${deployment.environment}` y secreto lógico `mysql.connection`. Sustituye `database` por el nombre real asignado por el hosting en el YAML privado. La cuenta concreta debe ofrecer una base independiente para cada proyecto/entorno. Mantén también directorios privados propios por proyecto. SQLite requiere disco persistente y no se admite en Lambda. El destino AWS rechaza disco local como almacén persistente de ficheros.
 
 ## Referencias y catálogo
 
-El árbol efectivo agrupa el contexto en `deployment.environment`, `deployment.destination` y `deployment.id`; no añade `environment`, `destination`, `apiBase` ni `origin` en la raíz. Entorno/destino proceden del build o de la selección del cargador; `${environment}` se conserva como alias de `${deployment.environment}`. Declarar esos metadatos en una capa editable falla, incluso con su valor calculado o `null`.
+El árbol efectivo agrupa el contexto en `deployment.environment`, `deployment.destination` y `deployment.id`; no añade `environment`, `destination`, `apiBase` ni `origin` en la raíz. Entorno/destino proceden del build o de la selección del cargador. La referencia al entorno es `${deployment.environment}`, sin alias plano. Declarar esos metadatos en una capa editable falla, incluso con su valor calculado o `null`.
 
-`app.basePath` y `app.origin` se calculan desde `app.publicUrl`; `app.apiBase` concatena el montaje con `app.apiPath` (`/api`). Los tres son de solo lectura y se pueden referenciar desde otros campos. Sin montaje ni URL, la vista parcial puede calcular basePath/apiBase, pero no origin. **Fuente** no incorpora estos campos calculados. Las respuestas públicas de la API mantienen su contrato existente.
+`app.basePath` y `app.origin` se calculan desde `app.publicUrl`; `app.apiBase` concatena el montaje con `app.apiPath` (`/api`). Los tres son de solo lectura y se pueden referenciar desde otros campos. Sin montaje ni URL, la vista parcial puede calcular basePath/apiBase, pero no origin. **Fuente** no incorpora estos campos calculados.
 
-El snapshot guarda `deployment: {environment, destination, id?}` junto a `configuration`, excluyendo el acceso de publicación. Los snapshots antiguos con entorno/destino en la raíz y sin origin/apiBase siguen cargándose; los valores derivados declarados en un snapshot deben coincidir con su URL y los metadatos deben coincidir con el destino/entorno seleccionado.
+El snapshot guarda `deployment: {environment, destination, id?}` junto a `configuration`, excluyendo el acceso de publicación. Solo se admite esa estructura: los metadatos deben coincidir con el destino/entorno seleccionado y los valores derivados con su URL. Regenera el runtime al cambiar de contrato.
 
-Se admiten `${project.name}`, `${environment}`, `${paths.privateDir}`, `${resources.<ruta>}`, `${deployment.environment}`, `${deployment.destination}`, `${deployment.id}`, `${config.<ruta>}` y las referencias `${secret.*}` descritas arriba. No se ejecutan expresiones ni se expanden variables de entorno arbitrarias.
+Se admiten `${project.name}`, `${paths.privateDir}`, `${resources.<ruta>}`, `${deployment.environment}`, `${deployment.destination}`, `${deployment.id}`, `${config.<ruta>}` y las referencias `${secret.*}` descritas arriba. No se ejecutan expresiones ni se expanden variables de entorno arbitrarias.
 
 `${config.<ruta>}` consulta un campo escalar del árbol final tras combinar las capas. Resuelve cadenas de referencias y detecta ciclos, campos ausentes y claves reservadas; no copia mapas ni listas. Una referencia completa conserva el tipo de una cadena, número o booleano; dentro de un string lo convierte a texto. Los campos calculados, como `${config.app.basePath}`, `${config.app.apiBase}`, `${config.app.origin}` y `${config.services.secrets.file}`, también se pueden consultar. Las referencias indirectas a secretos siguen prohibidas en app/proyecto, selectores de proveedor y configuración del almacén.
 
@@ -232,9 +245,9 @@ services:
     directory: .local/data/${config.project.name}
 ```
 
-`${deployment.id}` es de solo lectura y no se declara en ninguna capa. Al generar runtime, el launcher asigna un UUID en Local y un ID aleatorio de ocho caracteres alfanuméricos en Dinahosting; los UUID anteriores de Dinahosting siguen siendo válidos. Antes de generar, Resultado efectivo conserva la referencia pendiente. La generación resuelve las referencias config/deployment y guarda el ID en `deployment.id` **del nivel superior del snapshot**, separado de `configuration` y del acceso de publicación, que se excluye. Las referencias secret se conservan para ejecución. Reiniciar o recuperar utiliza el ID guardado; generar de nuevo asigna otro. El cargador nunca crea IDs al arrancar ni al compilar; una referencia al ID sin metadatos ni contexto de generación falla. AWS no genera aún IDs desde el launcher. El acceso SFTP debe estar definido antes de generar runtime; sus campos no pueden depender de un ID pendiente.
+`${deployment.id}` es de solo lectura y no se declara en ninguna capa. Al generar runtime, el launcher asigna un UUID en Local y un ID aleatorio de ocho caracteres alfanuméricos en Dinahosting. Antes de generar, Resultado efectivo conserva la referencia pendiente. La generación resuelve las referencias config/deployment y guarda el ID en `deployment.id` **del nivel superior del snapshot**, separado de `configuration` y del acceso de publicación, que se excluye. Las referencias secret se conservan para ejecución. Reiniciar o recuperar utiliza el ID guardado; generar de nuevo asigna otro. El cargador nunca crea IDs al arrancar ni al compilar; una referencia al ID sin metadatos ni contexto de generación falla. AWS no genera aún IDs desde el launcher. El acceso SFTP debe estar definido antes de generar runtime; sus campos no pueden depender de un ID pendiente.
 
-La ruta calculada del sobre utiliza el ID: `.local/runtime/${deployment.id}/secrets.enc.json` en Dinahosting y `.local/<entorno>/local/deployments/${deployment.id}/secrets.enc.json` en Local. Ese uso no convierte el campo en editable. Los snapshots anteriores sin ID pueden seguir cargándose si no tienen referencias al ID, pero el launcher puede exigir regenerarlos al cambiar el contrato de configuración.
+La ruta calculada del sobre utiliza el ID: `.local/runtime/${deployment.id}/secrets.enc.json` en Dinahosting y `.local/<entorno>/local/deployments/${deployment.id}/secrets.enc.json` en Local. Ese uso no convierte el campo en editable. El ID es opcional cuando no se utilizan referencias de generación.
 
 El catálogo contiene IDs reales asignados tras crear recursos. Ejemplo de forma, con valores ilustrativos:
 
@@ -265,3 +278,12 @@ La carga de infraestructura resuelve solo `infrastructure` y los campos público
 `GET <apiBase>/config` expone proyecto, entorno, destino, basePath, apiBase, proveedor de identidad, `demoEnabled`, capacidades y configuración pública del producto si existe. No devuelve credenciales, rutas privadas ni catálogo. La UI obtiene el saludo y la sesión mediante sus rutas.
 
 Tras compilar, `npm run config:check` valida el perfil seleccionado y muestra solo la proyección pública y los nombres de proveedores. Para preparar credenciales consulta [desarrollo local](desarrollo-local.md), [Dinahosting](dinahosting.md) o [AWS](aws.md).
+
+## Puente LAN local
+
+`runtime.lanHost` es opcional y exclusivo de Local/Node con host de loopback.
+Selecciona una IPv4 privada de la interfaz para el puente TCP automático, en
+el mismo puerto del runtime. Se conserva en el snapshot y no se proyecta al
+frontend. El servidor crea y cierra el puente junto con la aplicación; si no
+puede abrirlo, rechaza el arranque. Su origen exacto se admite para sesiones y
+WebSocket sin modificar el callback OAuth. Consulta [acceso LAN](desarrollo-local.md#acceso-desde-la-lan).

@@ -3,6 +3,7 @@ import type {
   RouteRegistry,
   RouteSpec,
   RequestContext,
+  ApplicationPrincipal,
 } from '@web-template-project/extension-api/backend';
 import { HttpError } from './ports.js';
 export type ExtensionRoute = {
@@ -16,7 +17,12 @@ export function routeRegistry(prefix: string, routes: ExtensionRoute[]): RouteRe
     register(spec, handler) {
       if (
         !['get', 'post', 'put', 'patch', 'delete'].includes(spec.method) ||
-        !['public', 'session'].includes(spec.access) ||
+        !['public', 'session', 'apiKey', 'sessionOrApiKey'].includes(spec.access) ||
+        (['apiKey', 'sessionOrApiKey'].includes(spec.access) &&
+          !Array.isArray(spec.apiKeyScopes)) ||
+        (spec.apiKeyScopes !== undefined &&
+          (!Array.isArray(spec.apiKeyScopes) ||
+            spec.apiKeyScopes.some((s) => !/^[a-z][a-z0-9:_-]{0,95}$/.test(s)))) ||
         (spec.access === 'public' && spec.method !== 'get') ||
         !spec.output ||
         !spec.description ||
@@ -69,7 +75,10 @@ export function routeRegistry(prefix: string, routes: ExtensionRoute[]): RouteRe
   };
 }
 export function mountExtensionRoutes<
-  V extends { session?: { identity: { issuer: string; subject: string } } },
+  V extends {
+    session?: { identity: { issuer: string; subject: string } };
+    application?: ApplicationPrincipal;
+  },
 >(
   app: OpenAPIHono<{ Variables: V }>,
   routes: ExtensionRoute[],
@@ -80,6 +89,16 @@ export function mountExtensionRoutes<
     const spec = createRoute({
       method: route.spec.method,
       path: route.path,
+      ...(route.spec.access === 'public'
+        ? {}
+        : {
+            security:
+              route.spec.access === 'session'
+                ? [{ session: [] }]
+                : route.spec.access === 'apiKey'
+                  ? [{ apiKey: [] }]
+                  : [{ session: [] }, { apiKey: [] }],
+          }),
       ...(route.spec.input
         ? {
             request: {
@@ -105,7 +124,13 @@ export function mountExtensionRoutes<
     });
     app.openapi(spec, async (c) => {
       const session = c.get('session');
-      if (route.spec.access === 'session' && !session) throw new HttpError(401, 'AUTH_REQUIRED');
+      const application = c.get('application');
+      if (
+        (route.spec.access === 'session' && !session) ||
+        (route.spec.access === 'apiKey' && !application) ||
+        (route.spec.access === 'sessionOrApiKey' && !session && !application)
+      )
+        throw new HttpError(401, 'AUTH_REQUIRED');
       const identity = session?.identity;
       const value = await route.run(
         {
@@ -113,6 +138,7 @@ export function mountExtensionRoutes<
           params: c.req.param(),
           query: c.req.query(),
           ...(identity ? { principal: { ...identity, ownerKey: ownerKey(identity) } } : {}),
+          ...(application ? { application } : {}),
         },
         route.spec.input ? await c.req.json() : undefined,
       );

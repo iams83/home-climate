@@ -1,10 +1,18 @@
 # Asistente de despliegue
 
-Web Node local para editar configuración, gestionar secretos y ejecutar Local/Dinahosting. En AWS el editor y las comprobaciones de Git, configuración, herramientas locales, identidad STS y rama remota son reales. Aprovisionamiento, Actualización, Test y Desmantelamiento enumeran el recorrido; los pasos restantes están identificados como pendientes, con ejecución deshabilitada. El [diseño AWS](../../docs/aws.md#diseño-del-proceso-aws-del-launcher) describe los siguientes incrementos. Consulta [estado](../../docs/estado.md) antes de retomar una instalación.
+**Desde un agente:** empieza por la [lectura según la tarea del CLI](CLI.md#lectura-según-la-tarea).
+Para autorizarlo con un token, consulta solo [token temporal del almacén](CLI.md#token-temporal-del-almacén).
+Esta página describe el manejo de la interfaz web.
+
+Servidor Node local con web y [CLI para agentes](CLI.md) para editar configuración, gestionar secretos y ejecutar Local/Dinahosting. En AWS el editor y las comprobaciones de configuración, herramientas locales, identidad STS, Git/rama remota, DNS/bootstrap y revisión de pruebas/síntesis/diff son reales. Aprovisionamiento, Actualización, Test y Desmantelamiento enumeran el recorrido; los pasos restantes están identificados como pendientes, con ejecución deshabilitada. El [diseño AWS](../../docs/aws.md#diseño-del-proceso-aws-del-launcher) describe los siguientes incrementos. Consulta [estado](../../docs/estado.md) antes de retomar una instalación.
 
 Para operar, sigue Arranque y el recorrido mínimo. Consulta después solo el apartado necesario: [YAML/acceso](#configuración-yaml), [generaciones de runtime](#secretos-del-runtime), [controles y recuperación del plan](#procesos-y-consola) o [gestor de secretos](#gestor-de-secretos-independiente).
 
 ## Arranque
+
+Para agentes y terminal está disponible el [CLI](CLI.md): utiliza la misma API,
+gestiona el almacén en memoria, genera runtimes y sigue operaciones sin navegador.
+No necesita reiniciar un launcher que ya ofrezca el contrato de configuración 7.
 
 Base de datos y ficheros son [recursos opcionales](../../docs/configuracion.md#recursos-opcionales): puedes seleccionar `provider: none` en el editor YAML. Sin base de datos desactiva también auth. El worker no exige OAuth/SQL para esos servicios y la aceptación manual comprueba las funciones habilitadas; el almacén unificado y las generaciones de secretos conservan su flujo habitual.
 
@@ -24,7 +32,7 @@ Recorrido mínimo:
 1. **Secretos:** crear/desbloquear el maestro e introducir y guardar las referencias pendientes.
 2. **Destino → Configuración:** seleccionar el YAML privado con **Aplicar selección de ficheros** y guardar las capas. En Dinahosting, definir `infrastructure.sftp` con la huella SSH contrastada; usar **Aplicar acceso SFTP** si la sesión lo solicita.
 3. **Proceso → Primera instalación/Actualización → Ejecutar plan:** comprobar Git y confirmar las intervenciones que solicite.
-4. **Local:** encender Servidor local y aceptar la demo. **Dinahosting:** dar de alta y arrancar la aplicación en Primera instalación, o reiniciar Passenger en Actualización, y completar el [checklist](../../docs/deployment/dinahosting.md). **AWS:** abrir Aprovisionamiento y ejecutar Git, Validar la configuración AWS, Comprobar herramientas locales, Comprobar la identidad AWS y Comprobar la rama remota. Seleccionar el perfil CLI/SSO en Configuración → Selección y acceso. Completar los campos indicados y reintentar; los pasos siguientes muestran lo que falta implementar. Para publicar hoy sigue el [checklist CLI/pipeline](../../docs/deployment/aws.md).
+4. **Local:** encender Servidor local y aceptar la demo. **Dinahosting:** dar de alta y arrancar la aplicación en Primera instalación, o reiniciar Passenger en Actualización, y completar el [checklist](../../docs/deployment/dinahosting.md). **AWS:** abrir Aprovisionamiento y ejecutar Validar la configuración AWS, Comprobar herramientas locales, Comprobar la identidad AWS, Comprobar Git y rama remota, Comprobar DNS y bootstrap CDK y Revisar pruebas, síntesis y cambios. Seleccionar el perfil CLI/SSO en Configuración → Selección y acceso. Completar los campos indicados y reintentar; los pasos siguientes muestran lo que falta implementar. Para publicar hoy sigue el [checklist CLI/pipeline](../../docs/deployment/aws.md).
 
 ## Rama y entorno
 
@@ -38,11 +46,11 @@ Editar las fuentes públicas también invalida la preparación y el paquete, inc
 
 ### Comprobación inicial de Git
 
-**Primera instalación** y **Actualización** empiezan por **Comprobar que Git está limpio** en Local, Dinahosting y AWS. Consulta cambios preparados, sin preparar y archivos no versionados que Git no ignore. Si está limpio, el plan continúa sin pedir confirmación. Si hay cambios, se detiene con el aviso «La versión del programa que se va a desplegar podría no ser trazable» y permite **Cancelar** o **Continuar**. La confirmación corresponde al estado revisado: un cambio posterior obliga a comprobarlo de nuevo. **Saltar paso** también realiza esta comprobación y exige el mismo consentimiento. Test y Desinstalación conservan sus pasos. En AWS Git, configuración y herramientas locales son comprobaciones reales. Identidad consulta STS con el perfil seleccionado y Rama remota contrasta origin, rama del entorno y HEAD con Git; los demás pasos están pendientes y no se simulan resultados.
+**Primera instalación** y **Actualización** empiezan por **Comprobar que Git está limpio** en Local y Dinahosting. Consulta cambios preparados, sin preparar y archivos no versionados que Git no ignore. Si está limpio, el plan continúa sin pedir confirmación. Si hay cambios, se detiene con el aviso «La versión del programa que se va a desplegar podría no ser trazable» y permite **Cancelar** o **Continuar**. La confirmación corresponde al estado revisado: un cambio posterior obliga a comprobarlo de nuevo. **Saltar paso** también realiza esta comprobación y exige el mismo consentimiento. Test y Desinstalación conservan sus pasos. En AWS, **Comprobar Git y rama remota** reúne checkout limpio, origin, rama del entorno y HEAD en un único paso, sin consentimiento para cambios sin commit. Configuración y herramientas locales son reales; Identidad consulta STS y DNS/bootstrap verifica la zona pública, CDKToolkit y su versión en la región seleccionada y us-east-1 con el perfil CLI. Si falta bootstrap, muestra la preparación de cuenta necesaria sin ejecutarla. Revisión ejecuta check, sintetiza y compara plantillas sin change sets; conserva un resumen saneado por stack y señala application provisional si faltan catálogo/certificado. El resto del recorrido está pendiente y no simula resultados.
 
 ## Configuración YAML
 
-El editor presenta base → entorno → destino → montaje → YAML privado; AWS ofrece además el catálogo. Local y Dinahosting no tienen selector ni capa de catálogo. Las selecciones antiguas de esos destinos guardadas en el almacén se ignoran sin abrir sus archivos; no se eliminan entradas privadas automáticamente. Las capas versionadas son locales. Dinahosting lee/escribe por SFTP solo el YAML privado seleccionado; Local/AWS usan archivos locales. El [contrato YAML](../../docs/configuracion.md) define mezcla, referencias, campos calculados y validación.
+El editor presenta base → entorno → destino → montaje → YAML privado; AWS ofrece además el catálogo. Local y Dinahosting no tienen selector ni capa de catálogo. Las capas versionadas son locales. Dinahosting lee/escribe por SFTP solo el YAML privado seleccionado; Local/AWS usan archivos locales. El [contrato YAML](../../docs/configuracion.md) define mezcla, referencias, campos calculados y validación.
 
 Local y Dinahosting concentran los ajustes y la selección del YAML privado en el editor YAML. El acceso SFTP se define en `infrastructure.sftp`; el runtime se genera desde **Proceso**, en **Generar runtime local** o **Generar runtime Dinahosting** durante Instalación/Actualización. Test de Local también genera runtime; Test de Dinahosting comprueba la publicación existente.
 
@@ -91,13 +99,13 @@ Dinahosting también exige el acceso SFTP aplicado en la sesión para calcular l
 
 Las credenciales SFTP de sesión caducan a los 30 minutos. Antes de las operaciones SFTP, incluidos bloqueo HTTP, inventario, borrado y limpieza de runtimes, el navegador las renueva desde el almacén desbloqueado mediante una petición que conserva pasos, paquete, comparación y generación. Compara la conexión interpretada: campos vacíos/ausentes, codificaciones equivalentes de URI y relleno de huella no constituyen cambios; usuario y contraseña conservan su texto exacto tras una sola decodificación. Si se perdió el perfil de sesión, lo recupera únicamente para el destino ya seleccionado y sin cambiar las capas privadas. Los cambios reales enumeran los campos afectados, sin valores, y exigen aplicar y revisar el plan. Con el almacén bloqueado puede utilizar una sesión vigente; si ha caducado, pide desbloquear y repetir el paso. La subida mantiene la comparación que el usuario confirmó.
 
-| Salida             | Contenido                                                                                                                    |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `runtime.yaml`     | Resultado efectivo con referencias de secretos, sin infraestructura ni acceso de publicación.                                |
-| `secrets.enc.json` | Solo entradas utilizadas por el runtime, también referencias dentro de strings y nombres lógicos antiguos Google/MySQL/demo. |
-| Contraseña nueva   | Cifrada en el maestro bajo `launcher.runtime.<destino>.<entorno>.<ID>.password`.                                             |
+| Salida             | Contenido                                                                                     |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| `runtime.yaml`     | Resultado efectivo con referencias de secretos, sin infraestructura ni acceso de publicación. |
+| `secrets.enc.json` | Solo entradas utilizadas por el runtime, incluidas referencias dentro de strings.             |
+| Contraseña nueva   | Cifrada en el maestro bajo `launcher.runtime.<destino>.<entorno>.<ID>.password`.              |
 
-El navegador descifra/cifra el subconjunto; la contraseña maestra permanece allí. Generar asigna un UUID en Local y ocho caracteres alfanuméricos aleatorios en Dinahosting, y fija rutas calculadas. Los UUID anteriores siguen siendo compatibles; una colisión remota con contenido distinto se rechaza al subir y exige generar de nuevo. Cambios de capas/acceso/contexto invalidan lo preparado. Cambiar secretos no altera generaciones existentes: generar otra para aplicarlos. Las generaciones anteriores se conservan durante la publicación; Actualización de Dinahosting incorpora su limpieza como último paso, tras aceptar la versión nueva.
+El cliente (navegador o CLI) descifra/cifra el subconjunto; la contraseña maestra permanece en su memoria. Generar asigna un UUID en Local y ocho caracteres alfanuméricos aleatorios en Dinahosting, y fija rutas calculadas. Una colisión remota con contenido distinto se rechaza al subir y exige generar de nuevo. Cambios de capas/acceso/contexto invalidan lo preparado. Cambiar secretos no altera generaciones existentes: generar otra para aplicarlos. Las generaciones anteriores se conservan durante la publicación; Actualización de Dinahosting incorpora su limpieza como último paso, tras aceptar la versión nueva.
 
 - **Local:** `.local/<entorno>/local/deployments/<UUID>/`; el YAML selecciona ese sobre, nunca el maestro. `current-runtime.json` conserva selección/rutas/huellas, sin clave. Arrancar reutiliza esa generación y entrega su clave privadamente al proceso.
 - **Dinahosting:** configuración/sobre preparados en memoria hasta la subida a `<carpeta SFTP>/.local/runtime/<ID>/`, sin copia local de esa generación. Snapshot/sobre con 0600 y verificación. `services.secrets.file` es relativo a `app.homeDir`, la carpeta vista por Passenger, y no puede salir de ella. Tras subir, **Configurar Passenger automáticamente** recibe transitoriamente la clave de generación, escribe `passenger-key.json` (0600) y su ruta en SetEnv. Protege código/configuración físicos y retira únicamente el bloqueo global que haya dejado la Desinstalación; conserva las demás directivas. `start.cjs` inyecta la clave en el proveedor file, sin modificar process.env. El launcher no descifra el sobre ni conserva la clave en logs/estado/archivos locales. Ver [contrato de Passenger](../../docs/dinahosting.md#crear-y-publicar-el-paquete).
@@ -106,6 +114,11 @@ El navegador descifra/cifra el subconjunto; la contraseña maestra permanece all
 Después de preparar una generación vigente, Resultado efectivo muestra ID/rutas concretos; antes, conserva la referencia pendiente. Reiniciar/recuperar usa el ID guardado, sin crear otro.
 
 ## Servidor local
+
+Con `runtime.lanHost` configurado en Local, el servidor abre y cierra su puente
+LAN con la aplicación. Un fallo del puente impide confirmar el arranque. El
+estado incluye `application.lanUrl` y el smoke comprueba ambas URLs; consulta
+[acceso LAN](../../docs/desarrollo-local.md#acceso-desde-la-lan).
 
 Instalación, Actualización y Test preparan el runtime y llegan a **Arrancar el servidor manualmente**, con el sistema armado y apagado. Enciende **Servidor local** con el switch de la cabecera: el plan no inicia Node por sí solo. El paso espera la confirmación de que el proceso está listo, se completa automáticamente y selecciona **Comprobar la publicación**; si estabas ejecutando el plan, esa comprobación se ejecuta sin pulsar Continuar. Después, **Aceptar el flujo funcional** exige revisar y confirmar login, nota, fichero, HMAC y persistencia. Estos pasos pertenecen a la lista del plan, sin un bloque de verificaciones separado.
 
@@ -127,7 +140,7 @@ El resultado de cada proceso determina qué queda preparado o publicado:
 | Dinahosting · Actualización       | Publicación/configuración, reinicio de Passenger, aceptación y [limpieza final de runtimes obsoletos](../../docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar). Guardar las copias de recuperación fuera de `.local/runtime`. |
 | Dinahosting · Test                | Construye/valida y comprueba lo publicado; no genera, sube, configura Passenger ni reinicia.                                                                                                                                         |
 | Dinahosting · Desinstalación      | Bloquea HTTP, inventaría y borra el contenido SFTP confirmado; los recursos del panel se retiran manualmente.                                                                                                                        |
-| AWS                               | Git, configuración y herramientas locales reales; identidad mediante STS con perfil CLI/SSO y rama remota mediante Git. Recorrido restante pendiente, sin despliegues AWS.                                                           |
+| AWS                               | Configuración y herramientas locales reales; identidad STS, Git/rama remota y zona DNS/bootstrap CDK con perfil CLI/SSO. Recorrido restante pendiente, sin despliegues AWS.                                                          |
 
 Cada paso muestra **Operaciones previstas**: comandos, entradas, salidas locales/remotas, orden de copia y comprobaciones. Esa lista describe el recorrido; no acredita que se haya ejecutado. La consola distingue operaciones previstas, resultados terminados y confirmaciones manuales. Detalla salidas del build, inventario del paquete con tamaños/SHA-256, origen/destino de cada copia, generación de runtime y archivos Passenger; el smoke registra rutas y estados HTTP. Solo se muestran rutas y metadatos, nunca contenidos privados ni claves. AWS identifica las comprobaciones disponibles y las operaciones pendientes; estas últimas no se pueden ejecutar ni acreditar como completadas.
 
@@ -145,7 +158,7 @@ Las actualizaciones internas de estado y consola conservan el desplazamiento del
 
 **Saltar paso** está disponible en todos los pasos de Local y Dinahosting, incluidas las comprobaciones de Smoke/aceptación y la Desinstalación, y en los cuatro planes incrementales de AWS. Marca **Omitido por el usuario**, avanza al siguiente paso y permite continuar el plan; registra la omisión en el historial. Puede usarse con requisitos anteriores pendientes o después de un fallo. Se deshabilita mientras haya una operación en curso: no cancela trabajos ya enviados. Al terminar, el resumen distingue los pasos omitidos.
 
-Omitir no prepara recursos ni acredita la ejecución de la tarea. **La comprobación inicial de Git sí se realiza al saltarla y exige consentimiento si hay cambios.** Las acciones posteriores conservan sus requisitos: build/runtime, desbloqueo, conexión y confirmación del inventario. Local no se arma con un build omitido ni acepta un smoke omitido como correcto; omitir el borrado SFTP deja un aviso de retirada manual. **Repetir paso** ejecuta la tarea omitida; en AWS se ejecutan Git, configuración, herramientas locales, identidad STS y rama remota. El progreso Local/Dinahosting dura hasta reiniciar el launcher; el progreso AWS, en la pestaña. Volver desde Configuración a Proceso, cambiar de rama, sesión o selección de ficheros reinicia las comprobaciones AWS. Repetir u omitir un paso invalida sus resultados posteriores.
+Omitir no prepara recursos ni acredita la ejecución de la tarea. **En Local/Dinahosting, la comprobación inicial de Git sí se realiza al saltarla y exige consentimiento si hay cambios.** En AWS se puede omitir Git/rama remota para explorar el plan, sin acreditar ni la limpieza ni el SHA publicado. Las acciones posteriores conservan sus requisitos: build/runtime, desbloqueo, conexión y confirmación del inventario. Local no se arma con un build omitido ni acepta un smoke omitido como correcto; omitir el borrado SFTP deja un aviso de retirada manual. **Repetir paso** ejecuta la tarea omitida; en AWS se ejecutan configuración, herramientas locales, identidad STS, Git/rama remota, DNS/bootstrap y revisión de pruebas/síntesis/diff. El progreso Local/Dinahosting dura hasta reiniciar el launcher; el progreso AWS, en la pestaña. Volver desde Configuración a Proceso, cambiar de rama, sesión o selección de ficheros reinicia las comprobaciones AWS. Repetir u omitir un paso invalida sus resultados posteriores.
 
 Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales y la copia del paquete no es atómica. El plan automatiza configuración Passenger, pero mantenimiento, reinicio y aceptación requieren intervención. **Comprobar la publicación** verifica también todos los recursos sin iniciar sesión; [diagnóstico y límites](../../docs/dinahosting.md#recursos-sin-iniciar-sesión). **Test** no genera runtime, publica ni reinicia. Seguir el [checklist](../../docs/deployment/dinahosting.md).
 
@@ -153,19 +166,19 @@ Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales 
 
 ## Gestor de secretos independiente
 
-**Secretos** fija el maestro como fuente del sistema. **Abrir fichero…**, arrastrar un sobre o **Nuevo fichero…** añaden sesiones independientes con contraseña, selección, búsqueda, cambios y bloqueo. Cambiar de fichero no cierra otros; bloquear/cerrar pide resolver cambios pendientes. El maestro no se sustituye ni cierra al abrir otro.
+El almacén unificado incluye **Crear token** cuando está desbloqueado y guardado.
+Elige la duración del acceso (1 hora, 4 horas, 8 horas, 3 días o 7 días), copia el valor y sigue los [canales privados del CLI](CLI.md#token-temporal-del-almacén). El intervalo comienza al crear el token; la opción inicial es 1 hora.
+**Tokens CLI** muestra caducidades y permite revocar, también con el almacén
+bloqueado. La expiración limita nuevas aperturas; los runtimes ya iniciados
+continúan funcionando. La guía del CLI concentra límites y recuperación.
+
+**Secretos** es una sección única del asistente y fija el almacén unificado local como fuente del sistema para todos los destinos. Las vistas de cada despliegue son Configuración, Proceso e Historial. Los proveedores de secretos del servidor se seleccionan en Configuración; no cambian la fuente del asistente. **Abrir fichero…**, arrastrar un sobre o **Nuevo fichero…** añaden sesiones independientes con contraseña, selección, búsqueda, cambios y bloqueo. Cambiar de fichero no cierra otros; bloquear/cerrar pide resolver cambios pendientes. El maestro no se sustituye ni cierra al abrir otro.
 
 Permite mostrar valores, crear/editar/renombrar/borrar, generar valores, renovar contraseña y guardar/descargar. **Copiar entrada/todas al unificado** revisa conflictos, sin borrar origen ni guardar automáticamente. Los archivos adicionales nunca alimentan la configuración.
 
 Las referencias ausentes de configuraciones guardadas dev/main aparecen como **No introducido todavía**, con sus consumidores y **Introducir valor**. Solo se crean al darles valor y requieren **Guardar fichero**. **Actualizar referencias** relee capas sin descartar cambios; borradores no participan. La capa privada remota Dinahosting usa la última lectura del editor: abrir esa configuración primero si falta.
 
 Formato v1 AES-256-GCM/scrypt compatible con la [CLI](../../scripts/secrets.mjs): contraseña 16–1024 bytes, diccionario hasta 64 KiB/1000 entradas, nombres hasta 256 caracteres. Bloqueo tras diez minutos inactivo sin cambios pendientes. El selector nativo escribe directamente cuando está disponible; las descargas requieren confirmar guardado.
-
-## Compatibilidad de perfiles anteriores
-
-No hay migración automática de secretos reales. Abrir antiguos `.local/deployment.enc.json` y sobres por destino como archivos adicionales, copiar entradas necesarias al maestro, revisar conflictos/nombres y actualizar referencias YAML. Conservar originales/copias hasta aceptar la instalación.
-
-**Preparar traslado al YAML privado** produce un borrador revisable para ajustes antiguos de runtime y puede perder comentarios. Para el acceso SFTP, trasladar las referencias antiguas `sftp.uri/fingerprint` a `infrastructure.sftp.url/password/fingerprint` en Montaje/YAML privado: Local/Dinahosting ya no muestran el formulario antiguo. Guardar las capas y aplicar el acceso desde Proceso. El perfil AWS CLI/SSO ya se utiliza en Identidad. Los antiguos campos separados de rol/sesión se rechazan si tienen valor: vaciarlos en Configuración y configurar el rol dentro del perfil CLI.
 
 ## Protección y pruebas
 

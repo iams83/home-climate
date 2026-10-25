@@ -1,4 +1,4 @@
-# Node local, disco, NeDB y Google directo; no necesita cuenta AWS.
+# Node local, disco, SQLite y Google directo; no necesita cuenta AWS.
 runtime:
   mode: node
   host: 127.0.0.1
@@ -11,8 +11,8 @@ services:
     provider: local
     directory: '${paths.privateDir}/files'
   database:
-    provider: nedb
-    file: '${paths.privateDir}/${project.name}-${environment}.db'
+    provider: sqlite
+    file: '${paths.privateDir}/${project.name}-${deployment.environment}.sqlite'
   auth:
     provider: google
     # Completar el ID público en el YAML privado seleccionado.

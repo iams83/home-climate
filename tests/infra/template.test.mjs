@@ -15,6 +15,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { roleArn } from '../../infra/dist/config.js';
 import { tmpdir } from 'node:os';
+import { publicEnvironment } from '../../utils/deploy-assistant/local-runtime.mjs';
 import { configurationFixture, writeConfiguration } from '../config-fixture.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const configRoot = await configurationFixture({ after });
@@ -393,4 +394,47 @@ test('síntesis de la entrada real: templates publicados por su rol y prefijo de
       }
     }
   }
+});
+
+test('entrada CDK: conserva el catálogo seleccionado por archivo en el entorno de Lambda', async (t) => {
+  const fixtureRoot = await configurationFixture(t);
+  const c = infrastructureConfig({ rootDir: fixtureRoot, environment: 'main', env: {} });
+  const catalog = {
+    project: c.project.name,
+    environment: 'main',
+    destination: 'aws',
+    resources: {
+      files: { bucket: c.names.files },
+      database: { table: c.names.table },
+      secrets: { application: c.names.secret },
+      auth: {
+        issuer: `https://cognito-idp.${c.aws.region}.amazonaws.com/fixture-catalog-pool`,
+        clientId: 'fixture-selected-client',
+      },
+    },
+  };
+  const path = resolve(fixtureRoot, 'catalog.json'),
+    output = resolve(fixtureRoot, 'assembly');
+  await writeFile(path, JSON.stringify(catalog));
+  execFileSync(process.execPath, [resolve(root, 'infra/dist/entry.js')], {
+    cwd: root,
+    stdio: 'pipe',
+    env: {
+      ...publicEnvironment(),
+      WEB_TEMPLATE_ROOT: fixtureRoot,
+      WEB_TEMPLATE_ENVIRONMENT: 'main',
+      WEB_TEMPLATE_DESTINATION: 'aws',
+      WEB_TEMPLATE_RESOURCES_FILE: path,
+      WEB_TEMPLATE_CDK_LAYER: 'application',
+      CDK_OUTDIR: output,
+      APP_REVISION: 'a'.repeat(40),
+    },
+  });
+  const template = JSON.parse(
+    await readFile(resolve(output, c.names.application + '.template.json'), 'utf8'),
+  );
+  const fn = Object.values(template.Resources).find(
+    (resource) => resource.Type === 'AWS::Lambda::Function',
+  );
+  assert.deepEqual(JSON.parse(fn.Properties.Environment.Variables.WEB_TEMPLATE_RESOURCES), catalog);
 });

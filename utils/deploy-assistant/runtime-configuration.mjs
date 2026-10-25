@@ -8,7 +8,6 @@ import {
   loadAwsDeployment,
   resolveReferences,
   collectSecretReferences,
-  secretNames,
   configSchema,
   assertEditableConfiguration,
   runtimeSnapshot,
@@ -18,16 +17,6 @@ import { LocalError } from './local-runtime.mjs';
 import { configurationFilename, readYamlFile, saveYamlFile, digest } from './yaml-files.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
 
-export const legacyRuntimeFields = [
-  'app.publicurl',
-  'app.basepath',
-  'runtime.host',
-  'runtime.port',
-  'secrets.filepath',
-  'database.filepath',
-  'files.directorypath',
-  'paths.privatedir',
-];
 const parseMap = (content, id) => {
   const document = parseDocument(content, { maxAliasCount: 0 });
   if (document.errors.length) {
@@ -392,7 +381,7 @@ export function createRuntimeConfiguration({
           'PRODUCT_SECRET_REFERENCE_INVALID',
           'PRODUCT_METADATA_MISSING',
         ].includes(cause.message) ||
-        /^Configuración inválida:|^Referencia |^El catálogo |^publicUrl |^HTTP |^app.basePath |^AWS |^NeDB |^dev y main deben compartir |^El prefijo proyecto-entorno |^El despliegue CloudFront inicial /.test(
+        /^Configuración inválida:|^Referencia |^El catálogo |^publicUrl |^HTTP |^app.basePath |^AWS |^SQLite |^dev y main deben compartir |^El prefijo proyecto-entorno |^El despliegue CloudFront inicial /.test(
           cause.message || '',
         );
       return {
@@ -520,33 +509,9 @@ export function createRuntimeConfiguration({
         )
           merged = { ...merged, demo: { enabled: false } };
         const names = new Set(collectSecretReferences(merged));
-        const logicalName = (value) => {
-          if (typeof value !== 'string') return;
-          try {
-            const resolved = resolveReferences(
-              value,
-              {
-                environment,
-                project: merged.project || {},
-                deployment: { environment, destination },
-                config: {
-                  ...merged,
-                  deployment: { ...merged.deployment, environment, destination },
-                },
-              },
-              true,
-            );
-            for (const name of secretNames(resolved)) if (validSecretName(name)) names.add(name);
-          } catch {
-            /* Incomplete configuration still exposes its explicit references above. */
-          }
-        };
-        if (merged.services?.auth?.provider === 'google')
-          logicalName(merged.services.auth.clientSecret);
-        if (merged.services?.database?.provider === 'mysql')
-          logicalName(merged.services.database.connectionSecret);
         const demo = configSchema.shape.demo.safeParse(merged.demo);
-        if (demo.success && demo.data.enabled) logicalName(demo.data.signingSecret);
+        if (demo.success && demo.data.enabled)
+          for (const name of collectSecretReferences(demo.data)) names.add(name);
         for (const name of names) {
           if (!validSecretName(name)) continue;
           if (!references.has(name)) references.set(name, { name, usages: [] });
@@ -637,57 +602,6 @@ export function createRuntimeConfiguration({
       return { saved };
     });
   }
-  function migration(destination, state, files, legacy) {
-    const current = evaluate(destination, state, files);
-    if (!current.valid)
-      throw new LocalError('Valida las capas antes de trasladar los ajustes.', 400);
-    const c = current.config,
-      patch = {},
-      put = (keys, value) => {
-        if (!value) return;
-        let node = patch;
-        for (const key of keys.slice(0, -1)) node = node[key] ??= {};
-        node[keys.at(-1)] = value;
-      };
-    const mapping = {
-      'app.publicurl': ['app', 'publicUrl'],
-      'runtime.host': ['runtime', 'host'],
-      'runtime.port': ['runtime', 'port'],
-    };
-    if (legacy['app.basepath'])
-      throw new LocalError(
-        'app.basePath es de solo lectura. Elimina el ajuste antiguo app.basepath.',
-        400,
-      );
-    for (const [key, keys] of Object.entries(mapping))
-      put(keys, key === 'runtime.port' && legacy[key] ? Number(legacy[key]) : legacy[key]);
-    const privateRoot = legacy['paths.privatedir'];
-    if (['local', 'dinahosting'].includes(destination) && legacy['secrets.filepath'])
-      throw new LocalError(
-        'services.secrets.file es de solo lectura. Elimina el ajuste antiguo secrets.filepath.',
-        400,
-      );
-    if (c.services.database.provider === 'nedb')
-      put(
-        ['services', 'database', 'file'],
-        legacy['database.filepath'] ||
-          (privateRoot
-            ? posix.join(
-                privateRoot.replace(/\\/g, '/'),
-                `${c.project.name}-${state.environment}.db`,
-              )
-            : ''),
-      );
-    if (c.services.files.provider === 'local')
-      put(
-        ['services', 'files', 'directory'],
-        legacy['files.directorypath'] ||
-          (privateRoot ? posix.join(privateRoot.replace(/\\/g, '/'), 'files') : ''),
-      );
-    const privateLayer = files.find((file) => file.id === 'private');
-    const existing = privateLayer?.content ? parseMap(privateLayer.content, 'private') : {};
-    return stringify(mergeLayers(existing, patch));
-  }
   return {
     activity: () => ({ busy: saving }),
     setProfile: (destination, environment, values) =>
@@ -698,7 +612,6 @@ export function createRuntimeConfiguration({
     publicEffective,
     secretReferences,
     save,
-    migration,
     profile,
   };
 }

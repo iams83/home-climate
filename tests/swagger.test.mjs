@@ -108,6 +108,22 @@ test('Swagger Try it out: cookies, CSRF de sesión actual, sin validator externo
     const post = await options.requestInterceptor({ url: '/api/auth/logout', method: 'POST' });
     assert.equal(post.headers['X-CSRF-Token'], 'renewed-test-csrf');
     session = { authenticated: false };
+    const beforeApiKey = calls;
+    const application = await options.requestInterceptor({
+      url: '/api/product/application-echo',
+      method: 'POST',
+      headers: { 'x-api-key': 'fixture.' + 'k'.repeat(43) },
+    });
+    assert.equal(application.headers['X-CSRF-Token'], undefined);
+    assert.equal(calls, beforeApiKey, 'API keys do not fetch an interactive session');
+    await assert.rejects(
+      options.requestInterceptor({
+        url: 'https://another.example/api/product/application-echo',
+        method: 'POST',
+        headers: { 'X-API-Key': 'fixture.' + 'k'.repeat(43) },
+      }),
+      /esta web/,
+    );
     await assert.rejects(
       options.requestInterceptor({ url: '/api/product/note', method: 'PUT' }),
       /Inicia sesión/,

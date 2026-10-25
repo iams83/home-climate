@@ -1,3 +1,4 @@
+import { isAllowedBrowserOrigin } from './browser-origin.js';
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
@@ -21,21 +22,33 @@ import {
 } from '@web-template-project/contracts';
 import { createServices, type Services } from './runtime.js';
 import { resolveSecret } from './secrets.js';
-import { ConflictError, HttpError } from './ports.js';
+import { ConflictError, HttpError, type DocumentKey } from './ports.js';
 import { OidcProvider, type IdentityProvider, type LoginTransaction } from './oidc.js';
 import { AuthProviderError } from './auth-errors.js';
 import type { FailureReporter } from './provider-diagnostics.js';
 import { createHealthCheck } from './health.js';
 import { registerDemo } from '@web-template-project/demo/backend';
 import { createDemoEcho } from '@web-template-project/demo/echo';
-import { isProductHttpError } from '@web-template-project/extension-api/backend';
+import {
+  isProductHttpError,
+  DocumentRequestMismatchError,
+  DocumentCommitUnknownError,
+} from '@web-template-project/extension-api/backend';
 import { mountExtensionRoutes, routeRegistry, type ExtensionRoute } from './extension-routes.js';
 import { swaggerHtml, swaggerInitializer, swaggerAsset } from './swagger.js';
-import type { ProductTransport } from '@web-template-project/extension-api/backend';
+import type {
+  ProductTransport,
+  ApplicationPrincipal,
+} from '@web-template-project/extension-api/backend';
 import { productTransports } from './product-transports.js';
+import { createApiKeyAuthenticator } from './api-keys.js';
 
-type Session = { identity: Identity; csrfToken: string };
-type Variables = { session?: Session; sessionKey?: string };
+type Session = { identity: Identity; csrfToken: string; authenticatedAt?: number };
+type Variables = {
+  session?: Session;
+  sessionKey?: DocumentKey;
+  application?: ApplicationPrincipal;
+};
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
 const equal = (a: string, b: string) => {
@@ -103,6 +116,17 @@ export function createApp(
     },
   });
   const routes = [...(options.routes ?? [])];
+  const authenticateApiKey = createApiKeyAuthenticator(config, services.secrets);
+  app.openAPIRegistry.registerComponent('securitySchemes', 'session', {
+    type: 'apiKey',
+    in: 'cookie',
+    name: cookieName,
+  });
+  app.openAPIRegistry.registerComponent('securitySchemes', 'apiKey', {
+    type: 'apiKey',
+    in: 'header',
+    name: 'X-API-Key',
+  });
   if (config.demo.enabled)
     registerDemo(routeRegistry(`${api}/product`, routes), {
       documents: services.repository,
@@ -146,14 +170,27 @@ export function createApp(
     app.all(prefix + '/*', handle);
   }
   app.use(`${api}/*`, async (c, next) => {
+    const route = routes.find((route) => route.matches(c.req.path, c.req.method));
+    if (c.req.header('X-API-Key') !== undefined) {
+      if (c.req.header('Authorization') !== undefined)
+        throw new HttpError(400, 'AMBIGUOUS_CREDENTIALS');
+      if (!route || !['apiKey', 'sessionOrApiKey'].includes(route.spec.access))
+        throw new HttpError(403, 'API_KEY_NOT_ALLOWED');
+      c.set('application', await authenticateApiKey(c.req.raw, route.spec.apiKeyScopes ?? []));
+      await next();
+      return;
+    }
+    if (route?.spec.access === 'apiKey') throw new HttpError(401, 'API_KEY_REQUIRED');
     const usesSession =
       [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
       routes.some(
-        (route) => route.spec.access === 'session' && route.matches(c.req.path, c.req.method),
+        (route) =>
+          ['session', 'sessionOrApiKey'].includes(route.spec.access) &&
+          route.matches(c.req.path, c.req.method),
       );
     const id = getCookie(c, cookieName);
     if (provider && usesSession && id && /^[a-zA-Z0-9_-]{43}$/.test(id)) {
-      const key = `session:${hash(id)}`;
+      const key = { partition: 'session', sort: hash(id) };
       const found = await services.repository.get<Session>(key);
       if (found && found.expiresAt && found.expiresAt > Date.now() / 1000) {
         const identity = identitySchema.safeParse(found.value.identity);
@@ -166,7 +203,7 @@ export function createApp(
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
       const session = required(c);
       if (
-        c.req.header('Origin') !== config.app.origin ||
+        !isAllowedBrowserOrigin(config, c.req.header('Origin')) ||
         !equal(c.req.header('X-CSRF-Token') ?? '', session.csrfToken)
       )
         throw new HttpError(403, 'CSRF_REJECTED');
@@ -246,7 +283,7 @@ export function createApp(
             : new AuthProviderError('AUTH_AUTHORIZATION_UNAVAILABLE', cause);
         });
         await services.repository
-          .put(`oauth:${hash(transaction.state)}`, transaction, {
+          .put({ partition: 'oauth', sort: hash(transaction.state) }, transaction, {
             expiresAt: Math.floor(Date.now() / 1000) + 600,
           })
           .catch((cause) => {
@@ -272,7 +309,10 @@ export function createApp(
         deleteCookie(c, stateCookie, { ...cookieOptions, path: `${api}/auth` });
         if (!/^[a-zA-Z0-9_-]{43}$/.test(state) || !equal(state, saved))
           throw new HttpError(400, 'INVALID_OAUTH_STATE');
-        const t = await services.repository.consume<LoginTransaction>(`oauth:${hash(state)}`);
+        const t = await services.repository.consume<LoginTransaction>({
+          partition: 'oauth',
+          sort: hash(state),
+        });
         if (!t?.expiresAt || t.expiresAt <= Date.now() / 1000)
           throw new HttpError(400, 'EXPIRED_OAUTH_STATE');
         let identity: Identity;
@@ -290,8 +330,8 @@ export function createApp(
         const previous = c.get('sessionKey');
         if (previous) await services.repository.delete(previous);
         const id = token(),
-          session: Session = { identity, csrfToken: token() };
-        await services.repository.put(`session:${hash(id)}`, session, {
+          session: Session = { identity, csrfToken: token(), authenticatedAt: Date.now() };
+        await services.repository.put({ partition: 'session', sort: hash(id) }, session, {
           expiresAt: Math.floor(Date.now() / 1000) + config.app.sessionSeconds,
         });
         setCookie(c, cookieName, id, { ...cookieOptions, maxAge: config.app.sessionSeconds });
@@ -403,6 +443,10 @@ export function createApp(
       }
     });
   app.onError(async (error, c) => {
+    if (error instanceof DocumentRequestMismatchError)
+      return c.json({ error: { code: 'DOCUMENT_REQUEST_MISMATCH' } }, 409);
+    if (error instanceof DocumentCommitUnknownError)
+      return c.json({ error: { code: 'DOCUMENT_COMMIT_UNKNOWN' } }, 503);
     if (isProductHttpError(error)) return c.json({ error: { code: error.code } }, error.status);
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
     if (error instanceof HTTPException && error.status >= 400 && error.status < 500)

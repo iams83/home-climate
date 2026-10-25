@@ -2,7 +2,6 @@ import { renderRuntimeConfiguration, hasUnsavedConfiguration } from './configura
 import { prepareRuntime, activateLocalRuntime } from './runtime-export.js';
 import { deploymentProfile } from './deployment.js';
 import { setupTerminal, mountTerminal, clearTerminal, type TerminalStream } from './terminal.js';
-import { renderLocalVault } from './vault.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
 export type ConfigurationPaths = {
   root: string;
@@ -37,7 +36,7 @@ export function renderConfigurationPaths(
     ...paths.configurationFiles.map(({ label, path }): [string, string] => [label, path]),
     ['Directorio privado', paths.privateDirectory],
     ['Fichero de secretos', paths.secretFile],
-    ['Fichero NeDB', paths.databaseFile],
+    ['Fichero SQLite', paths.databaseFile],
     ['Directorio de archivos de trabajo', paths.filesDirectory],
   ];
   return `<div class="form-grid">${fields
@@ -79,7 +78,6 @@ type LocalState = {
     passwordName: string;
     keyReady: boolean;
     count: number;
-    publicOnly: boolean;
   } | null;
   process: string;
   checkout: {
@@ -370,7 +368,6 @@ function processView() {
   const privatePending =
     s.id === 'accept' &&
     (!data.config?.authConfigured ||
-      data.runtimeGeneration?.publicOnly ||
       !data.steps.find((step) => step.id === 'smoke')?.completed ||
       data.steps.find((step) => step.id === 'smoke')?.completed?.skipped);
   const count = data.steps.filter((s) => s.completed).length;
@@ -404,9 +401,6 @@ function configView() {
     renderRuntimeConfiguration('local', Boolean(busy()) || Boolean(data?.application.running))
   );
 }
-function secretsView() {
-  return renderLocalVault();
-}
 function historyView() {
   return `<h2 class="section-title">Historial local</h2><section class="panel">${
     data?.history.length
@@ -425,11 +419,7 @@ function historyView() {
 export function renderLocal(view: string) {
   return (
     heading() +
-    (
-      { process: processView, config: configView, secrets: secretsView, history: historyView }[
-        view
-      ] || processView
-    )()
+    ({ process: processView, config: configView, history: historyView }[view] || processView)()
   );
 }
 export function localConsole() {

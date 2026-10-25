@@ -9,7 +9,11 @@ test('OIDC health: discovery actual en cada comprobación, sin login ni intercam
   let unavailable = false,
     requests = 0;
   const provider = new OidcProvider(
-    { provider: 'google', clientId: 'fictional-client', clientSecret: 'google.clientSecret' },
+    {
+      provider: 'google',
+      clientId: 'fictional-client',
+      clientSecret: '${secret.google.clientSecret}',
+    },
     {
       async get() {
         return 'fictional-secret';
@@ -47,7 +51,6 @@ function jwt(payload, corrupt = false) {
   );
 }
 for (const [kind, secretExpression] of [
-  ['google', 'google.clientSecret'],
   ['google', '${secret.google.clientSecret}'],
   ['cognito', undefined],
 ])

@@ -1,12 +1,16 @@
 # web-template
 
-Plantilla Node/TypeScript con Hono, Lit/Vite y proveedores configurables de identidad, documentos, ficheros y secretos. Local y Dinahosting funcionan sin cuenta AWS; AWS utiliza CDK y CodePipeline. Requiere **Node >= 22.16**. Ejecuta los comandos desde la raíz; en PowerShell puedes usar `npm.cmd`.
+Plantilla Node/TypeScript con Hono, Lit/Vite y proveedores configurables de identidad, documentos, ficheros y secretos. La API 2 de documentos ofrece claves compuestas, consultas ordenadas y transacciones en SQLite local, MySQL/MariaDB y DynamoDB. Local y Dinahosting funcionan sin cuenta AWS; AWS utiliza CDK y CodePipeline. Requiere **Node >= 22.16**. Ejecuta los comandos desde la raíz; en PowerShell puedes usar `npm.cmd`.
+
+**En un fork existente, empieza por `product/docs/README.md`** para conocer la aplicación y su aceptación. Este README y `docs/` describen el núcleo reutilizable. Para modificarlo, lee [AGENTS.md](AGENTS.md), [estado](docs/estado.md) y el contrato afectado de [arquitectura](docs/arquitectura.md).
 
 La base de datos y los ficheros son opcionales: selecciona `provider: none` en su bloque de `services`. Una web sin base de datos debe desactivar también el login, que guarda allí sus sesiones. Consulta los [ejemplos de configuración](docs/configuracion.md#recursos-opcionales).
 
 La demo incluye un [eco WebSocket](docs/forks.md#transportes-node-http-sse-y-websocket) con sesión en Local/Dinahosting: escribe un mensaje, pulsa Enviar o Enter y comprueba la respuesta del servidor. Los proyectos derivados mantienen su guía propia en `product/docs/README.md`.
 
 ## Crear un proyecto desde un fork
+
+El login Google/Cognito puede convivir con [API keys para aplicaciones](docs/autenticacion.md), con permisos por cliente y aceptación explícita en cada ruta.
 
 Conserva el historial Git y elige un nombre Unix de hasta 27 caracteres:
 
@@ -32,14 +36,16 @@ Con el servidor encendido: [web](http://localhost:3000), [health](http://localho
 
 ## Documentación
 
-| Tarea                                    | Guía                                                          |
-| ---------------------------------------- | ------------------------------------------------------------- |
-| Saber qué está verificado y qué falta    | [Estado](docs/estado.md)                                      |
-| Crear, personalizar o actualizar un fork | [Proyectos derivados](docs/forks.md)                          |
-| Cambiar código de la plantilla           | [AGENTS.md](AGENTS.md) y [arquitectura](docs/arquitectura.md) |
-| Elegir capas, servicios y referencias    | [Configuración](docs/configuracion.md)                        |
-| Operar el editor, secretos y procesos    | [Launcher](utils/deploy-assistant/README.md)                  |
-| Instalar, publicar, recuperar o retirar  | [Checklists por destino](docs/deployment/README.md)           |
+| Tarea                                     | Guía                                                                          |
+| ----------------------------------------- | ----------------------------------------------------------------------------- |
+| Saber qué está verificado y qué falta     | [Estado](docs/estado.md)                                                      |
+| Crear, personalizar o actualizar un fork  | [Proyectos derivados](docs/forks.md)                                          |
+| Cambiar código de la plantilla            | [AGENTS.md](AGENTS.md) y [arquitectura](docs/arquitectura.md)                 |
+| Elegir capas, servicios y referencias     | [Configuración](docs/configuracion.md)                                        |
+| Operar el editor, secretos y procesos     | [Launcher](utils/deploy-assistant/README.md)                                  |
+| Operar despliegues desde agentes/terminal | [CLI del launcher](utils/deploy-assistant/CLI.md)                             |
+| Autorizar al agente con un token temporal | [Token del almacén](utils/deploy-assistant/CLI.md#token-temporal-del-almacén) |
+| Instalar, publicar, recuperar o retirar   | [Checklists por destino](docs/deployment/README.md)                           |
 
 ## Comandos habituales
 

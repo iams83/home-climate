@@ -57,7 +57,7 @@ async function fixture(t, options = {}) {
     port,
     basePath: '/',
     apiBase: '/api',
-    providers: { auth: 'google', database: 'nedb', files: 'local', secrets: 'file' },
+    providers: { auth: 'google', database: 'sqlite', files: 'local', secrets: 'file' },
     authConfigured: true,
     requiredSecrets: ['demo.signingKey', 'google.clientSecret'],
   };
@@ -473,6 +473,27 @@ test('local: rama auxiliar usa dev, selección heredada ignorada y cambios de bu
   assert.match(state.job.error, /checkout/);
 });
 
+test('local: reports LAN URL, checks both origins and clears the URL on stop', async (t) => {
+  const checked = [];
+  const { root, controller, config } = await fixture(t, {
+    smokeCheck: async (url) => checked.push(url),
+  });
+  const backend = resolve(root, 'apps/backend/dist/server.js');
+  const lanUrl = config.url.replace('127.0.0.1', '192.168.99.99');
+  const original = await readFile(backend, 'utf8');
+  await writeFile(
+    backend,
+    original.replace('return server;', `server.lanUrl=${JSON.stringify(lanUrl)};return server;`),
+  );
+  await prepared(controller);
+  let state = await run(controller, 'start', {}, true);
+  assert.equal(state.application.lanUrl, lanUrl);
+  await run(controller, 'smoke');
+  assert.deepEqual(checked, [config.url, lanUrl]);
+  state = await run(controller, 'stop', {}, true);
+  assert.equal(state.application.lanUrl, null);
+});
+
 test('local: arranque real de fixture, smoke, confirmación manual, reinicio e invalidación de aceptación', async (t) => {
   const { controller, config } = await fixture(t);
   await prepared(controller);
@@ -684,12 +705,37 @@ test('config worker: proyección explícita sin secretos ni mensajes de parser p
   const file = resolve(root, 'packages/config/dist/index.js');
   await writeFile(
     file,
-    `export { secretNames, collectSecretReferences } from ${JSON.stringify(new URL('../packages/config/dist/index.js', import.meta.url).href)}; export function loadConfig() {return ${JSON.stringify({ rootDir: root, privateDir: resolve(root, '.local/local'), deployment: { destination: 'local', environment: 'dev' }, project: { name: config.project }, app: { publicUrl: config.url, basePath: '/', apiBase: '/api', origin: config.url }, runtime: { mode: 'node', host: config.host, port: config.port }, privateValue: fakeSecret, services: { auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' }, database: { provider: 'nedb', file: 'fixture.db' }, files: { provider: 'local', directory: 'fixture-files' }, secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret } } })}}`,
+    `export { secretNames, collectSecretReferences } from ${JSON.stringify(new URL('../packages/config/dist/index.js', import.meta.url).href)}; export function loadConfig() {return ${JSON.stringify(
+      {
+        rootDir: root,
+        privateDir: resolve(root, '.local/local'),
+        deployment: { destination: 'local', environment: 'dev' },
+        project: { name: config.project },
+        app: { publicUrl: config.url, basePath: '/', apiBase: '/api', origin: config.url },
+        runtime: { mode: 'node', host: config.host, port: config.port },
+        privateValue: fakeSecret,
+        demo: { enabled: true, signingSecret: '${secret.demo.signingKey}' },
+        services: {
+          apiKeys: {
+            provider: 'secrets',
+            clients: [
+              { id: 'application', enabled: true, secret: '${secret.fixture.application}' },
+              { id: 'disabled', enabled: false, secret: '${secret.fixture.disabled}' },
+            ],
+          },
+          auth: { provider: 'google', clientId: '', clientSecret: '${secret.google.clientSecret}' },
+          database: { provider: 'sqlite', file: 'fixture.db' },
+          files: { provider: 'local', directory: 'fixture-files' },
+          secrets: { provider: 'file', file: 'fixture.enc.json', secret: fakeSecret },
+        },
+      },
+    )}}`,
   );
   const result = await exec(process.execPath, [worker, root], { env: publicEnvironment() });
   assert.equal(JSON.parse(result.stdout).project, config.project);
   assert.deepEqual(JSON.parse(result.stdout).requiredSecrets, [
     'demo.signingKey',
+    'fixture.application',
     'google.clientSecret',
   ]);
   assert.equal(result.stdout.includes(fakeSecret), false);
@@ -922,7 +968,6 @@ async function localUI(state) {
     renderDeploymentConfiguration: () => '',
     deploymentProfile: () => ({ label: 'fixture' }),
     setupTerminal: () => {},
-    renderLocalVault: () => 'fixture vault',
     hasUnsavedConfiguration: () => environment.dirty,
     prepareRuntime: async () => {
       environment.prepared++;
@@ -1180,4 +1225,16 @@ test('UI local: consulta estado durante edición sin reemplazar borradores; pér
   environment.state.application.stopping = false;
   await ui.refreshLocal();
   assert.equal(footer.textContent, 'Apagado');
+});
+
+test('entorno de procesos: el modo de desarrollo del núcleo es explícito y no arrastra credenciales', () => {
+  assert.deepEqual(
+    publicEnvironment({
+      WEB_TEMPLATE_CORE_DEVELOPMENT: '1',
+      FAKE_PRIVATE_SECRET: 'synthetic',
+      WEB_TEMPLATE_RUN_MYSQL_TESTS: '1',
+    }),
+    { WEB_TEMPLATE_CORE_DEVELOPMENT: '1' },
+  );
+  assert.deepEqual(publicEnvironment({ WEB_TEMPLATE_CORE_DEVELOPMENT: 'true' }), {});
 });

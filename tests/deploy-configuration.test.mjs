@@ -349,18 +349,14 @@ test('UI Resultado efectivo: selector Fuente/variables/secretos sin modificar bo
         ...tools,
         deploymentContext: () => ({ ...state, csrf: 'fixture', configurationVersion: 7 }),
         deploymentProfile: () => ({}),
-        legacyRuntimeValues: () => ({}),
         refreshDeployment: async () => {
           if (invalidateDuringRefresh) {
             invalidateDuringRefresh = false;
             exports.invalidateConfiguration();
           }
         },
-        previewRuntimeSecret: (destination, environment, name, source) => {
-          assert.equal(destination, 'local');
-          assert.equal(environment, 'dev');
+        unifiedSecret: (name) => {
           assert.equal(name, 'fixture.password');
-          assert.equal(source.file, '/fixture/selected.enc.json');
           return 'fixture-plaintext-password</textarea><script>fixture</script>';
         },
       }),
@@ -495,7 +491,7 @@ test('editor: comparte el cargador fuente sin necesitar dist ni un primer build'
     pathToFileURL(resolve(root, 'utils/deploy-assistant/configuration-library.mjs')).href
   );
   const config = loadConfig({ rootDir: root, environment: 'dev', destination: 'local', env: {} });
-  assert.equal(config.services.database.provider, 'nedb');
+  assert.equal(config.services.database.provider, 'sqlite');
   assert.equal(config.runtime.port, 3000);
   await assert.rejects(readFile(resolve(root, 'packages/config/dist/index.js')), {
     code: 'ENOENT',
@@ -640,12 +636,12 @@ test('Secretos: inventario de dev/main mezcla capas, deduplica nombres y consult
     'environments/dev.yaml': '{}\n',
     'environments/main.yaml': '{}\n',
     'destinations/local.yaml':
-      'services:\n  auth:\n    provider: google\n    clientSecret: local.google\n  database:\n    provider: mysql\n    connectionSecret: old.mysql\n',
+      'services:\n  auth:\n    provider: google\n    clientSecret: ${secret.local.google}\n  database:\n    provider: mysql\n    connectionSecret: ${secret.local.mysql}\n',
     'destinations/dinahosting.yaml':
       'services:\n  auth:\n    provider: google\n    clientSecret: ${secret.remote.google}\n',
     'destinations/aws.yaml': 'services:\n  auth:\n    provider: cognito\n',
     'deployments/dev/local.yaml':
-      'services:\n  database:\n    provider: nedb\napp:\n  publicUrl: https://${secret.shared.signing}.invalid\n',
+      'services:\n  database:\n    provider: sqlite\napp:\n  publicUrl: https://${secret.shared.signing}.invalid\n',
     'deployments/main/local.yaml': 'services:\n  auth:\n    clientSecret: ${secret.main.google}\n',
     'deployments/dev/dinahosting.yaml':
       'deployment:\n  url: sftp://${secret.dev.sftp.user}@example.invalid/home/app\n  password: ${secret.dev.sftp.password}\n',
@@ -653,7 +649,7 @@ test('Secretos: inventario de dev/main mezcla capas, deduplica nombres y consult
     'deployments/dev/aws.yaml': '{}\n',
     'deployments/main/aws.yaml': '{}\n',
     'fixture-private.yaml':
-      'demo:\n  signingSecret: ${secret.private.signing}\nservices:\n  auth:\n    clientSecret: ${deployment.environment}.${config.deployment.destination}.google\n',
+      'demo:\n  signingSecret: ${secret.private.signing}\nservices:\n  auth:\n    clientSecret: ${secret.dev.local.google}\n',
   };
   for (const [file, content] of Object.entries(yaml))
     await writeFile(resolve(root, 'config', file), content);
@@ -679,7 +675,7 @@ test('Secretos: inventario de dev/main mezcla capas, deduplica nombres y consult
   controller.setProfile('dinahosting', 'dev', { 'config.privatefile': '/fixture/private.yaml' });
   let inventory = await controller.secretReferences(state);
   const usages = (name) => inventory.references.find((item) => item.name === name)?.usages;
-  assert.deepEqual(usages('old.mysql'), [{ destination: 'local', environment: 'main' }]);
+  assert.deepEqual(usages('local.mysql'), [{ destination: 'local', environment: 'main' }]);
   assert.deepEqual(usages('dev.local.google'), [{ destination: 'local', environment: 'dev' }]);
   assert.deepEqual(usages('main.google'), [{ destination: 'local', environment: 'main' }]);
   assert.deepEqual(usages('private.signing'), [{ destination: 'local', environment: 'dev' }]);
@@ -774,7 +770,7 @@ test('Fuente: conserva variables de las capas y borradores, sin campos calculado
       services: {
         files: {
           provider: 'local',
-          directory: '${config.project.name}/${environment}/${deployment.id}',
+          directory: '${config.project.name}/${deployment.environment}/${deployment.id}',
         },
       },
     }),
@@ -789,7 +785,7 @@ test('Fuente: conserva variables de las capas y borradores, sin campos calculado
   assert.equal(source.app.publicUrl, 'http://localhost:${config.runtime.port}');
   assert.equal(
     source.services.files.directory,
-    '${config.project.name}/${environment}/${deployment.id}',
+    '${config.project.name}/${deployment.environment}/${deployment.id}',
   );
   assert.equal(source.services.secrets.file, undefined);
   assert.equal(source.app.basePath, undefined);
@@ -881,9 +877,7 @@ test('preview sin montaje: conserva el árbol parcial, sus orígenes y la valida
   const references = await editor.preview('local', state, {
     ...body,
     drafts: JSON.stringify({
-      destination: (
-        await readFile(resolve(root, 'config/destinations/local.yaml'), 'utf8')
-      ).replace('clientSecret: google.clientSecret', 'clientSecret: ${secret.google.clientSecret}'),
+      destination: await readFile(resolve(root, 'config/destinations/local.yaml'), 'utf8'),
     }),
   });
   assert.equal(references.value.services.auth.clientSecret, '${secret.google.clientSecret}');
@@ -896,10 +890,7 @@ test('preview sin montaje: conserva el árbol parcial, sus orígenes y la valida
     ...loaded,
     id: 'destination',
     version: destination.version,
-    content: destination.content.replace(
-      'clientSecret: google.clientSecret',
-      'clientSecret: ${secret.google.clientSecret}',
-    ),
+    content: destination.content,
   });
   assert.equal(saved.saved.length, 1);
   const effective = await editor.effective('local', state);
@@ -1147,7 +1138,7 @@ test('YAML: cinco capas, borradores sin escritura, validación real y origen al 
       ...drafts(loaded),
       deployment:
         loaded.files[3].content +
-        '\nservices:\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: fixture\n',
+        '\nservices:\n  database:\n    provider: mysql\n    connectionSecret: ${secret.mysql.connection}\n    database: fixture\n',
     }),
   });
   assert.equal(changed.valid, true);
@@ -1200,32 +1191,28 @@ test('YAML: guardado validado, creación opcional, CAS y rechazo de secretos, en
     /cambió/,
   );
 });
-test('YAML privado: selección explícita, traslado como borrador y runtime sin overrides de despliegue', async (t) => {
+test('YAML privado: selección explícita, borradores y runtime sin overrides de despliegue', async (t) => {
   const root = await fixture(t),
     editor = createRuntimeConfiguration({ root }),
     path = resolve(root, '.local/local/private.yaml');
   await mkdir(resolve(root, '.local/local'), { recursive: true });
   await writeFile(
     path,
-    'services:\n  auth:\n    provider: google\n    clientId: PUBLIC_FAKE_CLIENT\n    clientSecret: google.clientSecret\n',
+    'services:\n  auth:\n    provider: google\n    clientId: PUBLIC_FAKE_CLIENT\n    clientSecret: ${secret.google.clientSecret}\n',
   );
   let loaded = await editor.load('local', state);
   assert.equal(loaded.files[4].selected, false);
   editor.setProfile('local', 'dev', { 'config.privatefile': path });
   loaded = await editor.load('local', state);
-  const migrated = editor.migration('local', state, loaded.files, {
-    'runtime.port': '4555',
-    'app.publicurl': 'http://127.0.0.1:4555',
-    'files.directorypath': 'work',
-  });
-  assert.match(migrated, /PUBLIC_FAKE_CLIENT/);
-  assert.match(migrated, /4555/);
+  const draft =
+    loaded.files.find((file) => file.id === 'private').content +
+    'runtime:\n  port: 4555\napp:\n  publicUrl: http://127.0.0.1:4555\n';
   assert.doesNotMatch(await readFile(path, 'utf8'), /4555/);
   assert.equal(
     (
       await editor.preview('local', state, {
         ...loaded,
-        drafts: JSON.stringify({ ...drafts(loaded), private: migrated }),
+        drafts: JSON.stringify({ ...drafts(loaded), private: draft }),
       })
     ).valid,
     true,

@@ -34,19 +34,23 @@ if (layer === 'all' || layer === 'application') {
         project: c.project.name,
         environment: c.environment,
         destination: 'aws',
-        resources: {
-          ...(c.providers.files === 's3' ? { files: { bucket: c.names.files } } : {}),
-          ...(c.providers.database === 'dynamodb' ? { database: { table: c.names.table } } : {}),
-          secrets: { application: c.names.secret },
-          ...(c.providers.auth === 'cognito'
-            ? {
-                auth: {
-                  issuer: `https://cognito-idp.${c.aws.region}.amazonaws.com/synthesis-only-pool`,
-                  clientId: 'synthesis-only-client',
-                },
-              }
-            : {}),
-        },
+        resources: Object.keys(c.context.resources as object).length
+          ? c.context.resources
+          : {
+              ...(c.providers.files === 's3' ? { files: { bucket: c.names.files } } : {}),
+              ...(c.providers.database === 'dynamodb'
+                ? { database: { table: c.names.table } }
+                : {}),
+              secrets: { application: c.names.secret },
+              ...(c.providers.auth === 'cognito'
+                ? {
+                    auth: {
+                      issuer: `https://cognito-idp.${c.aws.region}.amazonaws.com/synthesis-only-pool`,
+                      clientId: 'synthesis-only-client',
+                    },
+                  }
+                : {}),
+            },
       };
   new ApplicationStack(
     app,

@@ -6,7 +6,12 @@ export const helloSchema = z.object({
   destination: z.enum(['local', 'dinahosting', 'aws']),
   revision: z.string(),
 });
-export type ServiceCapabilities = { database: boolean; files: boolean; auth: boolean };
+export type ServiceCapabilities = {
+  database: boolean;
+  files: boolean;
+  auth: boolean;
+  apiKeys?: boolean;
+};
 export const resourceStatusSchema = z.enum(['OK', 'ERROR', 'DISABLED']);
 export const healthSchema = z
   .object({

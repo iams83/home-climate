@@ -22,7 +22,14 @@ export function runtimePermissions(c: InfraConfig) {
     ...(c.providers.database === 'dynamodb'
       ? [
           statement(
-            ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
+            [
+              'dynamodb:GetItem',
+              'dynamodb:PutItem',
+              'dynamodb:UpdateItem',
+              'dynamodb:DeleteItem',
+              'dynamodb:Query',
+              'dynamodb:ConditionCheckItem',
+            ],
             [`arn:aws:dynamodb${regional}table/${c.names.table}`],
           ),
         ]

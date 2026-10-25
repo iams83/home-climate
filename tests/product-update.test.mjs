@@ -1,3 +1,4 @@
+import { documentKey } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -9,7 +10,6 @@ import { configurationFixture } from './config-fixture.mjs';
 import { initializeProduct, publicFiles } from '../scripts/product.mjs';
 import { publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
 import { doubles } from './helpers.mjs';
-
 test(
   'fork: merge real, conflicto de lockfile y paquete actualizado conservan el negocio',
   { timeout: 180000 },
@@ -97,7 +97,7 @@ test(
     );
     await writeFile(
       resolve(root, 'product/definition/index.cjs'),
-      "const {z}=require('zod');exports.definition={templateApi:1,configVersion:1,publicSchema:z.object({title:z.string()}).strict(),serverSchema:z.object({}).strict(),secretAliases:[],destinations:['local','dinahosting','aws']};\n",
+      "const {z}=require('zod');exports.definition={templateApi:2,configVersion:1,publicSchema:z.object({title:z.string()}).strict(),serverSchema:z.object({}).strict(),secretAliases:[],destinations:['local','dinahosting','aws']};\n",
     );
     await writeFile(
       resolve(root, 'product/config/base.yaml'),
@@ -194,7 +194,7 @@ test(
     t.after(() => application.close());
     const id = 'p'.repeat(43);
     await services.repository.put(
-      'session:' + createHash('sha256').update(id).digest('hex'),
+      documentKey('session:' + createHash('sha256').update(id).digest('hex')),
       { identity: { issuer: 'https://example.test', subject: 'alice' }, csrfToken: 'fixture' },
       { expiresAt: Math.floor(Date.now() / 1000) + 300 },
     );

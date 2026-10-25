@@ -41,7 +41,10 @@ export class LocalError extends Error {
 export function publicEnvironment(source = process.env) {
   const allowed =
     /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|programfiles|programfiles\(x86\)|lang|lc_all|term|ci)$/i;
-  return Object.fromEntries(Object.entries(source).filter(([key]) => allowed.test(key)));
+  return {
+    ...Object.fromEntries(Object.entries(source).filter(([key]) => allowed.test(key))),
+    ...(source.WEB_TEMPLATE_CORE_DEVELOPMENT === '1' ? { WEB_TEMPLATE_CORE_DEVELOPMENT: '1' } : {}),
+  };
 }
 export async function npmCli(env) {
   const bases = [dirname(process.execPath), ...(env.PATH || env.Path || '').split(delimiter)];
@@ -204,7 +207,6 @@ const plans = {
 export function createLocalController({
   root,
   env = process.env,
-  publicOnly = false,
   runner,
   checkout = gitCheckout,
   configReader,
@@ -212,7 +214,6 @@ export function createLocalController({
   requireRuntimeGeneration = true,
   verifyRuntime = async () => {},
 } = {}) {
-  if (publicOnly) throw new LocalError('El modo de saludo público se ha retirado.', 400);
   const safeEnv = publicEnvironment(env);
   // Values stay in child-process memory; they are never included in API snapshots or logs.
   const profiles = new Map();
@@ -249,6 +250,7 @@ export function createLocalController({
   let armed = null,
     applicationReady = false,
     applicationUrl = null,
+    applicationLanUrl = null,
     applicationError = null,
     forced = false;
   let completed = new Map(),
@@ -504,6 +506,7 @@ export function createLocalController({
     if (application === child) application = null;
     applicationReady = false;
     applicationUrl = null;
+    applicationLanUrl = null;
     if (resetWhileRunning) {
       config = null;
       resetWhileRunning = false;
@@ -584,7 +587,6 @@ export function createLocalController({
         );
       delete runtimeEnv.WEB_TEMPLATE_PRIVATE_CONFIG;
       delete runtimeEnv.WEB_TEMPLATE_RESOURCES_FILE;
-      delete runtimeEnv.WEB_TEMPLATE_UNIFIED_SECRETS_FILE;
       runtimeEnv.WEB_TEMPLATE_RUNTIME_CONFIG = generation.runtimeFile;
       runtimeEnv[generation.keyEnv] = password;
       log(
@@ -625,6 +627,7 @@ export function createLocalController({
       if (application === child) application = null;
       applicationReady = false;
       applicationUrl = null;
+      applicationLanUrl = null;
       completed.delete('start');
       completed.delete('smoke');
       completed.delete('accept');
@@ -662,9 +665,17 @@ export function createLocalController({
             clearTimeout(timer);
             applicationReady = true;
             applicationUrl = force ? message.url : config.url;
+            applicationLanUrl = message.lanUrl || null;
             resolveReady();
           } else if (message?.failed) {
-            if (message.occupied) {
+            if (message.lanFailed) {
+              clearTimeout(timer);
+              reject(
+                new LocalError(
+                  'No se pudo abrir el puente LAN configurado. Comprueba la IP y el puerto; no se ha detenido ningún proceso ajeno.',
+                ),
+              );
+            } else if (message.occupied) {
               clearTimeout(timer);
               reject(new LocalError('El puerto está ocupado. No se ha detenido ningún proceso.'));
             } else failed();
@@ -676,6 +687,7 @@ export function createLocalController({
       throw error;
     }
     log(`Aplicación disponible en ${applicationUrl}.`, 'success');
+    if (applicationLanUrl) log(`Acceso LAN disponible en ${applicationLanUrl}.`, 'success');
   }
   async function perform(id, body) {
     for (const operation of stepOperations('local', id)) log(`Previsto: ${operation}`);
@@ -792,10 +804,12 @@ export function createLocalController({
       if (!applicationReady)
         throw new LocalError('Arranca la aplicación desde el asistente antes del smoke.');
       await validate();
-      const origin = new URL(config.url).origin;
+      const origins = new Set(
+        [config.url, applicationLanUrl].filter(Boolean).map((url) => new URL(url).origin),
+      );
       const fetcher = async (url, options) => {
-        if (new URL(url).origin !== origin)
-          throw new LocalError('El smoke solo consulta el origen local.');
+        if (!origins.has(new URL(url).origin))
+          throw new LocalError('El smoke solo consulta los orígenes locales configurados.');
         log(`HTTP GET ${new URL(url).pathname} · comprobación pública sin redirecciones`);
         const response = await fetch(url, { ...options, redirect: 'error' });
         log(`HTTP ${response.status}: ${new URL(url).pathname}`);
@@ -806,6 +820,12 @@ export function createLocalController({
         { project: config.project, environment: built.environment, revision: built.revision },
         fetcher,
       );
+      if (applicationLanUrl)
+        await smokeCheck(
+          applicationLanUrl,
+          { project: config.project, environment: built.environment, revision: built.revision },
+          fetcher,
+        );
       log(
         'Smoke público correcto: recursos, identidad y assets coherentes. La aceptación funcional queda pendiente.',
         'success',
@@ -813,10 +833,7 @@ export function createLocalController({
     } else if (id === 'accept') {
       if (!applicationReady || !completed.has('smoke') || completed.get('smoke').skipped)
         throw new LocalError('Arranca el servidor y completa el smoke antes de aceptar el flujo.');
-      if (
-        !config?.authConfigured ||
-        (requireRuntimeGeneration && (await generationFor(config.environment))?.publicOnly)
-      )
+      if (!config?.authConfigured)
         throw new LocalError(
           'El flujo privado sigue pendiente. Prepara OAuth y los secretos, genera un runtime privado y vuelve a arrancar la aplicación.',
         );
@@ -940,6 +957,7 @@ export function createLocalController({
         forced,
         error: applicationError,
         url: applicationUrl,
+        lanUrl: applicationLanUrl,
       },
       preparation: preparation(),
       verification: ['smoke', 'accept'].map((id) => ({
@@ -1104,8 +1122,6 @@ export function createLocalController({
     const current = await generationFor(environment);
     if (!current || current.generation !== generation)
       throw new LocalError('La generación seleccionada cambió. Recarga Local.');
-    if (current.publicOnly)
-      throw new LocalError('El modo de saludo público se ha retirado. Genera el runtime de nuevo.');
     runtimePasswords.set(generation, password);
     startPermissions.add(generation);
   }

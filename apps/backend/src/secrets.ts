@@ -8,9 +8,10 @@ import type { Config } from '@web-template-project/config';
 import { resolve } from 'node:path';
 
 export async function resolveSecret(value: string, store: SecretStore): Promise<string> {
+  const names = secretNames(value);
+  if (!names.length) throw new TypeError('Referencia de secreto requerida');
   const values = new Map<string, string>();
-  for (const name of secretNames(value)) values.set(name, await store.get(name));
-  if (!value.includes('${secret.')) return values.get(value)!;
+  for (const name of names) values.set(name, await store.get(name));
   return value.replace(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g, (_, name: string) => values.get(name)!);
 }
 export async function resolveRuntimeConfiguration(
@@ -18,6 +19,7 @@ export async function resolveRuntimeConfiguration(
   store: SecretStore,
 ): Promise<Config> {
   async function visit(value: unknown, path: string): Promise<unknown> {
+    if (path === 'apiKeys') return value;
     if (typeof value === 'string') {
       if (['auth.clientSecret', 'database.connectionSecret'].includes(path)) return value;
       return value.includes('${secret.') ? resolveSecret(value, store) : value;
@@ -45,7 +47,7 @@ export async function resolveRuntimeConfiguration(
       config.app.homeDir ?? config.rootDir,
       services.files.directory,
     );
-  if (services.database.provider === 'nedb')
+  if (services.database.provider === 'sqlite')
     services.database.file = resolve(config.app.homeDir ?? config.rootDir, services.database.file);
   return { ...config, services };
 }

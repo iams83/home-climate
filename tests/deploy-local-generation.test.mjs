@@ -54,7 +54,7 @@ async function fixture(t) {
     configurationLayers(root)[resolve(root, 'config/base.yaml')],
   );
   await writeFile(resolve(root, 'config/environments/dev.yaml'), '{}\n');
-  const destination = `runtime:\n  mode: node\n  host: 127.0.0.1\n  port: ${port}\nservices:\n  secrets:\n    provider: file\n    keyEnv: FIXTURE_GENERATION_KEY\n  database:\n    provider: nedb\n    file: '\${paths.privateDir}/fixture.db'\n  files:\n    provider: local\n    directory: '\${paths.privateDir}/files'\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: '\${secret.local.google.clientSecret}'\ndemo:\n  signingSecret: '\${secret.local.demo.signingKey}'\n`;
+  const destination = `runtime:\n  mode: node\n  host: 127.0.0.1\n  port: ${port}\nservices:\n  secrets:\n    provider: file\n    keyEnv: FIXTURE_GENERATION_KEY\n  database:\n    provider: sqlite\n    file: '\${paths.privateDir}/fixture.db'\n  files:\n    provider: local\n    directory: '\${paths.privateDir}/files'\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: '\${secret.local.google.clientSecret}'\ndemo:\n  signingSecret: '\${secret.local.demo.signingKey}'\n`;
   await writeFile(resolve(root, 'config/destinations/local.yaml'), destination);
   await writeFile(
     resolve(root, 'config/deployments/dev/local.yaml'),
@@ -333,7 +333,7 @@ test('Local: recupera la selección después de reiniciar el launcher y exige su
   );
 });
 
-test('Local: rechaza el modo público y exige conservar el almacén unificado para arrancar', async (t) => {
+test('Local: rechaza descriptores desconocidos y exige conservar el almacén unificado para arrancar', async (t) => {
   const f = await fixture(t),
     api = await f.open();
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await api.run(step);
@@ -352,7 +352,7 @@ test('Local: rechaza el modo público y exige conservar el almacén unificado pa
     password,
   });
   assert.equal(rejected.status, 409);
-  assert.match((await rejected.json()).error, /modo de saludo público/);
+  assert.match((await rejected.json()).error, /descriptor del runtime local es inválido/);
   await writeFile(pointerPath, JSON.stringify(metadata));
   await api.configuration('runtime-key', { reference: template.generation, password });
   await rm(resolve(f.root, '.local/local/secrets.enc.json'));

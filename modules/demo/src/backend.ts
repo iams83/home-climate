@@ -18,6 +18,19 @@ export function registerDemo(
     capabilities?: ServiceCapabilities;
   },
 ) {
+  if (services.capabilities?.apiKeys)
+    routes.register(
+      {
+        method: 'post',
+        path: '/application-echo',
+        access: 'sessionOrApiKey',
+        apiKeyScopes: ['demo:echo'],
+        description: 'Eco HTTP autenticado por sesión o API key',
+        input: z.object({ text: z.string().max(1000) }).strict(),
+        output: z.object({ text: z.string() }),
+      },
+      ({ input }) => ({ text: input.text }),
+    );
   if (services.capabilities?.auth === false) return;
   if (services.capabilities?.database !== false) {
     routes.register(
@@ -29,9 +42,10 @@ export function registerDemo(
         output: noteSchema.extend({ revision: z.number() }),
       },
       async ({ principal }) => {
-        const record = await services.documents.get<{ text: string }>(
-          `note:${principal!.ownerKey}`,
-        );
+        const record = await services.documents.get<{ text: string }>({
+          partition: 'note',
+          sort: principal!.ownerKey,
+        });
         return { text: record?.value.text ?? '', revision: record?.revision ?? 0 };
       },
     );
@@ -46,7 +60,7 @@ export function registerDemo(
       },
       async ({ principal, input }) => ({
         revision: await services.documents.put(
-          `note:${principal!.ownerKey}`,
+          { partition: 'note', sort: principal!.ownerKey },
           { text: input.text },
           { expectedRevision: input.expectedRevision },
         ),

@@ -170,5 +170,4 @@ test('launcher: calcula el sobre local por entorno, rechaza rutas privadas y blo
     'config.privatefile': privateFile,
   });
   await assert.rejects(alternate.secretFile(), /No se pudo resolver el fichero configurado/);
-  assert.throws(() => createLocalController({ ...options, publicOnly: true }), /se ha retirado/);
 });

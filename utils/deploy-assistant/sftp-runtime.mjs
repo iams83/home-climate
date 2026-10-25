@@ -157,7 +157,7 @@ export async function packageManifest(root, expected) {
   )
     fail('El paquete Node está incompleto.');
   const application = JSON.parse(await readFile(resolve(base, 'APPLICATION'), 'utf8'));
-  if (application.templateApi !== 1 || !['demo', 'product'].includes(application.mode))
+  if (application.templateApi !== 2 || !['demo', 'product'].includes(application.mode))
     fail('API de producto no compatible.');
   if (
     application.mode === 'product' &&

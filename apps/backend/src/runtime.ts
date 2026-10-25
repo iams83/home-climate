@@ -2,7 +2,7 @@ import type { Config } from '@web-template-project/config';
 import { AwsSecrets, FileSecrets } from './secrets.js';
 import { DiskFiles, S3Files } from './files.js';
 import { DynamoRepository } from './repository.js';
-import { NedbRepository } from './nedb-repository.js';
+import { SqliteRepository } from './sqlite-repository.js';
 import { MysqlRepository } from './mysql-repository.js';
 import { disabledRepository, disabledFiles } from './disabled-services.js';
 import type { Repository, FileStore, SecretStore } from './ports.js';
@@ -17,8 +17,8 @@ export function createServices(c: Config, options: { secrets?: SecretStore } = {
   const repository =
     s.database.provider === 'none'
       ? disabledRepository()
-      : s.database.provider === 'nedb'
-        ? new NedbRepository(s.database.file)
+      : s.database.provider === 'sqlite'
+        ? new SqliteRepository(s.database.file)
         : s.database.provider === 'mysql'
           ? new MysqlRepository(
               secrets,

@@ -11,8 +11,10 @@ export function createDemoEcho() {
   });
   const transport: ProductTransport = {
     path: '/echo',
+    apiKeyScopes: ['demo:echo'],
     authorize(identity) {
-      if (identity.machine || !identity.principal) throw new ProductHttpError(403, 'AUTH_REQUIRED');
+      if (identity.machine || (!identity.principal && !identity.application))
+        throw new ProductHttpError(403, 'AUTH_REQUIRED');
     },
     fetch: () => Response.json({ error: { code: 'WEBSOCKET_REQUIRED' } }, { status: 426 }),
     upgrade(request, socket, head, identity) {

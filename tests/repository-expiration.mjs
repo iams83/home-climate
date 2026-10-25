@@ -1,6 +1,6 @@
+import { documentKey } from './helpers.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-
 // El TTL físico puede limpiar antes o después de leer: el contrato visible es el mismo.
 export async function checkExpiration(repository) {
   const prefix = `expiration:${randomUUID()}`;
@@ -13,7 +13,7 @@ export async function checkExpiration(repository) {
         keys.push(key);
         if (mode === 'update')
           await repository.put(
-            key,
+            documentKey(key),
             { text: 'previous' },
             { expiresAt: future, expectedRevision: 0 },
           );
@@ -21,11 +21,11 @@ export async function checkExpiration(repository) {
           ...(expiresAt !== undefined ? { expiresAt } : {}),
           ...(mode === 'unconditional' ? {} : { expectedRevision: mode === 'create' ? 0 : 1 }),
         };
-        const revision = await repository.put(key, { text: 'current' }, options);
+        const revision = await repository.put(documentKey(key), { text: 'current' }, options);
         assert.equal(revision, mode === 'update' ? 2 : 1);
         const expired = expiresAt !== undefined && expiresAt <= Date.now() / 1000;
         for (const method of ['get', 'consume']) {
-          const record = await repository[method](key);
+          const record = await repository[method](documentKey(key));
           if (expired) assert.equal(record, undefined, `${mode}/${expiresAt}/${method}`);
           else {
             assert.deepEqual(record.value, { text: 'current' });
@@ -33,7 +33,7 @@ export async function checkExpiration(repository) {
             assert.equal(record.expiresAt, expiresAt);
           }
         }
-        assert.equal(await repository.consume(key), undefined);
+        assert.equal(await repository.consume(documentKey(key)), undefined);
       }
       for (const [index, expiresAt] of [
         NaN,
@@ -48,14 +48,14 @@ export async function checkExpiration(repository) {
         keys.push(key);
         if (mode !== 'create')
           await repository.put(
-            key,
+            documentKey(key),
             { text: 'preserved' },
             { expiresAt: future, expectedRevision: 0 },
           );
-        const previous = await repository.get(key);
+        const previous = await repository.get(documentKey(key));
         await assert.rejects(
           repository.put(
-            key,
+            documentKey(key),
             { text: 'invalid' },
             {
               expiresAt,
@@ -64,10 +64,10 @@ export async function checkExpiration(repository) {
           ),
           TypeError,
         );
-        assert.deepEqual(await repository.get(key), previous);
+        assert.deepEqual(await repository.get(documentKey(key)), previous);
       }
     }
   } finally {
-    for (const key of keys) await repository.delete(key);
+    for (const key of keys) await repository.delete(documentKey(key));
   }
 }

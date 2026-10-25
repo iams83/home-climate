@@ -1,11 +1,4 @@
 // Shared by the browser and server. Never include the supplied URI in errors.
-export const legacySftpFields = [
-  'sftp.host',
-  'sftp.port',
-  'sftp.rootpath',
-  'sftp.username',
-  'sftp.password',
-];
 const invalid = () => {
   throw new Error(
     'URI SFTP inválida. Usa sftp://usuario:contraseña@host[:puerto]/carpeta; codifica los caracteres especiales con % y usa una carpeta absoluta sin segmentos relativos.',
@@ -56,29 +49,4 @@ export function parseSftpUri(value) {
   } catch {
     return invalid();
   }
-}
-export function migrateSftpProfile(values) {
-  if (!values['sftp.uri'] && values['sftp.host'] && values['sftp.rootpath']) {
-    const host =
-      values['sftp.host'].includes(':') && !values['sftp.host'].startsWith('[')
-        ? `[${values['sftp.host']}]`
-        : values['sftp.host'];
-    const uri = `sftp://${encodeURIComponent(values['sftp.username'] || '')}:${encodeURIComponent(values['sftp.password'] || '')}@${host}:${values['sftp.port'] || '22'}${values['sftp.rootpath'].split('/').map(encodeURIComponent).join('/')}`;
-    try {
-      parseSftpUri(uri);
-    } catch {
-      return { ...values };
-    }
-    values = { ...values, 'sftp.uri': uri };
-  }
-  if (!values['sftp.uri']) return { ...values };
-  // Retain legacy values if a new URI is invalid, allowing the user to repair it.
-  try {
-    parseSftpUri(values['sftp.uri']);
-  } catch {
-    return { ...values };
-  }
-  return Object.fromEntries(
-    Object.entries(values).filter(([key]) => !legacySftpFields.includes(key)),
-  );
 }

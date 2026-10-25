@@ -15,7 +15,7 @@ import {
 import { createLocalController, LocalError } from './local-runtime.mjs';
 import { createDinahostingController } from './dinahosting-runtime.mjs';
 import { createLocalSecretStore, secretFileReference } from './local-secrets.mjs';
-import { createRuntimeConfiguration, legacyRuntimeFields } from './runtime-configuration.mjs';
+import { createRuntimeConfiguration } from './runtime-configuration.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
 import { runtimeSnapshot, collectSecretReferences } from './configuration-library.mjs';
 import { stringify } from 'yaml';
@@ -25,6 +25,7 @@ import { generationPaths } from './local-runtime-generation.mjs';
 import { digest } from './yaml-files.mjs';
 import { dirtyGitWarning } from './git-clean-check.mjs';
 import { checkAwsPrerequisite } from './aws-preflight.mjs';
+import { createUnlockTokenStore } from './unlock-token-store.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -38,6 +39,7 @@ const assets = new Map([
   ['/secret-source.js', ['secret-source.ts', 'text/javascript; charset=utf-8']],
   ['/runtime-export.js', ['runtime-export.ts', 'text/javascript; charset=utf-8']],
   ['/vault-model.mjs', ['vault-model.mjs', 'text/javascript; charset=utf-8']],
+  ['/unlock-token.mjs', ['unlock-token.mjs', 'text/javascript; charset=utf-8']],
   ['/deployment.js', ['deployment.ts', 'text/javascript; charset=utf-8']],
   ['/sftp-uri.mjs', ['sftp-uri.mjs', 'text/javascript; charset=utf-8']],
   ['/configuration.js', ['configuration.ts', 'text/javascript; charset=utf-8']],
@@ -98,8 +100,8 @@ function checkRuntimeReferences(value, path = '') {
   }
 }
 export function createAssistantServer(options = {}) {
-  if (options.publicOnly) throw new LocalError('El modo de saludo público se ha retirado.', 400);
   const root = options.root || resolve(import.meta.dirname, '../..');
+  let awsReview;
   const controller =
     options.controller ||
     createLocalController({
@@ -168,6 +170,7 @@ export function createAssistantServer(options = {}) {
         };
       },
       guard: (step) => {
+        if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
         const state = controller.activity?.();
         if (state?.busy || (state?.running && ['dependencies', 'build'].includes(step)))
           throw new LocalError(
@@ -176,10 +179,15 @@ export function createAssistantServer(options = {}) {
       },
     });
   const localGuard = () => {
+    if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
     if (remote.activity().busy)
       throw new LocalError('Espera a que termine la operación Dinahosting.');
   };
   const deploymentStore = options.deploymentStore || secretStore;
+  const unlockTokens = createUnlockTokenStore({ root, store: deploymentStore });
+  // Do not create private directories just for starting the launcher.
+  // Failed initialization blocks tokens until a later request completes it.
+  const tokenStartup = unlockTokens.start().catch(() => {});
   const git =
     options.gitManager ||
     createGitManager({
@@ -188,6 +196,7 @@ export function createAssistantServer(options = {}) {
       guard: () => {
         if (
           controller.activity?.().busy ||
+          awsReview ||
           controller.activity?.().running ||
           remote.activity().busy ||
           runtimeConfiguration.activity().busy
@@ -338,22 +347,63 @@ export function createAssistantServer(options = {}) {
                 ? 24 * 1024
                 : 4096,
         );
+        if (path === '/api/deployment/tokens') {
+          const allowed = {
+            create: ['action', 'expiresAt', 'reference', 'version'],
+            list: ['action'],
+            key: ['action', 'publicKey', 'expiresAt'],
+            revoke: ['action', 'id'],
+          };
+          if (!Object.hasOwn(allowed, body.action))
+            throw new LocalError('Operación de token inválida.', 400);
+          fields(body, allowed[body.action]);
+          const result =
+            body.action === 'create'
+              ? await unlockTokens.create(body)
+              : body.action === 'list'
+                ? await unlockTokens.list()
+                : body.action === 'key'
+                  ? await unlockTokens.key(body)
+                  : await unlockTokens.revoke(body.id);
+          json(200, result);
+          return;
+        }
         git.idle();
+        if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
         if (runtimeConfiguration.activity().busy)
           throw new LocalError('Espera a que termine el guardado de configuración.');
         if (path === '/api/aws/check') {
           fields(body, ['context', 'step']);
           const state = await git.check(body.context);
-          const result = await checkAwsPrerequisite({
-            root,
-            state,
-            step: body.step,
-            effective: runtimeConfiguration.effective,
-            profile: () => runtimeConfiguration.profile('aws', state.environment),
-            env: options.env,
-            execute: options.awsExecute,
-          });
-          await git.check(body.context);
+          const review = body.step === 'review';
+          if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
+          if (
+            review &&
+            (controller.activity?.().busy ||
+              controller.activity?.().running ||
+              remote.activity().busy)
+          )
+            throw new LocalError(
+              'Detén la aplicación local y espera a que terminen las operaciones antes de revisar AWS.',
+            );
+          if (review) awsReview = new AbortController();
+          let result;
+          try {
+            result = await checkAwsPrerequisite({
+              root,
+              state,
+              step: body.step,
+              effective: runtimeConfiguration.effective,
+              profile: () => runtimeConfiguration.profile('aws', state.environment),
+              env: options.env,
+              execute: options.awsExecute,
+              guard: () => git.check(body.context),
+              signal: awsReview?.signal,
+            });
+            await git.check(body.context);
+          } finally {
+            if (review) awsReview = undefined;
+          }
           json(200, { ...result, context: state.context, environment: state.environment });
           return;
         }
@@ -378,7 +428,6 @@ export function createAssistantServer(options = {}) {
             'id',
             'content',
             'version',
-            'legacy',
             'includeMount',
             'encoded',
             'password',
@@ -530,7 +579,10 @@ export function createAssistantServer(options = {}) {
             runtimeExports.delete(body.reference);
             result = {
               generation: prepared.template.generation,
-              runtimeFile: prepared.template.serverRuntimeFile ?? prepared.template.runtimeFile,
+              runtimeFile:
+                body.destination === 'dinahosting'
+                  ? prepared.template.serverRuntimeFile
+                  : prepared.template.runtimeFile,
               keyEnv: prepared.template.keyEnv,
               count: prepared.template.names.length,
             };
@@ -620,24 +672,6 @@ export function createAssistantServer(options = {}) {
                 state,
                 await runtimeConfiguration.effective(body.destination, state),
               );
-          } else if (path === '/api/configuration/migrate') {
-            const loaded = await runtimeConfiguration.load(body.destination, state);
-            if (body.reference !== loaded.reference || body.environment !== state.environment)
-              throw new LocalError('La selección cambió. Recarga.', 409);
-            const legacy = JSON.parse(body.legacy || '{}');
-            if (
-              Object.keys(legacy).some((key) => !legacyRuntimeFields.includes(key)) ||
-              Object.values(legacy).some((value) => typeof value !== 'string')
-            )
-              throw new LocalError('Ajustes antiguos inválidos.', 400);
-            result = {
-              content: runtimeConfiguration.migration(
-                body.destination,
-                state,
-                loaded.files,
-                legacy,
-              ),
-            };
           } else throw new LocalError('Ruta no encontrada.', 404);
           json(200, result);
         } else if (path === '/api/deployment/branch') {
@@ -812,9 +846,16 @@ export function createAssistantServer(options = {}) {
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   const close = async () => {
-    await remote.close();
-    await controller.close();
-    await new Promise((done) => server.close(done));
+    awsReview?.abort();
+    await tokenStartup;
+    const results = await Promise.allSettled([
+      unlockTokens.close(),
+      remote.close(),
+      controller.close(),
+      new Promise((done) => server.close(done)),
+    ]);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
   };
   return { server, controller, remote, close };
 }

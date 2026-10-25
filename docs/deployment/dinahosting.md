@@ -2,6 +2,8 @@
 
 [Índice](README.md) · [Contrato y diagnóstico](../dinahosting.md)
 
+Para ejecutar y monitorizar desde un agente, usa el [CLI de Deploy Assistant](../../utils/deploy-assistant/CLI.md) con `--destination dinahosting` en cada invocación. Mantén este checklist para el panel, la revisión de publicación/borrado y la aceptación; la contraseña llega al cliente por un canal privado.
+
 Si has desactivado recursos con `provider: none`, omite la preparación de SQL/Google/ficheros y sus pruebas cuando no correspondan. La protección del runtime sigue siendo obligatoria. [Recursos opcionales](../configuracion.md#recursos-opcionales).
 
 Flujo: **preparar hosting → publicar con el launcher → dar de alta la aplicación (Primera instalación) o reiniciar (Actualización) → aceptar → limpiar runtimes si es Actualización**. El bundle se compila localmente y no requiere instalar dependencias en el servidor.

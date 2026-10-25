@@ -16,6 +16,54 @@ import { resolve } from 'node:path';
 import { configurationFixture } from './config-fixture.mjs';
 const root = await configurationFixture({ after });
 
+test('browser origins are exact, retained in runtime snapshots and private to the backend', () => {
+  const load = (additionalOrigins, destination = 'local') =>
+    loadConfig({
+      rootDir: root,
+      environment: 'dev',
+      destination,
+      env: {},
+      layerContents: {
+        [resolve(root, 'config/environments/dev.yaml')]: JSON.stringify({
+          app: { additionalOrigins },
+        }),
+      },
+    });
+  const allowed = ['http://192.168.0.1:3000', 'https://panel.example.test'];
+  const config = load(allowed);
+  assert.deepEqual(config.app.additionalOrigins, allowed);
+  assert.equal(config.app.origin, 'http://localhost:3000');
+  const snapshot = runtimeSnapshot(config);
+  assert.deepEqual(snapshot.configuration.app.additionalOrigins, allowed);
+  assert.deepEqual(
+    loadConfig({
+      rootDir: root,
+      environment: 'dev',
+      destination: 'local',
+      env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+    }).app.additionalOrigins,
+    allowed,
+  );
+  assert.doesNotMatch(JSON.stringify(publicConfig(config)), /additionalOrigins|192\.168/);
+  for (const origin of [
+    '*',
+    'null',
+    '//192.168.0.1:3000',
+    'ws://192.168.0.1:3000',
+    'http://192.168.0.1:3000/',
+    'https://panel.example.test/path',
+    'https://panel.example.test?query',
+    'https://panel.example.test#fragment',
+    'https://user:password@panel.example.test',
+    'https://*.example.test',
+  ])
+    assert.throws(() => load([origin]), /additionalOrigins/);
+  assert.throws(() => load(allowed, 'dinahosting'), /HTTPS/);
+  assert.deepEqual(load(['https://panel.example.test'], 'dinahosting').app.additionalOrigins, [
+    'https://panel.example.test',
+  ]);
+});
+
 test('SFTP: infraestructura anidada, referencias privadas y contexto deployment sin acceso de publicación', () => {
   const mount = resolve(root, 'config/deployments/dev/dinahosting.yaml');
   const infrastructure = {
@@ -75,7 +123,7 @@ test('SFTP: infraestructura anidada, referencias privadas y contexto deployment 
   assert.deepEqual(mergeLayers({ provider: 'other', aws: {} }, infrastructure), infrastructure);
 });
 
-test('contexto y URLs calculadas: una ubicación canónica, referencias y snapshots antiguos compatibles', () => {
+test('contexto y URLs calculadas: una ubicación canónica, referencias y snapshot estricto', () => {
   const privateFile = resolve(root, 'fixture-context-tree.yaml');
   const options = { rootDir: root, environment: 'dev', destination: 'local', env: {} };
   const c = loadConfig({
@@ -83,13 +131,13 @@ test('contexto y URLs calculadas: una ubicación canónica, referencias y snapsh
     privateFile,
     layerContents: {
       [privateFile]:
-        'app:\n  publicUrl: http://localhost:4100/demo\nservices:\n  auth:\n    clientId: ${deployment.environment}-${deployment.destination}-${environment}-${config.deployment.environment}-${config.app.origin}${config.app.apiBase}\n',
+        'app:\n  publicUrl: http://localhost:4100/demo\nservices:\n  auth:\n    clientId: ${deployment.environment}-${deployment.destination}-${config.deployment.environment}-${config.app.origin}${config.app.apiBase}\n',
     },
   });
   assert.deepEqual(c.deployment, { environment: 'dev', destination: 'local' });
   assert.equal(c.app.origin, 'http://localhost:4100');
   assert.equal(c.app.apiBase, '/demo/api');
-  assert.equal(c.services.auth.clientId, 'dev-local-dev-dev-http://localhost:4100/demo/api');
+  assert.equal(c.services.auth.clientId, 'dev-local-dev-http://localhost:4100/demo/api');
   for (const field of ['environment', 'destination', 'deploymentId', 'origin', 'apiBase'])
     assert.equal(Object.hasOwn(c, field), false);
   const snapshot = runtimeSnapshot(c);
@@ -105,8 +153,7 @@ test('contexto y URLs calculadas: una ubicación canónica, referencias y snapsh
   delete old.deployment;
   delete old.configuration.app.origin;
   delete old.configuration.app.apiBase;
-  assert.equal(reload(old).app.origin, c.app.origin);
-  assert.equal(reload(old).app.apiBase, c.app.apiBase);
+  assert.throws(() => reload(old), /metadatos inválidos/);
   for (const field of ['origin', 'apiBase']) {
     const altered = structuredClone(snapshot);
     altered.configuration.app[field] = 'http://fixture.invalid';
@@ -127,7 +174,7 @@ test('contexto y URLs calculadas: una ubicación canónica, referencias y snapsh
   );
   altered.deployment.environment = 'dev';
   altered.environment = 'main';
-  assert.throws(() => reload(altered), /otro entorno\/destino/);
+  assert.throws(() => reload(altered), /metadatos inválidos/);
   for (const field of ['origin', 'apiBase'])
     assert.throws(
       () =>
@@ -207,7 +254,7 @@ test('AWS: el secreto debe coincidir con el recurso y los permisos CDK en dev/ma
       });
     for (const secretId of [
       '${resources.secrets.application}',
-      '${project.name}-${environment}-secrets',
+      '${project.name}-${deployment.environment}-secrets',
       '${config.project.name}-${deployment.environment}-secrets',
       expectedName,
       arn,
@@ -245,15 +292,36 @@ test('AWS: el secreto debe coincidir con el recurso y los permisos CDK en dev/ma
   }
 });
 
+test('entorno: solo deployment.environment, sin alias plano incluso en snapshots', () => {
+  assert.throws(
+    () => resolveReferences('${environment}', { environment: 'dev' }),
+    /Referencia no permitida: environment/,
+  );
+  for (const environment of ['dev', 'main']) {
+    const options = { rootDir: root, environment, env: {} };
+    const config = loadConfig(options);
+    const snapshot = runtimeSnapshot(config);
+    snapshot.configuration.services.auth.clientId = '${environment}';
+    assert.throws(
+      () =>
+        loadConfig({
+          ...options,
+          env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(snapshot) },
+        }),
+      /Referencia no permitida: environment/,
+    );
+  }
+});
+
 test('config.*: cadenas, valores finales, números y booleanos conservan sus tipos', () => {
   const config = {
     a: '${config.b}/files',
     b: '${config.c}',
-    c: '${environment}',
+    c: '${deployment.environment}',
     n: 3000,
     bool: false,
   };
-  const context = { config, environment: 'dev' };
+  const context = { config, deployment: { environment: 'dev' } };
   assert.equal(resolveReferences('${config.a}', context), 'dev/files');
   assert.equal(resolveReferences('${config.n}', context), 3000);
   assert.equal(resolveReferences('${config.bool}', context), false);
@@ -390,8 +458,8 @@ test('deployment.id: pendiente solo en editor, UUID fijado en snapshot y ausente
   );
 });
 
-test('Dinahosting: IDs de ocho caracteres y UUID anteriores sobreviven al snapshot; Local conserva UUID', () => {
-  for (const deploymentId of ['Ab12Cd34', '6c38a2ee-f0b0-4ea0-b6d9-662aefb77700']) {
+test('Dinahosting: IDs de ocho caracteres en el snapshot; rechaza formatos de otros destinos', () => {
+  for (const deploymentId of ['Ab12Cd34']) {
     const config = loadConfig({
       rootDir: root,
       environment: 'dev',
@@ -419,7 +487,13 @@ test('Dinahosting: IDs de ocho caracteres y UUID anteriores sobreviven al snapsh
       }),
     /identificador inválido/,
   );
-  for (const deploymentId of ['../abcde', 'short', 'abc_defg', '123456789'])
+  for (const deploymentId of [
+    '../abcde',
+    'short',
+    'abc_defg',
+    '123456789',
+    '6c38a2ee-f0b0-4ea0-b6d9-662aefb77700',
+  ])
     assert.throws(
       () =>
         loadConfig({
@@ -543,7 +617,7 @@ test('Dinahosting exige homeDir absoluto en despliegue; compilación no carga el
     previewRoot: '/sftp/app',
     layerContents: {
       [deployment]:
-        'app:\n  publicUrl: https://fixture.example\n  homeDir: /passenger/app\nservices:\n  database:\n    provider: nedb\n    file: .local/database.db\n',
+        'app:\n  publicUrl: https://fixture.example\n  homeDir: /passenger/app\nservices:\n  database:\n    provider: sqlite\n    file: .local/database.db\n',
     },
   });
   assert.equal(c.services.database.file, '/passenger/app/.local/database.db');
@@ -631,7 +705,7 @@ test('referencias secret: configuración sin descifrar, proyección pública y n
     'mysql.user',
     'mysql.password',
   ]);
-  assert.deepEqual(secretNames('mysql.connection'), ['mysql.connection']);
+  assert.deepEqual(secretNames('mysql.connection'), []);
   assert.doesNotMatch(JSON.stringify(publicConfig(c)), /secret|mysql.user|mysql.password/);
   assert.throws(
     () =>
@@ -678,7 +752,7 @@ test('capas: entorno conserva su política, cada destino define proveedores y ca
     );
     assert.deepEqual(
       configurations.map((c) => c.services.database.provider),
-      ['nedb', 'mysql', 'dynamodb'],
+      ['sqlite', 'mysql', 'dynamodb'],
     );
     assert.deepEqual(
       configurations.map((c) => c.services.auth.provider),
@@ -708,7 +782,7 @@ test('capas: entorno conserva su política, cada destino define proveedores y ca
 });
 test('perfil local no necesita identificadores ni SDK AWS', () => {
   const c = loadConfig({ rootDir: root, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } });
-  assert.equal(c.services.database.provider, 'nedb');
+  assert.equal(c.services.database.provider, 'sqlite');
   assert.equal(
     resolve(c.services.database.file),
     resolve(root, '.local/local/web-template-project-dev.db'),
@@ -737,7 +811,7 @@ test('perfil local no necesita identificadores ni SDK AWS', () => {
   assert.equal(dina.services.database.provider, 'mysql');
   assert.equal(dina.privateDir, resolve(dina.app.homeDir, '.local'));
   assert.equal(dina.services.secrets.file, resolve(dina.app.homeDir, '.local/secrets.enc.json'));
-  assert.equal(dina.services.database.connectionSecret, 'mysql.connection');
+  assert.equal(dina.services.database.connectionSecret, '${secret.mysql.connection}');
   const dinaMain = loadConfig({
     rootDir: root,
     destination: 'dinahosting',
@@ -763,7 +837,7 @@ test('file: resuelve rutas desde la aplicación y conserva la generación al her
     layerContents: {
       [resolve(root, 'config/deployments/dev/dinahosting.yaml')]:
         'app:\n  publicUrl: https://fixture.example/app/\n  homeDir: /passenger/app\n',
-      [destination]: `runtime:\n  mode: passenger\nservices:\n  secrets:\n    provider: file\n    keyEnv: FIXTURE_KEY\n  files:\n    provider: local\n    directory: files\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: fixture\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: google.clientSecret\n`,
+      [destination]: `runtime:\n  mode: passenger\nservices:\n  secrets:\n    provider: file\n    keyEnv: FIXTURE_KEY\n  files:\n    provider: local\n    directory: files\n  database:\n    provider: mysql\n    connectionSecret: \u0024{secret.mysql.connection}\n    database: fixture\n  auth:\n    provider: google\n    clientId: PUBLIC_FIXTURE_CLIENT\n    clientSecret: \u0024{secret.google.clientSecret}\n`,
     },
   });
   assert.equal(config.services.secrets.file, '/passenger/app/.local/secrets.enc.json');
@@ -907,13 +981,13 @@ test('subcarpeta, capas privadas explícitas y errores sin revelar valores', asy
   assert.notEqual(another.services.database.file, c.services.database.file);
   await writeFile(
     privateFile,
-    'services:\n  database:\n    provider: mysql\n    connectionSecret: mysql.connection\n    database: local-test\n',
+    'services:\n  database:\n    provider: mysql\n    connectionSecret: ${secret.mysql.connection}\n    database: local-test\n',
   );
   const mysql = loadConfig({ rootDir: dir, privateFile, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } });
   assert.equal('file' in mysql.services.database, false);
   assert.deepEqual(mysql.services.database, {
     provider: 'mysql',
-    connectionSecret: 'mysql.connection',
+    connectionSecret: '${secret.mysql.connection}',
     database: 'local-test',
     connectionLimit: 5,
   });
@@ -921,7 +995,7 @@ test('subcarpeta, capas privadas explícitas y errores sin revelar valores', asy
   await writeFile(privateFile, 'runtime:\n  mode: lambda\n');
   assert.throws(
     () => loadConfig({ rootDir: dir, privateFile, env: { WEB_TEMPLATE_ENVIRONMENT: 'dev' } }),
-    /NeDB.*Lambda/,
+    /SQLite.*Lambda/,
   );
   await writeFile(
     privateFile,

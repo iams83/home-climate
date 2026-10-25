@@ -1,3 +1,4 @@
+import { documentKey } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -14,7 +15,6 @@ import { doubles } from './helpers.mjs';
 import { initializeProduct, buildProduct } from '../scripts/product.mjs';
 import { execFileSync } from 'node:child_process';
 import { copyFile, symlink, writeFile } from 'node:fs/promises';
-
 async function fixture(t, product = false, base = '/mount') {
   const root = await configurationFixture(t);
   if (product) {
@@ -80,7 +80,7 @@ async function fixture(t, product = false, base = '/mount') {
   const id = 's'.repeat(43),
     key = 'session:' + createHash('sha256').update(id).digest('hex');
   await services.repository.put(
-    key,
+    documentKey(key),
     {
       identity: { issuer: 'https://example.test', subject: 'alice' },
       csrfToken: 'fixture',
@@ -98,6 +98,44 @@ async function connect(t, url, headers) {
   await once(client, 'open');
   return client;
 }
+
+test(
+  'API key WebSocket: echo, scopes, invalid key precedence and per-message/idle revocation',
+  { timeout: 15000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { config, services, headers, url } = await fixture(t);
+    const secret = 'k'.repeat(43);
+    const clientConfig = {
+      id: 'demo-client',
+      secret: '${secret.fixture.apiKey}',
+      scopes: ['demo:echo'],
+      enabled: true,
+    };
+    config.services.apiKeys = { provider: 'secrets', clients: [clientConfig] };
+    services.secrets.get = async () => secret;
+    const keyHeaders = { 'X-API-Key': 'demo-client.' + secret };
+    assert.equal(
+      await rejected(url, { ...headers, 'X-API-Key': 'demo-client.' + 'x'.repeat(43) }),
+      403,
+    );
+    clientConfig.scopes = [];
+    assert.equal(await rejected(url, keyHeaders), 403);
+    clientConfig.scopes = ['demo:echo'];
+    const client = await connect(t, url, keyHeaders);
+    const idle = await connect(t, url, keyHeaders);
+    const echo = once(client, 'message');
+    client.send('application echo');
+    assert.equal((await echo)[0].toString(), 'application echo');
+    clientConfig.enabled = false;
+    const close = once(client, 'close');
+    client.send('revoked');
+    assert.equal((await close)[0], 1008);
+    const idleClose = once(idle, 'close');
+    t.mock.timers.tick(15000);
+    await idleClose;
+  },
+);
 async function rejected(url, headers) {
   const client = new WebSocket(url, { headers, handshakeTimeout: 3000 });
   client.on('error', () => {});
@@ -116,7 +154,6 @@ async function rejected(url, headers) {
   });
   return result;
 }
-
 test(
   'demo WebSocket: raíz/subcarpeta, eco real aislado y cierre al revocar la sesión',
   { timeout: 20000 },
@@ -137,7 +174,7 @@ test(
       client.send('Hola <script> €');
       assert.equal((await echo)[0].toString(), 'Hola <script> €');
       assert.equal(broadcasts, 0);
-      await services.repository.delete(key);
+      await services.repository.delete(documentKey(key));
       const closed = once(client, 'close');
       client.send('session revoked');
       assert.equal((await closed)[0], 1008);
@@ -145,6 +182,33 @@ test(
       t.mock.timers.tick(15000);
       await idleClosed;
     }
+  },
+);
+test(
+  'LAN WebSocket origin is opt-in and session revocation still closes the connection',
+  { timeout: 10000 },
+  async (t) => {
+    const { config, services, key, headers, url } = await fixture(t);
+    const origin = 'http://192.168.0.1:3000';
+    const lanHeaders = { ...headers, Origin: origin };
+    assert.equal(await rejected(url, lanHeaders), 403);
+    config.app.additionalOrigins = [origin];
+    for (const Origin of [
+      origin + '.evil.test',
+      'http://192.168.0.2:3000',
+      'http://192.168.0.1:3001',
+      'null',
+    ])
+      assert.equal(await rejected(url, { ...headers, Origin }), 403);
+    assert.equal(await rejected(url, { Origin: origin }), 403);
+    const client = await connect(t, url, lanHeaders);
+    const echo = once(client, 'message');
+    client.send('Desde el móvil');
+    assert.equal((await echo)[0].toString(), 'Desde el móvil');
+    await services.repository.delete(documentKey(key));
+    const closed = once(client, 'close');
+    client.send('Sesión revocada');
+    assert.equal((await closed)[0], 1008);
   },
 );
 test(

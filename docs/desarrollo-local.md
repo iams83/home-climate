@@ -1,8 +1,10 @@
 # Desarrollo y proveedores locales
 
-El perfil local selecciona NeDB embebida (`@seald-io/nedb`), disco, fichero cifrado y Google directo. No necesita servidor de base de datos, cuenta AWS ni secretos de conexión a una base. El login sigue necesitando un cliente real Google o Cognito; el repositorio no incluye credenciales ni un login ficticio. Local también permite seleccionar MySQL/MariaDB, el proveedor predeterminado de Dinahosting. Consulta [configuración](configuracion.md) para las capas y variables y [estado](estado.md) para lo verificado.
+El perfil local selecciona SQLite embebida (`node:sqlite`), disco, fichero cifrado y Google directo. No necesita servidor de base de datos, cuenta AWS ni secretos de conexión a una base. El login sigue necesitando un cliente real Google o Cognito; el repositorio no incluye credenciales ni un login ficticio. Local también permite seleccionar MySQL/MariaDB, el proveedor predeterminado de Dinahosting. Consulta [configuración](configuracion.md) para las capas y variables y [estado](estado.md) para lo verificado.
 
 ## Arranque y desarrollo
+
+Para operar desde un agente, utiliza el [CLI de Deploy Assistant](../utils/deploy-assistant/CLI.md): comparte API y planes con la web, recibe la contraseña por un canal privado y permite retomar trabajos por ID. Su guía incluye instalación/actualización Local, arranque y recuperación; la aceptación sigue el [checklist local](deployment/local.md).
 
 Base de datos y ficheros pueden desactivarse con `provider: none`; sin base de datos hay que desactivar también auth. No se crean bases ni directorios de ficheros para esos servicios. Consulta [recursos opcionales](configuracion.md#recursos-opcionales) para el YAML y el comportamiento de health/demo. Los perfiles iniciales conservan todos los recursos.
 
@@ -16,26 +18,67 @@ Sin `APP_REVISION`, el build captura SHA Git y `-dirty` cuando hay cambios no ig
 
 El [asistente](../utils/deploy-assistant/README.md#servidor-local) separa preparación y ejecución: prepara el sistema y espera el encendido manual desde el switch de la cabecera. Al confirmar el arranque, el plan continúa con **Comprobar la publicación** y **Aceptar el flujo funcional**. La cabecera también permite apagar o forzar un arranque sin preparación verificada.
 
-## Base propia por proyecto y entorno
+## Acceso desde la LAN
 
-El YAML local define `services.database.provider: nedb` y `file: '${paths.privateDir}/${project.name}-${environment}.db'`. Con la configuración inicial se crean, al primer acceso a datos:
+Para que el servidor cree y cierre su puente TCP automáticamente, configura
+la IPv4 privada de esta máquina en el montaje Local del entorno:
 
-```text
-.local/local/web-template-dev.db
-.local/local/web-template-main.db
+```yaml
+runtime:
+  lanHost: 192.168.0.17
 ```
 
-El nombre cambia al personalizar el fork. Las bases tienen nombres distintos por entorno. La raíz `.local/local/`, `files/` y el almacén unificado se comparten entre ramas; el servidor usa un sobre selectivo por generación/entorno. Si externalizas la raíz, utiliza un directorio propio por proyecto; Dinahosting y AWS mantienen su separación por entorno. Mantén estos datos fuera de la raíz pública y del paquete. NeDB almacena documentos en texto; el cifrado del proveedor de secretos solo protege `secrets.enc.json`.
+Regenera el runtime y arranca la aplicación. El servidor mantiene su escucha
+en loopback y abre la misma puerta en esa IP; también se aplica a `npm start`
+con ese perfil. Al detener la aplicación se cierran el puente y sus conexiones,
+incluidos los WebSocket. La opción es exclusiva de Local/Node con host de
+loopback; admite IPv4 privadas de la interfaz (10/8, 172.16/12 o 192.168/16).
+Si la IP no existe o el puerto está ocupado, el arranque falla y libera el
+servidor de loopback; no adopta ni detiene procesos ajenos. Retira el puente
+manual anterior desde su propia terminal antes del primer arranque automático.
 
-La base se carga en memoria y persiste en disco. Está destinada a pequeños conjuntos de datos y un único proceso por fichero. Cada base tiene su propio bloqueo: otras bases pueden ejecutarse simultáneamente. Un segundo propietario del mismo fichero obtiene un error explícito. El bloqueo se renueva y puede recuperarse tras 30 segundos si el proceso muere; no borres manualmente su directorio `.lock` mientras esté en uso. Para varios procesos o más datos, selecciona MySQL/MariaDB. No hay migración automática entre proveedores ni soporte NeDB en Lambda.
+Deploy Assistant publica `application.lanUrl` en su estado y registra esa URL
+al arrancar. El smoke comprueba tanto localhost como la URL LAN configurada
+desde el PC; la confirmación desde otro dispositivo acredita el recorrido de
+red externo. La opción no configura el cortafuegos ni cambia el callback OAuth.
+El origen exacto de `lanHost`, con el protocolo y puerto de `app.publicUrl`,
+se permite para escrituras con sesión y handshakes WebSocket; siguen vigentes
+la autenticación, la autorización y CSRF.
 
-Las operaciones condicionales y el consumo se serializan, incluyendo sesiones y estados OAuth. La caducidad se comprueba en cada lectura; la limpieza TTL no concede validez a un registro caducado. NeDB compacta al abrir/cerrar el repositorio; no garantiza guardar las últimas escrituras ante un corte eléctrico. Para una copia consistente, detén la aplicación y conserva el fichero de base y los datos privados por separado del artefacto.
+La API usa rutas relativas y el WebSocket usa el host y puerto del navegador. Si la página carga por IP pero el panel indica desconexión, el servidor puede estar rechazando su Origin por no coincidir con `app.publicUrl`.
+
+Para permitir una IP concreta, añade a la capa Local del entorno o al YAML privado seleccionado:
+
+```yaml
+app:
+  additionalOrigins:
+    - http://192.168.0.1:3000
+```
+
+Sustituye la IP y el puerto por los utilizados en el navegador. Guarda/aplica la configuración en el launcher, genera un runtime nuevo y reinicia el servidor. Conserva la escucha de loopback del launcher y utiliza el puente LAN existente; esta opción no abre puertos. El acceso sigue requiriendo sesión, permisos y CSRF. Un cambio de IP requiere actualizar la lista y regenerar el runtime.
+
+`additionalOrigins` no cambia el retorno del login: utiliza `app.publicUrl`. Las cookies pertenecen al host que las emitió. [Google exige HTTPS y un dominio para callbacks web fuera de loopback](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation); una IP LAN no sirve como callback. Para un login completo desde el móvil se necesita una URL HTTPS accesible desde él y su retorno autorizado en Google.
+
+## Base propia por proyecto y entorno
+
+El YAML local define `services.database.provider: sqlite` y `file: '${paths.privateDir}/${project.name}-${deployment.environment}.sqlite'`. Con los valores iniciales se crean, al primer acceso:
+
+```text
+.local/local/web-template-dev.sqlite
+.local/local/web-template-main.sqlite
+```
+
+El nombre cambia al personalizar el fork. Cada proyecto/entorno tiene su base. La raíz privada y `files/` siguen compartiéndose entre ramas; los sobres del runtime pertenecen a una generación por entorno. Mantén los datos fuera de la raíz pública y del paquete; SQLite y los documentos JSON no están cifrados por el proveedor de secretos.
+
+El adaptador usa `node:sqlite`, WAL, `synchronous=FULL`, espera de bloqueo de cinco segundos y una tabla `document_records_v2` con clave compuesta, JSON, revisión y caducidad. SQLite coordina las conexiones; las escrituras se confirman con `BEGIN IMMEDIATE`. El [contrato de documentos](arquitectura.md#identidad-sesión-y-datos) define consultas, transacciones, límites y reintentos. SQLite requiere disco persistente y no se admite en Lambda. La caducidad es lógica; para retirar físicamente documentos y recibos vencidos, ejecuta periódicamente lotes `DELETE FROM document_records_v2 WHERE rowid IN (SELECT rowid FROM document_records_v2 WHERE expires_at <= unixepoch() LIMIT 1000)` desde una herramienta de administración privada.
+
+Para una copia sencilla consistente, detén la aplicación y conserva la base y sus archivos WAL/SHM si existen, separados del artefacto. Un fichero corrupto produce un error y no se reemplaza.
 
 El launcher permite **Saltar paso**, con omisión registrada y sin acreditar preparación/verificación. La comprobación inicial de Git siempre se realiza: con cambios exige consentimiento también al saltarla. Las acciones posteriores conservan sus requisitos. Consulta [los controles del plan](../utils/deploy-assistant/README.md#procesos-y-consola).
 
 ## Configurar servicios
 
-Local no utiliza catálogo de recursos: declara rutas e identificadores en las capas YAML. Retira `WEB_TEMPLATE_RESOURCES` y `WEB_TEMPLATE_RESOURCES_FILE` de un arranque manual heredado; el cargador los rechaza en este destino antes de leerlos. El launcher ignora selecciones de catálogo antiguas y ya no las transmite al runtime.
+Local no utiliza catálogo de recursos: declara rutas e identificadores en las capas YAML. Retira `WEB_TEMPLATE_RESOURCES` y `WEB_TEMPLATE_RESOURCES_FILE` de un arranque manual heredado; el cargador los rechaza en este destino antes de leerlos.
 
 El launcher es el flujo recomendado: genera el snapshot y el sobre selectivo y arranca con ambos. Como alternativa manual sin snapshot, crea el YAML privado, selecciona sus rutas, crea el sobre cifrado en la ubicación calculada y arranca desde esa misma terminal. Después de `npm ci` y `npm run build`, crea un directorio privado para configuración/datos, por ejemplo `.local/dev/local/manual/` (ignorado por Git), o uno externo como el del comando siguiente. Allí puedes guardar:
 
@@ -43,7 +86,7 @@ Ejemplo para dev; main utiliza su sufijo de base dentro del mismo directorio de 
 
 ```text
 private.yaml
-web-template-dev.db
+web-template-dev.sqlite
 files/
 ```
 
@@ -70,7 +113,7 @@ $sobreLocal = ".local\$entornoLocal\local\secrets.enc.json"
 $env:WEB_TEMPLATE_SECRETS_KEY = Read-Host 'Clave del sobre (mínimo 16 bytes)' -MaskInput
 ```
 
-`services.secrets.file` no se declara en las capas Local: es de solo lectura y el arranque manual calcula `.local/<entorno>/local/secrets.enc.json`, independiente de `WEB_TEMPLATE_PRIVATE_DIR`. Para ejecutar una generación existente, selecciona su `runtime.yaml` mediante `WEB_TEMPLATE_RUNTIME_CONFIG` y utiliza la contraseña de esa generación. La clave no se guarda dentro del sobre ni en el YAML versionado. El proveedor v1 usa una variable de entorno (`keyEnv`); no interpreta claves literales ni URI `file://...:clave`.
+`services.secrets.file` no se declara en las capas Local: es de solo lectura y el arranque manual calcula `.local/<entorno>/local/secrets.enc.json`, independiente de `WEB_TEMPLATE_PRIVATE_DIR`. Para ejecutar una generación existente, selecciona su `runtime.yaml` mediante `WEB_TEMPLATE_RUNTIME_CONFIG` y utiliza la contraseña de esa generación. La clave no se guarda dentro del sobre ni en el YAML versionado. El proveedor usa la variable de entorno declarada en `keyEnv`.
 
 ## Gestionar el sobre cifrado
 
@@ -159,7 +202,7 @@ Logout elimina la sesión de esta aplicación; el siguiente login puede aprovech
 
 Abre `/api/docs` para Swagger UI y `/api/openapi.json` para el contrato. Ambos usan el mismo prefijo de subcarpeta que la aplicación. «Try it out» envía cookies de esta web; antes de una escritura consulta la sesión actual y añade CSRF. Inicia sesión desde la web o el enlace de Swagger; la documentación no sustituye el flujo Google/Cognito. CSS/JS se sirven localmente, sin CDN ni validador externo. La API mantiene sus permisos habituales.
 
-`npm test` utiliza disco y NeDB reales en ficheros temporales; OIDC/AWS y el transporte MySQL se simulan. Comprueba protocolos, persistencia, concurrencia, caducidad y sesión tras reiniciar. Para verificar empaquetado o cambios transversales, usa los comandos de [README](../README.md) en dev y main. Los resultados y verificaciones externas pendientes están en [estado](estado.md).
+`npm test` utiliza disco y SQLite reales en ficheros temporales; OIDC/AWS y el transporte MySQL se simulan. Comprueba protocolos, persistencia, concurrencia, caducidad y sesión tras reiniciar. Para verificar empaquetado o cambios transversales, usa los comandos de [README](../README.md) en dev y main. Los resultados y verificaciones externas pendientes están en [estado](estado.md).
 
 ## MySQL y MariaDB desde local
 
@@ -176,14 +219,14 @@ services:
 
 Añade `local.mysql.connection` al sobre con `update` desde tu terminal privada. Su formato es `mysql://USUARIO:CONTRASEÑA@HOST:3306/NOMBRE_REAL_DE_TU_BASE`; también admite el esquema `mariadb://`. Codifica los componentes usuario/contraseña como URL. Si incluyes la base en la URI, debe coincidir exactamente con el YAML. Para conexión TLS validada añade `?ssl=true`; confirma que el servidor lo ofrece. Sin ese parámetro, la conexión no activa TLS.
 
-El adaptador usa SQL común para MySQL 8.0.16+ y MariaDB 10.6+, con InnoDB y páginas de al menos 16 KiB para su clave primaria de 2048 bytes. Esos son requisitos de implementación; las versiones y operaciones verificadas están en [estado](estado.md). Al primer acceso crea una tabla `records` con claves binarias, texto JSON validado, revisión y caducidad Unix. Necesita permisos `CREATE`, `SELECT`, `INSERT`, `UPDATE` y `DELETE` sobre su base; no crea la base ni requiere permisos de administrador o eventos. Rechaza una tabla existente con motor distinto de InnoDB. Utiliza una base dedicada por proyecto/entorno. No migra datos desde NeDB o DynamoDB.
+El adaptador usa SQL común para MySQL 8.0.16+ y MariaDB 10.6+, con InnoDB y páginas de al menos 16 KiB para su clave primaria de 2048 bytes. Esos son requisitos de implementación; las versiones y operaciones verificadas están en [estado](estado.md). Al primer acceso crea una tabla `document_records_v2` con dos claves binarias de hasta 1024 bytes cada una, texto JSON validado, revisión y caducidad Unix. Necesita permisos `CREATE`, `SELECT`, `INSERT`, `UPDATE` y `DELETE` sobre su base; no crea la base ni requiere permisos de administrador o eventos. Rechaza una tabla existente con motor distinto de InnoDB. Utiliza una base dedicada por proyecto/entorno. No migra automáticamente datos de otros proveedores ni de otros esquemas.
 
-Las lecturas y el consumo rechazan registros caducados, incluso con `expiresAt: 0`. El consumo y las escrituras usan transacciones; el consumo solo devuelve el dato tras confirmar el borrado. Los bloqueos se reintentan como máximo dos veces, después de rollback confirmado y antes de `COMMIT`; un fallo durante `COMMIT` se devuelve como error sin repetir la operación, porque su resultado podría ser desconocido. Las revisiones se limitan al rango entero seguro de JavaScript. Las claves distinguen mayúsculas y espacios y admiten hasta 2048 bytes UTF-8.
+Las lecturas, consultas y consumo excluyen registros caducados, incluido `expiresAt:0`. Las transacciones usan aislamiento `SERIALIZABLE`, bloquean las claves en orden y guardan un recibo de idempotencia en la misma confirmación. Los bloqueos pueden reintentarse dos veces antes de commit tras confirmar rollback; si se pierde la respuesta de commit, el recibo confirma el resultado o se devuelve `DocumentCommitUnknownError`. La revisión es un entero seguro; las claves ASCII imprimibles distinguen mayúsculas y espacios. Consulta el [contrato común](arquitectura.md#identidad-sesión-y-datos).
 
 La limpieza física de caducados requiere mantenimiento independiente; no hay un evento SQL ni un temporizador automático. Puedes programar lotes desde la herramienta de administración de la base:
 
 ```sql
-DELETE FROM records WHERE expires_at <= UNIX_TIMESTAMP() LIMIT 1000;
+DELETE FROM document_records_v2 WHERE expires_at <= UNIX_TIMESTAMP() LIMIT 1000;
 ```
 
 Repite los lotes según el volumen; la tabla tiene un índice de caducidad. La validez de una sesión no depende de esa limpieza. Conserva copias de seguridad de la base y comprueba su restauración antes de publicar.
@@ -209,6 +252,35 @@ Después de una integración correcta, arranca con `npm.cmd start` y prueba el f
 
 - Error de catálogo o referencia: revisa entorno/destino y las capas seleccionadas; `config:check` no necesita secretos cuando el perfil no los consulta.
 - Login falla mientras hello funciona: comprueba clientId, secreto/clave del sobre, issuer y retorno exacto autorizado.
-- NeDB bloqueada: otro proceso utiliza ese fichero; detén el propietario o espera la recuperación del bloqueo tras su caída.
+- SQLite ocupada: una escritura supera la espera de bloqueo; revisa las transacciones y los procesos que comparten la base.
 - Error de permisos o rename en Windows: comprueba ACL y restricciones del entorno de ejecución. No cambies de proveedor para ocultar el fallo.
 - Escritura 403 desde Swagger: inicia sesión en la web del mismo origen y revisa URL canónica y montaje. Swagger obtiene CSRF al ejecutar la escritura.
+
+## Acceso desde la LAN
+
+Para que el servidor cree y cierre su puente TCP automáticamente, configura
+la IPv4 privada de esta máquina en el montaje Local del entorno:
+
+```yaml
+runtime:
+  lanHost: 192.168.0.17
+```
+
+Regenera el runtime y arranca la aplicación. El servidor mantiene su escucha
+en loopback y abre la misma puerta en esa IP; también se aplica a `npm start`
+con ese perfil. Al detener la aplicación se cierran el puente y sus conexiones,
+incluidos los WebSocket. La opción es exclusiva de Local/Node con host de
+loopback; admite IPv4 privadas de la interfaz (10/8, 172.16/12 o 192.168/16).
+Si la IP no existe o el puerto está ocupado, el arranque falla y libera el
+servidor de loopback; no adopta ni detiene procesos ajenos. Retira el puente
+manual anterior desde su propia terminal antes del primer arranque automático.
+
+Deploy Assistant publica `application.lanUrl` en su estado y registra esa URL
+al arrancar. El smoke comprueba tanto localhost como la URL LAN configurada
+desde el PC; la confirmación desde otro dispositivo acredita el recorrido de
+red externo. La opción no configura el cortafuegos ni cambia el callback OAuth.
+El origen exacto de `lanHost`, con el protocolo y puerto de `app.publicUrl`,
+se permite para escrituras con sesión y handshakes WebSocket; siguen vigentes
+la autenticación, la autorización y CSRF.
+
+El callback de Google conserva la URL canónica. Un acceso HTTP por IP no habilita un nuevo login OAuth desde esa IP.

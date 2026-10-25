@@ -1,7 +1,7 @@
 import { z } from 'zod';
-export const TEMPLATE_API = 1;
+export const TEMPLATE_API = 2;
 export type ProductDefinition = {
-  templateApi: 1;
+  templateApi: 2;
   configVersion: number;
   publicSchema: z.ZodType;
   serverSchema: z.ZodType;
