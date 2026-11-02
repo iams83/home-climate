@@ -272,7 +272,7 @@ export async function defaultSftp() {
   const { default: Client } = await import('ssh2-sftp-client');
   return new Client('deploy-assistant', { error: () => {}, end: () => {}, close: () => {} });
 }
-export function connectOptions(target, credentials) {
+export function connectOptions(target, credentials, onFingerprintMismatch = () => {}) {
   if (!target.fingerprint)
     fail('Introduce y verifica la huella SSH del hosting antes de conectar.');
   return {
@@ -284,9 +284,17 @@ export function connectOptions(target, credentials) {
     retries: 0,
     keepaliveInterval: 10000,
     keepaliveCountMax: 3,
-    hostVerifier: (key) =>
-      'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=$/, '') ===
-      target.fingerprint,
+    hostVerifier: (key) => {
+      const received =
+        'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=$/, '');
+      if (received === target.fingerprint) return true;
+      onFingerprintMismatch(
+        new LocalError(
+          `La huella SSH del servidor no coincide. Esperada: ${target.fingerprint}. Recibida: ${received}. Se ha rechazado la conexión antes de autenticar. Verifica la nueva huella con Dinahosting antes de actualizar la configuración. Mantén el sitio detenido si la operación no terminó.`,
+        ),
+      );
+      return false;
+    },
   };
 }
 export async function probeFingerprint(target, factory = defaultSftp) {

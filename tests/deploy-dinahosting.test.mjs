@@ -268,6 +268,62 @@ async function uninstallInventory(controller) {
   return run(controller, 'inventory');
 }
 
+test('Dinahosting: informa las huellas rechazadas sin aceptar cambios ni revelar errores internos', async (t) => {
+  const expectedKey = Buffer.from('fixture-expected-host-key'),
+    receivedKey = Buffer.from('fixture-received-host-key'),
+    hash = (key) => 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=$/, ''),
+    expected = hash(expectedKey),
+    received = hash(receivedKey);
+  for (const kind of ['mismatch', 'authentication', 'network']) {
+    await t.test(kind, async (t) => {
+      const { controller, memory } = await controllerFixture(t);
+      controller.configure({ ...settings, fingerprint: expected });
+      controller.select({ process: 'uninstall' });
+      await run(controller, 'prepare');
+      await run(controller, 'retire', { confirmation: 'confirmed' });
+      let ended = false,
+        operations = 0;
+      memory.client.connect = async (options) => {
+        if (kind !== 'network')
+          assert.equal(
+            options.hostVerifier(kind === 'mismatch' ? receivedKey : expectedKey),
+            kind !== 'mismatch',
+          );
+        throw new Error(`fixture-private-error ${settings.password}`);
+      };
+      memory.client.end = async () => {
+        ended = true;
+      };
+      memory.client.exists = async () => {
+        operations++;
+        return 'd';
+      };
+      controller.launch('connect');
+      const state = await settle(controller);
+      assert.equal(state.job.status, 'failed');
+      if (kind === 'mismatch') {
+        assert.ok(state.job.error.includes(`Esperada: ${expected}`));
+        assert.ok(state.job.error.includes(`Recibida: ${received}`));
+        assert.match(state.job.error, /rechazado la conexión antes de autenticar/);
+        assert.match(state.job.error, /Verifica la nueva huella con Dinahosting/);
+      } else {
+        assert.match(state.job.error, /^La operación SFTP falló\./);
+        assert.doesNotMatch(state.job.error, /Esperada:|Recibida:/);
+      }
+      assert.match(state.job.error, /Mantén el sitio detenido/);
+      assert.equal(state.targets[0].fingerprint, expected);
+      assert.equal(state.steps.find((step) => step.id === 'connect').completed, null);
+      assert.equal(state.history.at(-1).error, state.job.error);
+      assert.ok(state.terminal.entries.some((entry) => entry.text.includes(state.job.error)));
+      assert.doesNotMatch(JSON.stringify(state), /fixture-private-error|fixture-SFTP-password/);
+      assert.equal(ended, true);
+      assert.equal(operations, 0);
+      assert.deepEqual(memory.writes, []);
+      assert.deepEqual(memory.removals, []);
+    });
+  }
+});
+
 test('Desinstalación: bloquea toda la carpeta antes de enumerar y rechaza borrar si el bloqueo cambia o se omite', async (t) => {
   const { controller, memory } = await controllerFixture(t);
   memory.files.set('/app/dev/.htaccess', Buffer.from('Require all granted\nSetEnv OLD value\n'));
@@ -2556,6 +2612,7 @@ test(
       sshFingerprint =
         'SHA256:' +
         createHash('sha256').update(key.getPublicSSH()).digest('base64').replace(/=$/, '');
+    let authentications = 0;
     const memory = memorySftp(),
       connections = new Set();
     const { STATUS_CODE: C, OPEN_MODE: O } = ssh2.utils.sftp;
@@ -2564,6 +2621,7 @@ test(
       client.on('close', () => connections.delete(client));
       client.on('error', () => {});
       client.on('authentication', (ctx) => {
+        authentications++;
         if (
           ctx.method === 'password' &&
           ctx.username === settings.username &&
@@ -2675,9 +2733,23 @@ test(
     const bad = await defaultSftp();
     await assert.rejects(bad.connect(connectOptions({ ...target, fingerprint }, settings)));
     await bad.end().catch(() => {});
+    const { controller } = await controllerFixture(t, { sftpFactory: defaultSftp });
+    controller.configure({ ...target, fingerprint });
+    controller.select({ process: 'uninstall' });
+    await run(controller, 'prepare');
+    await run(controller, 'retire', { confirmation: 'confirmed' });
+    controller.launch('connect');
+    const rejected = await settle(controller);
+    assert.equal(rejected.job.status, 'failed');
+    assert.ok(rejected.job.error.includes(`Esperada: ${fingerprint}`));
+    assert.ok(rejected.job.error.includes(`Recibida: ${sshFingerprint}`));
+    assert.equal(rejected.targets[0].fingerprint, fingerprint);
+    assert.equal(authentications, 0, 'La consulta y los rechazos preceden a la autenticación');
+    assert.deepEqual(memory.writes, []);
     const good = await defaultSftp();
     t.after(() => good.end());
     await good.connect(connectOptions(target, settings));
+    assert.ok(authentications > 0);
     const { manifest } = await bundle();
     const plan = await comparePackage(good, target, manifest);
     assert.equal(await uploadPackage(good, target, manifest, plan), manifest.files.length);

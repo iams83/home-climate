@@ -557,10 +557,16 @@ export function createDinahostingController({
       },
       30 * 60 * 1000,
     );
+    let fingerprintError;
     try {
-      await client.connect(connectOptions(t.public, t.credentials));
+      await client.connect(
+        connectOptions(t.public, t.credentials, (error) => {
+          fingerprintError = error;
+        }),
+      );
       return await operation(client, t.public);
     } catch (error) {
+      if (fingerprintError) throw fingerprintError;
       if (error instanceof LocalError) throw error;
       throw new LocalError(
         'La operación SFTP falló. Comprueba huella SSH, acceso, ruta, permisos y conexión. Mantén el sitio detenido si la operación no terminó.',

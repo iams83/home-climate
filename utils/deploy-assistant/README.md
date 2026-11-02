@@ -91,6 +91,8 @@ La contraseña separada se codifica como componente URL. Credenciales interpolad
 
 **Consultar huella SSH** obtiene la clave sin autenticar: contrastarla por un canal de confianza antes de guardarla. La conexión exige esa huella. Las credenciales no aparecen en comandos, logs ni snapshots.
 
+Si el servidor presenta una huella distinta durante una operación SFTP, el error muestra la huella esperada y la recibida. La conexión se rechaza antes de autenticar; la huella guardada no cambia. Contrasta la nueva con Dinahosting, actualiza `infrastructure.sftp.fingerprint` o la entrada del almacén que referencia y pulsa **Aplicar acceso SFTP** antes de revisar y retomar el plan. Los fallos sin discrepancia de huella conservan el mensaje general de SFTP.
+
 ## Secretos del runtime
 
 Local/Dinahosting exigen YAML y almacén guardados para generar. Primero comprueban variables resueltas y entradas necesarias no vacías; un fallo enumera nombres y no crea archivos/clave.

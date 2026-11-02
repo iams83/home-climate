@@ -1,6 +1,6 @@
 # Estado y próximos pasos
 
-Revisado el **25 de octubre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
+Revisado el **2 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
 
 ## Implementado
 
@@ -20,7 +20,7 @@ Base genérica integrada y verificada con Node **24.22.1** y npm **11.19.1**, si
 | Comprobación                 | dev                                                                | main                                                               |
 | ---------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
 | Frontera, TypeScript y build | Correctos                                                          | Correctos                                                          |
-| Aplicación y launcher        | 391 pruebas: 390 correctas, SQL externo omitido                    | 391 pruebas: 390 correctas, SQL externo omitido                    |
+| Aplicación y launcher        | 391 pruebas: 390 correctas, SQL externo omitido                    | 395 pruebas: 394 correctas, SQL externo omitido                    |
 | Infraestructura              | 12 correctas                                                       | 12 correctas                                                       |
 | Empaquetado                  | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable |
 | Síntesis CDK                 | Cuatro stacks                                                      | Cuatro stacks                                                      |
@@ -28,6 +28,8 @@ Base genérica integrada y verificada con Node **24.22.1** y npm **11.19.1**, si
 En dev, aplicación e infraestructura pasaron dentro de `check` y empaquetado mediante `test:release`; main completó `npm run check`. Se mantuvo una revisión explícita fija durante cada build/prueba. Ambas pruebas Lambda HTTP se ejecutaron y pasaron en la demo. Los enlaces locales de las guías también se comprueban.
 
 La cobertura incluye contrato de documentos y concurrencia simulada, sesiones, scopes, credenciales persistentes del producto, identidad de errores entre bundles, LAN HTTP/WS y CSRF, generaciones y tokens del CLI, recuperación SFTP/Passenger y comprobaciones previas AWS. SQLite/disco y sockets loopback se prueban en temporales. OIDC, DynamoDB, MySQL y consultas AWS usan transportes simulados; síntesis y pruebas no acreditan IAM efectivo, hosting ni hardware.
+
+El diagnóstico de cambio de huella SFTP muestra la esperada y la recibida sin modificar la configuración. Verificado con un servidor SSH real en loopback: rechazo antes de autenticar y sin escrituras, y conexión/copia con la huella correcta. Los errores de autenticación y red conservan el mensaje general sin revelar la causa interna. Esta comprobación no acredita la huella ni la conexión del hosting real.
 
 Existe aceptación previa de identidad, zona y toolkit CDK en la instalación configurada; no se ha repetido ni ampliado durante esta integración. La primera publicación AWS y la aceptación dev/main con servicios reales siguen pendientes. La evidencia anterior de Local/Dinahosting tampoco acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
