@@ -6,7 +6,7 @@ Los recursos con `provider: none` se omiten de foundation, catálogo y permisos;
 
 El destino usa Lambda Docker **linux/amd64**, frontend S3 privado/CloudFront, Secrets Manager y API `/api` bajo el mismo dominio. DynamoDB, el bucket S3 de ficheros y Cognito se crean si se habilitan en el perfil. Cada rama dev/main tiene plataforma, pipeline, imágenes y datos propios; cuenta/región, zona DNS y toolkit CDK se comparten. La evidencia de cada publicación está en [estado](../estado.md).
 
-Este checklist describe los comandos existentes. El [proceso diseñado para el launcher](../aws.md#diseño-del-proceso-aws-del-launcher), en implementación incremental, coordinará el aprovisionamiento de todos los recursos propios, incluidos ambos CodePipeline, y conservará la publicación automática desde dev/main. Añadirá [Desmantelamiento](../aws.md#desmantelamiento) por entorno, con inventario y elección entre conservar o eliminar datos; no hay todavía un comando de retirada del proyecto. Preparar los dos entornos no implica publicarlos simultáneamente. Se recomienda aceptar dev primero; para trabajar directamente en main, selecciona ese entorno y su rama remota. El launcher ya ejecuta validación de configuración, herramientas locales, identidad STS, Git/rama remota, DNS/bootstrap y revisión de pruebas/síntesis/diff con el perfil CLI/SSO seleccionado; los demás pasos siguen pendientes.
+Este checklist describe los comandos existentes. El [proceso diseñado para el launcher](../aws.md#diseño-del-proceso-aws-del-launcher), en implementación incremental, coordinará el aprovisionamiento de todos los recursos propios, incluidos ambos CodePipeline, y conservará la publicación automática desde dev/main. Añadirá [Desmantelamiento](../aws.md#desmantelamiento) por entorno, con inventario y elección entre conservar o eliminar datos; no hay todavía un comando de retirada del proyecto. Preparar los dos entornos no implica publicarlos simultáneamente. Se recomienda aceptar dev primero; para trabajar directamente en main, selecciona ese entorno y su rama remota. El launcher ya ejecuta validación de configuración, herramientas locales, identidad STS, Git/rama remota, DNS/bootstrap y revisión de pruebas/síntesis/diff con el perfil CLI/SSO seleccionado. También [crea o actualiza platform](../aws.md#crear-o-actualizar-la-plataforma) desde el ensamblado revisado tras confirmación y conserva su trabajo para consultarlo por ID. La coordinación posterior del pipeline y los secretos sigue pendiente.
 
 ## Preparación — una vez por proyecto/cuenta
 
@@ -38,7 +38,7 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 
 ## Primera publicación — primero dev
 
-- [ ] Con credenciales privadas y la configuración pública preparada, crear la plataforma:
+- [ ] En el launcher, empezar por **Comprobar Git y rama remota**, confirmar la continuación si hay cambios locales, completar la revisión y confirmar **Crear la plataforma**. La plataforma puede usar fuentes locales SHA-dirty aceptadas; el pipeline publica el commit remoto sin incluirlas. Consultar su estado hasta que CloudFormation termine correctamente; no repetir un envío por perder la respuesta. Para la vía manual, con credenciales privadas y la configuración pública preparada:
 
   ```powershell
   $env:WEB_TEMPLATE_ENVIRONMENT = 'dev'

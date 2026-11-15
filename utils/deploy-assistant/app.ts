@@ -123,10 +123,17 @@ const state = {
 let awsError = '';
 const awsSummaries = new Map<string, Record<string, string>>();
 const awsIdentities = new Map<string, Record<string, string>>();
-const awsSources = new Map<string, Record<string, string>>();
+const awsSources = new Map<string, Record<string, string | boolean>>();
 const awsPrerequisites = new Map<string, Record<string, string>>();
 type AwsReview = {
+  id: string;
+  project: string;
+  account: string;
+  region: string;
+  profile: string;
+  environment: string;
   revision: string;
+  workspaceRevision?: string;
   assembly: string;
   stacks: {
     name: string;
@@ -137,6 +144,34 @@ type AwsReview = {
   }[];
 };
 const awsReviews = new Map<string, AwsReview>();
+type AwsPlatformJob = {
+  id: string;
+  revision: string;
+  workspaceRevision?: string;
+  stack: string;
+  account: string;
+  region: string;
+  changeSet: string;
+  stackId?: string;
+  cloudFormationStatus: string;
+  status: 'running' | 'succeeded' | 'failed' | 'unknown';
+  message: string;
+  diagnostic?: { operation: string; code: string; exitCode?: number };
+  deploymentDiagnostic?: { operation: string; code: string; exitCode?: number };
+  eventDiagnostic?: { operation: string; code: string; exitCode?: number };
+  events?: { time: string; resource: string; type: string; status: string }[];
+  verifiedReview?: string;
+  verifiedRevision?: string;
+  verifiedAt?: string;
+};
+const awsPlatforms = new Map<string, AwsPlatformJob>();
+const awsPlatformAttempts = new Map<
+  string,
+  { review: string; status: 'rejected' | 'unknown'; message: string }
+>();
+let platformConfirmation: { key: string; review: string } | undefined;
+let platformTimer: ReturnType<typeof setTimeout> | undefined;
+let awsGitConfirmation: { key: string; index: number; review: string; skip: boolean } | undefined;
 const completed = new Map<string, Set<number>>();
 const skipped = new Map<string, Set<number>>();
 
@@ -284,14 +319,14 @@ function steps(): Step[] {
       ),
     ];
   return [
-    ...base,
     item(
       'repository',
       'Comprobar Git y rama remota',
-      'Exigir un checkout limpio y verificar que origin corresponde al repositorio del YAML y que HEAD coincide con la rama remota del entorno.',
+      'Comprobar el estado Git y pedir confirmación si hay cambios locales. Verificar que origin corresponde al repositorio del YAML y que HEAD coincide con la rama remota del entorno.',
       'Git remoto · rama y SHA esperados',
       true,
     ),
+    ...base,
     bootstrap,
     item(
       'review',
@@ -304,7 +339,8 @@ function steps(): Step[] {
       'platform',
       state.process === 'install' ? 'Crear la plataforma' : 'Revisar y actualizar la plataforma',
       'Crear o actualizar platform cuando corresponda. Esta operación modifica AWS y puede iniciar el pipeline.',
-      'npm run aws:platform',
+      'CDK deploy · plataforma del proyecto y entorno revisados',
+      true,
     ),
     item(
       'connection',
@@ -377,6 +413,7 @@ function showDeploymentView(view: View) {
     awsSources.clear();
     awsPrerequisites.clear();
     awsReviews.clear();
+    awsPlatformAttempts.clear();
     awsError = '';
     state.step = 0;
   }
@@ -393,12 +430,12 @@ function renderSidebar() {
   });
   return `<aside class="sidebar"><div class="sidebar-heading">DESPLIEGUES<button data-action="about" aria-label="Información del asistente">${icon('more')}</button></div>
     <nav class="destination-list" aria-label="Destinos de despliegue"><ul role="list">${destinations.join('')}</ul></nav>
-    <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Configuración, herramientas, identidad STS, Git, DNS, bootstrap y revisión de cambios reales. Aprovisionamiento AWS en desarrollo.' : 'Local y Dinahosting ejecutan pasos reales. AWS incorpora comprobaciones previas.'}</div></aside>`;
+    <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Configuración, herramientas, identidad STS, Git, DNS, bootstrap y revisión de cambios reales. Despliegue de plataforma disponible; seguimiento del pipeline en desarrollo.' : 'Local y Dinahosting ejecutan pasos reales. AWS incorpora comprobaciones previas.'}</div></aside>`;
 }
 function renderHeading() {
   const context = deploymentContext(),
     env = context?.environment || 'dev';
-  return `<div class="target-strip"><div class="target-identity">${icon('cloud')}<div><strong>AWS · ${escapeHtml(env)}</strong><code>Comprobaciones previas · aprovisionamiento en desarrollo</code></div></div><button class="button quiet" data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context?.branch || '…')} → ${escapeHtml(env)}</button></div>`;
+  return `<div class="target-strip"><div class="target-identity">${icon('cloud')}<div><strong>AWS · ${escapeHtml(env)}</strong><code>Comprobaciones previas y despliegue de plataforma</code></div></div><button class="button quiet" data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context?.branch || '…')} → ${escapeHtml(env)}</button></div>`;
 }
 function renderProcess() {
   const plan = steps();
@@ -415,11 +452,13 @@ function renderProcess() {
   const source = awsSources.get(runKey());
   const prerequisites = awsPrerequisites.get(runKey());
   const review = awsReviews.get(runKey());
+  const platform = awsPlatforms.get(runKey());
+  const platformAttempt = awsPlatformAttempts.get(runKey());
   return `<div class="overview"><div class="overview-cell"><div class="meta-label">Rama y entorno</div><div class="meta-value">${escapeHtml(context?.branch || '…')} → ${escapeHtml(context?.environment || '…')}</div></div><div class="overview-cell"><div class="meta-label">Cuenta y región configuradas</div><div class="meta-value">${summary ? escapeHtml(summary.account + ' · ' + summary.region) : 'Pendientes de validar'}</div></div><div class="overview-cell"><div class="meta-label">Identidad AWS</div><div class="meta-value">${identity ? escapeHtml(identity.account + ' · perfil ' + identity.profile) : 'Pendiente de comprobar con STS'}</div></div></div>
     <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${plan.length} pasos</span></h2><div class="segmented" aria-label="Proceso">${(['install', 'update', 'test', 'remove'] as Process[]).map((p) => `<button data-process="${p}" aria-pressed="${state.process === p}" class="${state.process === p ? 'active' : ''}" ${state.running ? 'disabled' : ''}>${processLabels[p]}</button>`).join('')}</div></div>
-    <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>IMPLEMENTACIÓN POR PASOS</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${omitted().has(i) ? 'skipped' : completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${omitted().has(i) ? icon('chevron') : completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escapeHtml(s.title)}</strong><small>${omitted().has(i) ? 'Omitido por el usuario' : completedSteps.has(i) ? 'Comprobado' : s.implemented ? 'Disponible · comprobación real' : 'Pendiente de implementación'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Pasos comprobados u omitidos</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Pasos comprobados u omitidos"></progress><p>Las omisiones no acreditan la operación.</p></div></section>
+    <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>IMPLEMENTACIÓN POR PASOS</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${omitted().has(i) ? 'skipped' : completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${omitted().has(i) ? icon('chevron') : completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escapeHtml(s.title)}</strong><small>${omitted().has(i) ? 'Omitido por el usuario' : completedSteps.has(i) ? 'Comprobado' : s.implemented ? (s.id === 'platform' ? 'Disponible · modifica AWS' : 'Disponible · comprobación real') : 'Pendiente de implementación'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Pasos comprobados u omitidos</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Pasos comprobados u omitidos"></progress><p>Las omisiones no acreditan la operación.</p></div></section>
     <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${pending ? 'warn' : 'accent'}">${pending ? 'PENDIENTE' : 'DISPONIBLE'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(state.step + 1).padStart(2, '0')} / ${String(plan.length).padStart(2, '0')}</div><h2>${escapeHtml(current.title)}</h2><p class="detail-description">${escapeHtml(current.description)}</p>${renderStepOperations(current.operations, escapeHtml, pending ? 'Operación prevista, pendiente de implementación.' : undefined)}
-    <div class="command-block"><div class="command-label"><span>Operación</span><span>${pending ? 'PENDIENTE DE IMPLEMENTACIÓN' : 'COMPROBACIÓN REAL'}</span></div><code>${escapeHtml(current.command)}</code></div>
+    <div class="command-block"><div class="command-label"><span>Operación</span><span>${pending ? 'PENDIENTE DE IMPLEMENTACIÓN' : current.id === 'platform' ? 'MODIFICA AWS' : 'COMPROBACIÓN REAL'}</span></div><code>${escapeHtml(current.command)}</code></div>
     ${
       current.id === 'configuration' && summary
         ? `<dl>${Object.entries(summary)
@@ -437,22 +476,22 @@ function renderProcess() {
               ? `<dl>${Object.entries(identity)
                   .map(
                     ([label, value]) =>
-                      `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`,
+                      `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(String(value))}</code></dd>`,
                   )
                   .join('')}</dl>`
               : ''
           }`
         : ''
     }
-    ${awsError ? `<div class="notice production" role="alert">${escapeHtml(awsError)}</div>` : ''}
+    ${awsError && !(current.id === 'platform' && platformAttempt) ? `<div class="notice production" role="alert">${escapeHtml(awsError)}</div>` : ''}
     ${
       current.id === 'repository'
-        ? `<p class="notice">Comprueba origin y la rama ${escapeHtml(context?.environment || '')} con Git. El checkout debe estar limpio y el SHA remoto debe coincidir con HEAD. El acceso Git es independiente de la conexión GitHub de AWS.</p>${
+        ? `<p class="notice">Comprueba origin y la rama ${escapeHtml(context?.environment || '')} con Git. Si hay cambios locales, confirma la continuación. El SHA remoto debe coincidir con HEAD. El acceso Git es independiente de la conexión GitHub de AWS.</p>${
             source
               ? `<dl>${Object.entries(source)
                   .map(
                     ([label, value]) =>
-                      `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`,
+                      `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(String(value))}</code></dd>`,
                   )
                   .join('')}</dl>`
               : ''
@@ -473,13 +512,34 @@ function renderProcess() {
           }`
         : ''
     }
-    ${current.id === 'review' ? `<p class="notice">Ejecuta las suites completas, sintetiza los cuatro stacks y compara sus plantillas con AWS. Puede tardar varios minutos. Los valores de propiedades quedan fuera del resumen. No crea change sets ni despliega; application puede ser provisional hasta disponer de catálogo y certificado reales.</p>${review ? `<p>Revisión: <code>${escapeHtml(review.revision)}</code></p><p>Ensamblado local: <code>${escapeHtml(review.assembly)}</code></p>${review.stacks.map((stack) => `<section><h3>${escapeHtml(stack.name)}</h3><p>${escapeHtml(stack.region)} · ${stack.changed ? 'Con cambios' : 'Sin cambios'}${stack.tentative ? ' · Provisional: catálogo o certificado pendiente' : ''}</p>${stack.resources.length ? `<ul>${stack.resources.map((resource) => `<li><code>${escapeHtml(resource.action)} ${escapeHtml(resource.type)} ${escapeHtml(resource.id)}</code></li>`).join('')}</ul>` : stack.changed ? '<p>Cambios en parámetros, salidas u otras secciones de la plantilla.</p>' : ''}</section>`).join('')}` : ''}` : ''}
-    <div class="notice">${pending ? 'Este paso todavía no se ejecuta. Puedes consultar el recorrido o saltarlo para explorar los siguientes; saltar no crea recursos ni confirma resultados.' : earlierPending ? 'Completa u omite los pasos anteriores para continuar.' : checked ? 'Comprobación terminada correctamente.' : 'Ejecuta la comprobación para obtener un resultado real.'}</div>
-    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${state.running ? 'disabled' : ''}>Ir al siguiente paso</button>` : ''}<button class="button primary" data-action="run" ${state.running || earlierPending || pending ? 'disabled' : ''}>${state.running ? 'Comprobando…' : pending ? 'Pendiente de implementación' : checked ? 'Repetir comprobación' : 'Ejecutar comprobación'}</button><button class="button quiet" data-action="skip" ${state.running || omitted().has(state.step) ? 'disabled' : ''}>Saltar paso</button><button class="button quiet" data-view="config">Configuración</button></div><div class="workflow-note">Configuración, herramientas, identidad STS, Git, DNS, bootstrap y revisión de cambios tienen comprobaciones reales. Los siguientes pasos se irán habilitando; todavía no se modifica AWS.</div></div></section></div>`;
+    ${current.id === 'review' ? `<p class="notice">Ejecuta las suites completas, sintetiza los cuatro stacks y compara sus plantillas con AWS. Puede tardar varios minutos. Los valores de propiedades quedan fuera del resumen. No crea change sets ni despliega; application puede ser provisional hasta disponer de catálogo y certificado reales.</p>${review ? `<p>Revisión: <code>${escapeHtml(review.workspaceRevision || review.revision)}</code></p><p>Ensamblado local: <code>${escapeHtml(review.assembly)}</code></p>${review.stacks.map((stack) => `<section><h3>${escapeHtml(stack.name)}</h3><p>${escapeHtml(stack.region)} · ${stack.changed ? 'Con cambios' : 'Sin cambios'}${stack.tentative ? (review.workspaceRevision ? ' · Provisional: cambios locales confirmados' : ' · Provisional: catálogo o certificado pendiente') : ''}</p>${stack.resources.length ? `<ul>${stack.resources.map((resource) => `<li><code>${escapeHtml(resource.action)} ${escapeHtml(resource.type)} ${escapeHtml(resource.id)}</code></li>`).join('')}</ul>` : stack.changed ? '<p>Cambios en parámetros, salidas u otras secciones de la plantilla.</p>' : ''}</section>`).join('')}` : ''}` : ''}
+    ${
+      current.id === 'platform'
+        ? `<p class="notice">Despliega solo la plataforma de la revisión confirmada. Puede iniciar CodePipeline. Cerrar la página no cancela AWS; consulta el estado antes de repetir una operación.</p>${platformAttempt ? `<div class="notice production" role="alert"><strong>${platformAttempt.status === 'rejected' ? 'Nuevo despliegue no iniciado: falló una comprobación previa.' : 'No se ha confirmado el envío del intento actual.'}</strong><p>${escapeHtml(platformAttempt.message)}</p><p>Revisión del intento: <code>${escapeHtml(platformAttempt.review)}</code></p></div>` : ''}${
+            platform
+              ? `${review && platform.id !== review.id && platform.verifiedReview !== review.id ? '<h3>Último trabajo registrado · revisión anterior</h3>' : '<h3>Resultado de la plataforma</h3>'}<dl><dt>Trabajo</dt><dd><code>${escapeHtml(platform.id)}</code></dd><dt>Stack</dt><dd><code>${escapeHtml(platform.stack)}</code></dd><dt>CloudFormation</dt><dd>${escapeHtml(platform.cloudFormationStatus)}</dd><dt>Change set</dt><dd><code>${escapeHtml(platform.changeSet)}</code></dd><dt>Revisión desplegada</dt><dd><code>${escapeHtml(platform.workspaceRevision || platform.revision)}</code></dd>${platform.verifiedRevision ? `<dt>Última revisión verificada sin cambios</dt><dd><code>${escapeHtml(platform.verifiedRevision)}</code></dd>` : ''}</dl><p class="notice" role="status">${escapeHtml(platform.message)}</p>${[
+                  platform.diagnostic,
+                  platform.deploymentDiagnostic,
+                  platform.eventDiagnostic,
+                ]
+                  .filter(Boolean)
+                  .map(
+                    (diagnostic) =>
+                      `<p class="notice production">${escapeHtml(diagnostic!.operation)}: ${escapeHtml(diagnostic!.code)}${diagnostic!.exitCode !== undefined ? ` · código de salida ${diagnostic!.exitCode}` : ''}</p>`,
+                  )
+                  .join(
+                    '',
+                  )}${platform.events?.length ? `<h3>Eventos recientes de CloudFormation</h3><ul>${platform.events.map((event) => `<li><code>${escapeHtml(new Date(event.time).toLocaleTimeString('es-ES'))} · ${escapeHtml(event.resource)} · ${escapeHtml(event.status)}</code></li>`).join('')}</ul>` : ''}`
+              : ''
+          }<button class="button quiet" data-action="platform-state">Consultar estado de plataforma</button>`
+        : ''
+    }
+    <div class="notice">${pending ? 'Este paso todavía no se ejecuta. Puedes consultar el recorrido o saltarlo para explorar los siguientes; saltar no crea recursos ni confirma resultados.' : earlierPending ? 'Completa u omite los pasos anteriores para continuar.' : checked ? 'Operación terminada correctamente.' : current.id === 'platform' ? 'Requiere una revisión vigente y confirmación de los cambios.' : 'Ejecuta la comprobación para obtener un resultado real.'}</div>
+    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${state.running ? 'disabled' : ''}>Ir al siguiente paso</button>` : ''}<button class="button primary" data-action="run" ${state.running || earlierPending || pending ? 'disabled' : ''}>${state.running ? (current.id === 'platform' ? 'Desplegando…' : 'Comprobando…') : pending ? 'Pendiente de implementación' : current.id === 'platform' ? 'Revisar y desplegar plataforma' : checked ? 'Repetir comprobación' : 'Ejecutar comprobación'}</button><button class="button quiet" data-action="skip" ${state.running || omitted().has(state.step) ? 'disabled' : ''}>Saltar paso</button><button class="button quiet" data-view="config">Configuración</button></div><div class="workflow-note">Configuración, herramientas, identidad STS, Git, DNS, bootstrap y revisión de cambios tienen comprobaciones reales. El despliegue de plataforma modifica AWS tras confirmar la revisión. El seguimiento del pipeline y los secretos sigue pendiente.</div></div></section></div>`;
 }
 function renderConfig() {
   return (
-    '<p class="notice">Cuenta, región, DNS y repositorio se definen en YAML. Proceso comprueba configuración, herramientas, identidad STS, Git, zona DNS y bootstrap CDK. Selecciona el perfil CLI/SSO en Selección y acceso. El aprovisionamiento está pendiente de implementación.</p>' +
+    '<p class="notice">Cuenta, región, DNS y repositorio se definen en YAML. Proceso comprueba configuración, herramientas, identidad STS, Git, zona DNS y bootstrap CDK. Selecciona el perfil CLI/SSO en Selección y acceso. Crear o actualizar la plataforma está disponible tras revisar y confirmar los cambios; los pasos posteriores del pipeline siguen pendientes.</p>' +
     renderRuntimeConfiguration('aws') +
     renderDeploymentConfiguration('aws')
   );
@@ -687,10 +747,29 @@ function invalidateAwsFrom(index: number) {
   if (index <= steps().findIndex((step) => step.id === 'repository')) awsSources.delete(runKey());
   if (index <= steps().findIndex((step) => step.id === 'bootstrap'))
     awsPrerequisites.delete(runKey());
-  if (index <= steps().findIndex((step) => step.id === 'review')) awsReviews.delete(runKey());
+  if (index <= steps().findIndex((step) => step.id === 'review')) {
+    awsReviews.delete(runKey());
+    awsPlatformAttempts.delete(runKey());
+  }
   awsError = '';
 }
-async function runAwsStep() {
+function confirmAwsGit(result: { code?: string; review?: string; error?: string }, skip = false) {
+  if (
+    steps()[state.step]?.id !== 'repository' ||
+    result.code !== 'GIT_CONFIRMATION_REQUIRED' ||
+    !result.review ||
+    !/^[a-f0-9]{64}$/.test(result.review)
+  )
+    return false;
+  awsGitConfirmation = { key: runKey(), index: state.step, review: result.review, skip };
+  showDialog(
+    'Continuar con cambios en Git',
+    `<p>${escapeHtml(result.error || 'Git tiene cambios. La versión que se va a desplegar podría no ser trazable. ¿Quieres continuar?')}</p><p>CodePipeline publicará el commit de la rama remota, sin incluir los cambios locales.</p>`,
+    '<button class="button quiet" data-close>Cancelar</button><button class="button primary" data-action="confirm-aws-git">Continuar con estos cambios</button>',
+  );
+  return true;
+}
+async function runAwsStep(gitProof: Record<string, string> = {}) {
   if (state.destination !== 'aws' || state.running) return;
   const plan = steps(),
     current = plan[state.step];
@@ -705,6 +784,34 @@ async function runAwsStep() {
   }
   const index = state.step;
   if (plan.some((_, i) => i < index && !done().has(i))) return;
+  if (current.id === 'platform') {
+    const key = runKey();
+    const job = await refreshAwsPlatform();
+    if (key !== runKey() || state.destination !== 'aws') return;
+    if (job && ['running', 'unknown'].includes(job.status)) return;
+    const review = awsReviews.get(runKey());
+    if (!review) {
+      toast(
+        'Ejecuta Revisar pruebas, síntesis y cambios antes de desplegar; saltarlo no autoriza cambios.',
+      );
+      return;
+    }
+    if (job?.id === review.id || job?.verifiedReview === review.id) return;
+    const attempt = awsPlatformAttempts.get(key);
+    if (attempt?.review === review.id && attempt.status === 'unknown') {
+      toast(
+        'El envío anterior no está resuelto. Consulta su estado antes de iniciar otro intento.',
+      );
+      return;
+    }
+    platformConfirmation = { key: runKey(), review: review.id };
+    showDialog(
+      'Desplegar la plataforma AWS',
+      `<p>Cuenta <strong>${escapeHtml(review.account)}</strong> · ${escapeHtml(review.region)} · ${escapeHtml(review.environment)} · perfil ${escapeHtml(review.profile)}.</p><p>Proyecto: <code>${escapeHtml(review.project)}</code><br />Revisión: <code>${escapeHtml(review.workspaceRevision || review.revision)}</code></p>${review.workspaceRevision ? '<p>Se han aceptado cambios locales. CodePipeline publicará el commit remoto, sin incluirlos.</p>' : ''}<p>Se creará o actualizará solo la plataforma revisada, incluidos sus roles y pipeline. Puede iniciar una publicación. Los recursos compartidos de DNS y bootstrap no se modifican.</p>`,
+      '<button class="button quiet" data-close>Cancelar</button><button class="button primary" data-action="confirm-platform">Confirmar despliegue</button>',
+    );
+    return;
+  }
   const key = runKey(),
     id = ++executionId;
   invalidateAwsFrom(index);
@@ -718,11 +825,14 @@ async function runAwsStep() {
     const response = await fetch('/api/aws/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
-      body: JSON.stringify({ context: context.context, step: current.id }),
+      body: JSON.stringify({ context: context.context, step: current.id, ...gitProof }),
     });
     const result = await response.json();
     if (id !== executionId || key !== runKey()) return;
-    if (!response.ok) throw new Error(result.error || 'La comprobación AWS ha fallado.');
+    if (!response.ok) {
+      if (confirmAwsGit(result)) return;
+      throw new Error(result.error || 'La comprobación AWS ha fallado.');
+    }
     if (result.context !== context.context || result.environment !== context.environment)
       throw new Error('Cambió el contexto de la comprobación. Vuelve a ejecutarla.');
     if (result.summary) awsSummaries.set(key, result.summary);
@@ -753,12 +863,196 @@ async function runAwsStep() {
     }
   }
 }
-async function skipScenarioStep() {
+async function refreshAwsPlatform(): Promise<AwsPlatformJob | null | undefined> {
+  const key = runKey(),
+    context = deploymentContext();
+  if (state.destination !== 'aws' || !context?.context) return;
+  try {
+    const response = await fetch(
+      '/api/aws/platform/state?context=' + encodeURIComponent(context.context),
+      {
+        cache: 'no-store',
+        headers: { 'X-CSRF-Token': context.csrf },
+      },
+    );
+    const result = await response.json();
+    if (key !== runKey()) return;
+    if (!response.ok) throw new Error(result.error || 'No se pudo consultar la plataforma.');
+    if (result.context !== context.context || result.environment !== context.environment)
+      throw new Error('Cambió el contexto. Vuelve a consultar el estado de plataforma.');
+    const job: AwsPlatformJob | null = result.job;
+    if (job) {
+      const previous = awsPlatforms.get(key);
+      awsPlatforms.set(key, job);
+      const reviewId = awsReviews.get(key)?.id;
+      const matchesReview = Boolean(
+        reviewId && (reviewId === job.id || reviewId === job.verifiedReview),
+      );
+      if (matchesReview) awsPlatformAttempts.delete(key);
+      if (!awsPlatformAttempts.has(key)) awsError = '';
+      if (
+        previous?.status !== job.status ||
+        previous?.message !== job.message ||
+        previous?.cloudFormationStatus !== job.cloudFormationStatus
+      )
+        addLog(
+          `CloudFormation ${job.cloudFormationStatus}: ${job.message}`,
+          job.status === 'succeeded' ? 'success' : job.status === 'running' ? '' : 'warn',
+        );
+      for (const field of ['diagnostic', 'deploymentDiagnostic', 'eventDiagnostic'] as const) {
+        const diagnostic = job[field];
+        if (diagnostic && JSON.stringify(diagnostic) !== JSON.stringify(previous?.[field]))
+          addLog(
+            `${diagnostic.operation}: ${diagnostic.code}${diagnostic.exitCode !== undefined ? ' · código de salida ' + diagnostic.exitCode : ''}`,
+            'warn',
+          );
+      }
+      const knownEvents = new Set(previous?.events?.map((entry) => JSON.stringify(entry)));
+      for (const event of [...(job.events || [])].reverse())
+        if (!knownEvents.has(JSON.stringify(event)))
+          addLog(
+            `${new Date(event.time).toLocaleTimeString('es-ES')} · ${event.resource} · ${event.type} · ${event.status}`,
+            /FAILED|ROLLBACK/.test(event.status) ? 'warn' : '',
+          );
+      if (job.status === 'succeeded' && matchesReview) {
+        const index = steps().findIndex((step) => step.id === 'platform');
+        done().add(index);
+        omitted().delete(index);
+      }
+      state.running = job.status === 'running';
+      clearTimeout(platformTimer);
+      if (job.status === 'running')
+        platformTimer = setTimeout(() => {
+          if (key === runKey()) void refreshAwsPlatform();
+        }, 3000);
+    }
+    render();
+    return job;
+  } catch (cause) {
+    if (key === runKey()) {
+      state.running = false;
+      awsError =
+        cause instanceof Error
+          ? cause.message
+          : 'No se pudo consultar AWS. Consulta el estado antes de repetir.';
+      render();
+    }
+    // A failed state query never authorizes a fresh deployment.
+    return { status: 'unknown' } as AwsPlatformJob;
+  }
+}
+async function deployAwsPlatform() {
+  const confirmation = platformConfirmation,
+    context = deploymentContext();
+  platformConfirmation = undefined;
+  modal.close();
+  if (
+    !confirmation ||
+    confirmation.key !== runKey() ||
+    !context ||
+    state.running ||
+    hasUnsavedConfiguration() ||
+    awsReviews.get(runKey())?.id !== confirmation.review
+  )
+    return;
+  const key = runKey();
+  state.running = true;
+  awsError = '';
+  render();
+  try {
+    const response = await fetch('/api/aws/platform', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
+      body: JSON.stringify({
+        context: context.context,
+        review: confirmation.review,
+        confirmation: 'confirmed',
+      }),
+    });
+    const result = await response.json();
+    if (key !== runKey()) return;
+    if (!response.ok)
+      throw Object.assign(
+        new Error(
+          result.error || 'No se pudo iniciar la plataforma. Consulta su estado antes de repetir.',
+        ),
+        { operationStarted: result.operationStarted },
+      );
+    if (result.context !== context.context || result.environment !== context.environment)
+      throw new Error('Cambió el contexto. Consulta el estado de plataforma.');
+    awsPlatforms.set(key, result.job);
+    awsPlatformAttempts.delete(key);
+    await refreshAwsPlatform();
+  } catch (cause) {
+    if (key === runKey()) {
+      state.running = false;
+      awsError =
+        cause instanceof Error
+          ? cause.message
+          : 'Se perdió la respuesta. Consulta el estado antes de repetir.';
+      awsPlatformAttempts.set(key, {
+        review: confirmation.review,
+        status:
+          cause &&
+          typeof cause === 'object' &&
+          'operationStarted' in cause &&
+          cause.operationStarted === false
+            ? 'rejected'
+            : 'unknown',
+        message: awsError,
+      });
+      addLog(`Intento de plataforma ${confirmation.review}: ${awsError}`, 'warn');
+      render();
+    }
+  }
+}
+async function skipScenarioStep(gitProof: Record<string, string> = {}) {
   if (state.destination !== 'aws' || state.running) return;
   const plan = steps(),
     current = plan[state.step];
   if (!current) return;
   invalidateAwsFrom(state.step);
+  if (current.id === 'repository') {
+    const key = runKey(),
+      id = ++executionId;
+    state.running = true;
+    render();
+    try {
+      await refreshDeployment();
+      const context = deploymentContext();
+      if (key !== runKey() || id !== executionId || !context) return;
+      const response = await fetch('/api/aws/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
+        body: JSON.stringify({
+          context: context.context,
+          step: 'repository',
+          skip: 'true',
+          ...gitProof,
+        }),
+      });
+      const result = await response.json();
+      if (key !== runKey() || id !== executionId) return;
+      if (!response.ok) {
+        if (confirmAwsGit(result, true)) return;
+        throw new Error(
+          result.error || 'No se pudo comprobar Git antes de omitir la consulta remota.',
+        );
+      }
+      if (result.context !== context.context || result.environment !== context.environment)
+        throw new Error('Cambió el contexto Git. Repite la comprobación.');
+      for (const message of result.messages || []) addLog(message, 'warn');
+    } catch (cause) {
+      awsError = cause instanceof Error ? cause.message : 'No se pudo comprobar Git.';
+      addLog(awsError, 'warn');
+      return;
+    } finally {
+      if (id === executionId) {
+        state.running = false;
+        render();
+      }
+    }
+  }
   done().add(state.step);
   omitted().add(state.step);
   const context = `${labels[state.destination]} / ${target().name}`;
@@ -767,6 +1061,7 @@ async function skipScenarioStep() {
     step: current.title,
     time: new Date().toLocaleTimeString('es-ES'),
     skipped: true,
+    real: current.id === 'repository',
   });
   addLog(`«${current.title}»: omitido por el usuario. La operación no se ha ejecutado.`, 'warn');
   if (state.step < plan.length - 1) state.step++;
@@ -840,6 +1135,23 @@ document.addEventListener('click', async (event) => {
     return;
   }
   switch (d.action) {
+    case 'confirm-aws-git': {
+      const confirmation = awsGitConfirmation;
+      awsGitConfirmation = undefined;
+      modal.close();
+      if (!confirmation || confirmation.key !== runKey() || confirmation.index !== state.step)
+        break;
+      const proof = { confirmation: 'confirmed', review: confirmation.review };
+      if (confirmation.skip) await skipScenarioStep(proof);
+      else await runAwsStep(proof);
+      break;
+    }
+    case 'confirm-platform':
+      await deployAwsPlatform();
+      break;
+    case 'platform-state':
+      await refreshAwsPlatform();
+      break;
     case 'run':
       await runAwsStep();
       break;
@@ -875,6 +1187,7 @@ document.addEventListener('click', async (event) => {
       awsSources.clear();
       awsPrerequisites.clear();
       awsReviews.clear();
+      awsPlatformAttempts.clear();
       awsError = '';
       addLog('Comprobaciones reiniciadas.', 'accent');
       render();
@@ -932,6 +1245,7 @@ setupDeployment({
     awsSources.clear();
     awsPrerequisites.clear();
     awsReviews.clear();
+    awsPlatformAttempts.clear();
     awsError = '';
     executionId++;
     state.running = false;

@@ -20,6 +20,13 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   let holdCheck = false,
     failCheck = false,
     releaseCheck;
+  let platformJob = null,
+    platformComplete = false;
+  const platformRequests = [];
+  let reviewId = '11111111-2222-3333-4444-555555555555',
+    platformFailure = '';
+  let gitConsent = '',
+    gitReview = 'b'.repeat(64);
   const context = {
     branch: 'dev',
     environment: 'dev',
@@ -80,10 +87,71 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
     },
     clearTimeout() {},
     fetch: async (url, options) => {
+      if (url.startsWith('/api/aws/platform/state?')) {
+        if (platformJob && platformComplete)
+          platformJob = {
+            ...platformJob,
+            status: 'succeeded',
+            cloudFormationStatus: 'CREATE_COMPLETE',
+            message: 'Plataforma verificada.',
+            diagnostic: undefined,
+          };
+        return {
+          ok: true,
+          json: async () => ({
+            job: platformJob,
+            context: context.context,
+            environment: context.environment,
+          }),
+        };
+      }
+      if (url === '/api/aws/platform') {
+        const body = JSON.parse(options.body);
+        platformRequests.push(body);
+        if (platformFailure === 'network') throw new Error('Se perdió la respuesta del envío.');
+        if (platformFailure)
+          return {
+            ok: false,
+            json: async () => ({ error: platformFailure, operationStarted: false }),
+          };
+        assert.equal(body.confirmation, 'confirmed');
+        platformJob = {
+          id: body.review,
+          revision: 'a'.repeat(40),
+          stack: 'fixture-dev-platform',
+          account: '111122223333',
+          region: 'eu-west-1',
+          changeSet: 'fixture-change-set',
+          status: 'running',
+          cloudFormationStatus: 'CREATE_IN_PROGRESS',
+          message: 'Creando plataforma.',
+        };
+        return {
+          ok: true,
+          json: async () => ({
+            job: platformJob,
+            context: context.context,
+            environment: context.environment,
+          }),
+        };
+      }
       if (url === '/api/aws/check') {
         const body = JSON.parse(options.body);
         checks.push(body);
         const original = { context: context.context, environment: context.environment };
+        if (body.step === 'repository' && context.dirty) {
+          if (body.confirmation === 'confirmed' && body.review === gitReview)
+            gitConsent = gitReview;
+          if (gitConsent !== gitReview)
+            return {
+              ok: false,
+              json: async () => ({
+                code: 'GIT_CONFIRMATION_REQUIRED',
+                review: gitReview,
+                error: 'Git tiene cambios. La versión podría no ser trazable. ¿Quieres continuar?',
+              }),
+            };
+        }
         if (holdCheck)
           await new Promise((done) => {
             releaseCheck = done;
@@ -105,13 +173,16 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
                         },
                       }
                     : {}),
-                  ...(body.step === 'repository'
+                  ...(body.step === 'repository' && body.skip !== 'true'
                     ? {
                         source: {
                           repository: 'fixture-owner/fixture-repository',
                           branch: context.environment,
                           revision: 'a'.repeat(40),
                           localBranch: context.branch,
+                          ...(context.dirty
+                            ? { dirty: true, workspaceRevision: 'a'.repeat(40) + '-dirty' }
+                            : {}),
                         },
                       }
                     : {}),
@@ -127,6 +198,12 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
                   ...(body.step === 'review'
                     ? {
                         review: {
+                          id: reviewId,
+                          project: 'fixture',
+                          account: '111122223333',
+                          region: 'eu-west-1',
+                          profile: 'fixture-sso',
+                          environment: context.environment,
                           revision: 'a'.repeat(40),
                           assembly: '.generated/dev/aws/review-fixture',
                           stacks: [
@@ -178,16 +255,20 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
     await click({ destination: 'aws', view: 'process' });
   }
   await click({ process: 'install' });
-  await click({ step: '3' });
+  await click({ step: '0' });
   await click({ action: 'run' });
   assert.equal(checks.at(-1).step, 'repository');
-  await click({ step: '3' });
+  await click({ step: '0' });
   assert.ok(app.innerHTML.includes('<dd><code>' + 'a'.repeat(40)));
   failCheck = true;
   await click({ action: 'run' });
   assert.ok(!app.innerHTML.includes('<dd><code>' + 'a'.repeat(40)));
   failCheck = false;
   await click({ action: 'run' });
+  for (const step of ['1', '2', '3']) {
+    await click({ step });
+    await click({ action: 'skip' });
+  }
   await click({ step: '4' });
   await click({ action: 'skip' });
   await click({ action: 'run' });
@@ -200,6 +281,110 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   assert.doesNotMatch(app.innerHTML, /FixtureBucket/);
   failCheck = false;
   await click({ action: 'run' });
+  await click({ step: '6' });
+  await click({ action: 'run' });
+  assert.equal(modal.open, true);
+  assert.match(modal.innerHTML, /Confirmar despliegue/);
+  assert.match(modal.innerHTML, /111122223333/);
+  assert.equal(platformRequests.length, 0, 'Mostrar el plan no modifica AWS');
+  await click({ close: '' });
+  assert.equal(platformRequests.length, 0, 'Cancelar no modifica AWS');
+  await click({ action: 'run' });
+  await click({ action: 'confirm-platform' });
+  assert.equal(platformRequests.length, 1);
+  assert.match(app.innerHTML, /CREATE_IN_PROGRESS/);
+  assert.match(app.innerHTML, /Creando plataforma/);
+  platformJob = {
+    ...platformJob,
+    cloudFormationStatus: 'UPDATE_IN_PROGRESS',
+    events: [
+      {
+        time: '2026-11-02T22:35:40.000Z',
+        resource: 'ArtifactsBucket',
+        type: 'AWS::S3::Bucket',
+        status: 'CREATE_COMPLETE',
+      },
+    ],
+  };
+  await click({ action: 'platform-state' });
+  assert.match(
+    app.innerHTML,
+    /CloudFormation UPDATE_IN_PROGRESS:/,
+    'Registra cambios sin esperar a que cambie el estado global del trabajo',
+  );
+  assert.match(app.innerHTML, /Eventos recientes de CloudFormation/);
+  assert.match(app.innerHTML, /ArtifactsBucket/);
+  platformJob = {
+    ...platformJob,
+    status: 'unknown',
+    cloudFormationStatus: 'CREATE_COMPLETE',
+    message: 'La creación terminó; falta verificar la plantilla.',
+    diagnostic: { operation: 'GetTemplate', code: 'TIMEOUT' },
+  };
+  await click({ action: 'platform-state' });
+  assert.match(app.innerHTML, /GetTemplate: TIMEOUT/);
+  assert.match(app.innerHTML, /terminó; falta verificar/);
+  assert.equal(platformRequests.length, 1, 'Una verificación fallida no repite el despliegue');
+  platformComplete = true;
+  const poll = timers.findLast((timer) => timer.delay === 3000);
+  await poll.fn();
+  await new Promise(setImmediate);
+  assert.match(app.innerHTML, /CREATE_COMPLETE/);
+  await click({ action: 'run' });
+  assert.equal(platformRequests.length, 1, 'Consultar el mismo trabajo no vuelve a desplegar');
+  reviewId = '22222222-3333-4444-5555-666666666666';
+  await click({ step: '5' });
+  await click({ action: 'run' });
+  await click({ step: '6' });
+  await click({ action: 'run' });
+  platformFailure = 'No se pudo consultar bootstrap CDK en eu-west-1.';
+  await click({ action: 'confirm-platform' });
+  assert.match(app.innerHTML, /Nuevo despliegue no iniciado/);
+  assert.match(app.innerHTML, /Último trabajo registrado · revisión anterior/);
+  assert.equal(
+    (app.innerHTML.match(/role="alert"/g) || []).length,
+    1,
+    'El error del intento actual se muestra una sola vez',
+  );
+  await click({ action: 'platform-state' });
+  assert.match(
+    app.innerHTML,
+    /Nuevo despliegue no iniciado/,
+    'Consultar el resultado anterior no borra el error del intento nuevo',
+  );
+  platformFailure = '';
+  platformJob = {
+    ...platformJob,
+    verifiedReview: reviewId,
+    verifiedRevision: 'a'.repeat(40),
+    message: 'La plataforma existente coincide con la revisión actual.',
+  };
+  await click({ action: 'platform-state' });
+  assert.doesNotMatch(app.innerHTML, /role="alert"/);
+  assert.doesNotMatch(app.innerHTML, /Último trabajo registrado · revisión anterior/);
+  await click({ action: 'run' });
+  assert.equal(
+    platformRequests.length,
+    2,
+    'Una revisión reconocida sin cambios no vuelve a enviar CDK',
+  );
+  reviewId = '33333333-4444-5555-6666-777777777777';
+  await click({ step: '5' });
+  await click({ action: 'run' });
+  await click({ step: '6' });
+  await click({ action: 'run' });
+  platformFailure = 'network';
+  await click({ action: 'confirm-platform' });
+  assert.match(app.innerHTML, /No se ha confirmado el envío del intento actual/);
+  await click({ action: 'run' });
+  assert.equal(
+    platformRequests.length,
+    3,
+    'Una respuesta perdida no autoriza reenviar al consultar un trabajo anterior',
+  );
+  assert.equal(modal.open, false);
+  platformFailure = '';
+  await click({ step: '5' });
   await click({ action: 'skip' });
   await click({ step: '5' });
   assert.doesNotMatch(app.innerHTML, /FixtureBucket/);
@@ -275,16 +460,32 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   context.dirty = true;
   context.context = 'dirty-context';
   await click({ process: 'install' });
-  for (const step of ['0', '1', '2']) {
-    await click({ step });
-    await click({ action: 'skip' });
-  }
-  await click({ step: '3' });
-  failCheck = true;
   await click({ action: 'run' });
   assert.equal(checks.at(-1).step, 'repository');
-  assert.equal(modal.open, false, 'Git sucio no ofrece consentimiento para una publicación AWS');
-  assert.match(app.innerHTML, /role="alert"/);
+  assert.equal(modal.open, true, 'Git es el primer paso y ofrece continuar con cambios');
+  assert.match(modal.innerHTML, /podría no ser trazable/);
+  const beforeCancel = checks.length;
+  await click({ close: '' });
+  assert.equal(checks.length, beforeCancel, 'Cancelar no ejecuta ni completa el paso');
+  await click({ action: 'run' });
+  await click({ action: 'confirm-aws-git' });
+  assert.equal(checks.at(-1).confirmation, 'confirmed');
+  assert.equal(checks.at(-1).review, gitReview);
+  await click({ step: '0' });
+  assert.match(app.innerHTML, /-dirty/);
+  gitReview = 'c'.repeat(64);
+  await click({ action: 'skip' });
+  assert.equal(modal.open, true, 'Omitir también exige confirmar los cambios nuevos');
+  await click({ action: 'confirm-aws-git' });
+  assert.equal(checks.at(-1).skip, 'true');
+  assert.match(app.innerHTML, /Omitido por el usuario/);
+  await click({ step: '0' });
+  gitReview = 'd'.repeat(64);
+  await click({ action: 'run' });
+  const beforeStale = checks.length;
+  context.context = 'changed-after-dialog';
+  await click({ action: 'confirm-aws-git' });
+  assert.equal(checks.length, beforeStale, 'Una confirmación de otro contexto no se envía');
   assert.equal(requests.length, 0);
 });
 

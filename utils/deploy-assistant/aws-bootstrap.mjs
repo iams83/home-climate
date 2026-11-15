@@ -1,5 +1,6 @@
 import { LocalError } from './local-runtime.mjs';
 import { awsSelection, awsCliEnvironment } from './aws-access.mjs';
+import { awsQueryError } from './aws-diagnostics.mjs';
 
 // DefaultStackSynthesizer used by infra/src/entry.ts; regression compares its manifest.
 export const minimumBootstrapVersion = 6;
@@ -82,11 +83,11 @@ export async function checkAwsBootstrap({
           '--no-cli-pager',
           '--no-cli-auto-prompt',
           '--cli-connect-timeout',
-          '3',
-          '--cli-read-timeout',
           '5',
+          '--cli-read-timeout',
+          '15',
         ],
-        { cwd: root, env: safeEnv, windowsHide: true, timeout: 10000, maxBuffer: 16 * 1024 },
+        { cwd: root, env: safeEnv, windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 },
       );
     } catch (cause) {
       const details = typeof cause?.stderr === 'string' ? cause.stderr : '';
@@ -119,8 +120,14 @@ export async function checkAwsBootstrap({
         throw new LocalError(
           `Falta el bootstrap CDK estándar en ${region}. ${preparation(region)}`,
         );
-      throw new LocalError(
-        `No se pudo consultar ${label}. Revisa perfil, red y certificados desde tu terminal privada y reintenta.`,
+      throw awsQueryError(
+        cause,
+        service === 'ssm'
+          ? 'GetParameter'
+          : service === 'route53'
+            ? 'GetHostedZone'
+            : 'DescribeStacks',
+        `No se pudo consultar ${label}.`,
       );
     }
     await assertScope();

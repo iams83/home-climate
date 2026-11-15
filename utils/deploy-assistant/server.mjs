@@ -25,6 +25,7 @@ import { generationPaths } from './local-runtime-generation.mjs';
 import { digest } from './yaml-files.mjs';
 import { dirtyGitWarning } from './git-clean-check.mjs';
 import { checkAwsPrerequisite } from './aws-preflight.mjs';
+import { createAwsPlatformController } from './aws-platform.mjs';
 import { createUnlockTokenStore } from './unlock-token-store.mjs';
 
 const assets = new Map([
@@ -101,7 +102,19 @@ function checkRuntimeReferences(value, path = '') {
 }
 export function createAssistantServer(options = {}) {
   const root = options.root || resolve(import.meta.dirname, '../..');
-  let awsReview;
+  let awsReview, platform;
+  const awsReviews = new Map();
+  const awsGitConsents = new Map();
+  const awsGitApproval = (state, body = {}) => ({
+    confirmation: body.confirmation,
+    review: body.review,
+    skipRemote: body.skip === 'true',
+    consent: () => awsGitConsents.get(state.context),
+    onConsent: (value) => {
+      awsGitConsents.clear();
+      if (value) awsGitConsents.set(state.context, value);
+    },
+  });
   const controller =
     options.controller ||
     createLocalController({
@@ -170,7 +183,8 @@ export function createAssistantServer(options = {}) {
         };
       },
       guard: (step) => {
-        if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
+        if (awsReview || platform?.activity().busy)
+          throw new LocalError('Espera a que termine la operación AWS.');
         const state = controller.activity?.();
         if (state?.busy || (state?.running && ['dependencies', 'build'].includes(step)))
           throw new LocalError(
@@ -179,7 +193,8 @@ export function createAssistantServer(options = {}) {
       },
     });
   const localGuard = () => {
-    if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
+    if (awsReview || platform?.activity().busy)
+      throw new LocalError('Espera a que termine la operación AWS.');
     if (remote.activity().busy)
       throw new LocalError('Espera a que termine la operación Dinahosting.');
   };
@@ -197,6 +212,7 @@ export function createAssistantServer(options = {}) {
         if (
           controller.activity?.().busy ||
           awsReview ||
+          platform?.activity().busy ||
           controller.activity?.().running ||
           remote.activity().busy ||
           runtimeConfiguration.activity().busy
@@ -229,6 +245,26 @@ export function createAssistantServer(options = {}) {
     },
   });
   const runtimeExports = new Map();
+  platform = createAwsPlatformController({
+    root,
+    env: options.env,
+    execute: options.awsExecute,
+    effective: runtimeConfiguration.effective,
+    profile: (state) => runtimeConfiguration.profile('aws', state.environment),
+    getReview: (id) => awsReviews.get(id),
+    guard: (context) => git.check(context),
+    check: (step, state) =>
+      checkAwsPrerequisite({
+        root,
+        state,
+        step,
+        effective: runtimeConfiguration.effective,
+        profile: () => runtimeConfiguration.profile('aws', state.environment),
+        env: options.env,
+        execute: options.awsExecute,
+        gitApproval: awsGitApproval(state),
+      }),
+  });
   let stagedRuntime;
   const snapshotFor = (config) => runtimeSnapshot(config);
   const runtimeSignature = (config, destination, state) =>
@@ -327,6 +363,23 @@ export function createAssistantServer(options = {}) {
           json(200, { ...(await remote.snapshot()), csrf });
           return;
         }
+        if (request.method === 'GET' && path === '/api/aws/platform/state') {
+          if (!equals(request.headers['x-csrf-token'] || '', csrf))
+            throw new LocalError('Solicitud no autorizada.', 403);
+          const query = new URL(request.url, origin).searchParams;
+          if (
+            [...query.keys()].some((key) => key !== 'context') ||
+            query.getAll('context').length !== 1
+          )
+            throw new LocalError('Solicitud inválida.', 400);
+          const state = await git.check(query.get('context'));
+          json(200, {
+            job: await platform.snapshot(state),
+            context: state.context,
+            environment: state.environment,
+          });
+          return;
+        }
         if (request.method !== 'POST') throw new LocalError('Ruta no encontrada.', 404);
         if (
           request.headers.origin !== origin ||
@@ -369,11 +422,47 @@ export function createAssistantServer(options = {}) {
           return;
         }
         git.idle();
-        if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
+        if (path === '/api/aws/platform') {
+          fields(body, ['context', 'review', 'confirmation']);
+          const state = await git.check(body.context);
+          if (
+            awsReview ||
+            runtimeConfiguration.activity().busy ||
+            controller.activity?.().busy ||
+            controller.activity?.().running ||
+            remote.activity().busy
+          )
+            throw new LocalError(
+              'Detén la aplicación local y espera a que terminen las operaciones antes de desplegar AWS.',
+            );
+          let job;
+          try {
+            job = await platform.launch({
+              state,
+              review: body.review,
+              confirmation: body.confirmation,
+            });
+          } catch (error) {
+            if (error instanceof LocalError) error.operationStarted = false;
+            throw error;
+          }
+          json(202, { job, context: state.context, environment: state.environment });
+          return;
+        }
+        if (awsReview || platform.activity().busy)
+          throw new LocalError('Espera a que termine la operación AWS.');
         if (runtimeConfiguration.activity().busy)
           throw new LocalError('Espera a que termine el guardado de configuración.');
         if (path === '/api/aws/check') {
-          fields(body, ['context', 'step']);
+          fields(body, ['context', 'step', 'confirmation', 'review', 'skip']);
+          if (
+            (body.step !== 'repository' &&
+              ['confirmation', 'review', 'skip'].some((key) => body[key] !== undefined)) ||
+            (body.confirmation !== undefined && body.confirmation !== 'confirmed') ||
+            (body.review !== undefined && !/^[a-f0-9]{64}$/.test(body.review)) ||
+            (body.skip !== undefined && body.skip !== 'true')
+          )
+            throw new LocalError('Confirmación Git inválida.', 400);
           const state = await git.check(body.context);
           const review = body.step === 'review';
           if (awsReview) throw new LocalError('Espera a que termine la revisión AWS.');
@@ -386,7 +475,10 @@ export function createAssistantServer(options = {}) {
             throw new LocalError(
               'Detén la aplicación local y espera a que terminen las operaciones antes de revisar AWS.',
             );
-          if (review) awsReview = new AbortController();
+          if (review) {
+            awsReviews.clear();
+            awsReview = new AbortController();
+          }
           let result;
           try {
             result = await checkAwsPrerequisite({
@@ -399,8 +491,13 @@ export function createAssistantServer(options = {}) {
               execute: options.awsExecute,
               guard: () => git.check(body.context),
               signal: awsReview?.signal,
+              gitApproval: awsGitApproval(state, body),
             });
             await git.check(body.context);
+            if (result.record) {
+              awsReviews.set(result.record.id, result.record);
+              delete result.record;
+            }
           } finally {
             if (review) awsReview = undefined;
           }
@@ -837,8 +934,14 @@ export function createAssistantServer(options = {}) {
     } catch (error) {
       json(error instanceof LocalError ? error.status : 500, {
         error: error instanceof LocalError ? error.message : 'No se pudo completar la solicitud.',
+        ...(error instanceof LocalError && error.operationStarted === false
+          ? { operationStarted: false }
+          : {}),
         ...(error instanceof LocalError && error.code === 'SFTP_ACCESS_NOT_APPLIED'
           ? { code: error.code }
+          : {}),
+        ...(error instanceof LocalError && error.code === 'GIT_CONFIRMATION_REQUIRED'
+          ? { code: error.code, review: error.review }
           : {}),
       });
     }
@@ -850,6 +953,7 @@ export function createAssistantServer(options = {}) {
     await tokenStartup;
     const results = await Promise.allSettled([
       unlockTokens.close(),
+      platform.close(),
       remote.close(),
       controller.close(),
       new Promise((done) => server.close(done)),

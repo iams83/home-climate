@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, lstat, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, lstat, readFile, readdir } from 'node:fs/promises';
 import { resolve, relative, isAbsolute } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { LocalError, publicEnvironment, npmCli } from './local-runtime.mjs';
 import { awsSelection, awsCliEnvironment } from './aws-access.mjs';
 import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
+import { awsQueryError } from './aws-diagnostics.mjs';
 
 // Only resource identity crosses into the browser; property values and raw CLI output stay local.
 export function summarizeCdkDiff(output) {
@@ -42,6 +43,125 @@ async function jsonArtifact(directory, filename) {
   }
 }
 
+export function templateHash(value) {
+  const canonical = (item) =>
+    Array.isArray(item)
+      ? item.map(canonical)
+      : item && typeof item === 'object'
+        ? Object.fromEntries(
+            Object.keys(item)
+              .sort()
+              .map((key) => [key, canonical(item[key])]),
+          )
+        : item;
+  return createHash('sha256')
+    .update(JSON.stringify(canonical(value)))
+    .digest('hex');
+}
+
+export async function assemblyFingerprint(root, assembly) {
+  if (!/^\.generated\/(dev|main)\/aws\/review-[A-Za-z0-9_-]+$/.test(assembly))
+    throw new LocalError('Ensamblado AWS no válido. Repite la revisión.');
+  let directory = root;
+  for (const part of assembly.split('/')) {
+    directory = resolve(directory, part);
+    const stat = await lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink())
+      throw new LocalError('El ensamblado AWS no puede contener enlaces.');
+  }
+  const hash = createHash('sha256');
+  const names = (await readdir(directory)).sort();
+  if (names.length > 100) throw new LocalError('El ensamblado AWS supera el límite de archivos.');
+  for (const name of names) {
+    if (name !== 'cdk.out' && !/^[A-Za-z0-9_.-]+\.json$/.test(name))
+      throw new LocalError('El ensamblado AWS contiene un archivo no permitido.');
+    const stat = await lstat(resolve(directory, name));
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8 * 1024 * 1024)
+      throw new LocalError('El ensamblado AWS contiene un archivo no válido.');
+    hash
+      .update(name + '\0')
+      .update(await readFile(resolve(directory, name)))
+      .update('\0');
+  }
+  return hash.digest('hex');
+}
+
+export async function awsReviewScope({ effective, state, profile }) {
+  const selected = await awsSelection({ effective, state, profile });
+  const evaluated = await effective('aws', state);
+  if (!evaluated.valid) throw new LocalError('La configuración AWS ya no es válida.');
+  const project = selected.config.project.name;
+  if (!/^[a-z][a-z0-9-]{0,26}$/.test(project) || !['dev', 'main'].includes(state.environment))
+    throw new LocalError('Selecciona un proyecto y entorno AWS válidos.', 400);
+  return {
+    ...selected,
+    project,
+    tentative: evaluated.tentative,
+    signature: templateHash([
+      selected.signature,
+      selected.config,
+      evaluated.config,
+      evaluated.tentative,
+    ]),
+  };
+}
+
+export async function readPlatformTemplate({ root, selected, environment, env, execute, signal }) {
+  let output;
+  try {
+    output = await execute(
+      'aws',
+      [
+        'cloudformation',
+        'get-template',
+        '--stack-name',
+        `${selected.project}-${environment}-platform`,
+        '--template-stage',
+        'Original',
+        '--query',
+        'TemplateBody',
+        '--profile',
+        selected.name,
+        '--region',
+        selected.region,
+        '--output',
+        'json',
+        '--no-cli-pager',
+        '--no-cli-auto-prompt',
+        '--cli-connect-timeout',
+        '5',
+        '--cli-read-timeout',
+        '15',
+      ],
+      {
+        cwd: root,
+        env: awsCliEnvironment(env),
+        windowsHide: true,
+        timeout: 30000,
+        maxBuffer: 8 * 1024 * 1024,
+        signal,
+      },
+    );
+  } catch (cause) {
+    if (
+      /ValidationError.*does not exist/is.test(
+        typeof cause?.stderr === 'string' ? cause.stderr : '',
+      )
+    )
+      return null;
+    throw awsQueryError(cause, 'GetTemplate', 'No se pudo consultar la plantilla de platform.');
+  }
+  try {
+    let body = JSON.parse(output.stdout);
+    if (typeof body === 'string') body = JSON.parse(body);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !body.Resources)
+      throw new Error();
+    return templateHash(body);
+  } catch {
+    throw new LocalError('CloudFormation no devolvió una plantilla platform válida.');
+  }
+}
+
 export async function checkAwsReview({
   root,
   state,
@@ -54,29 +174,7 @@ export async function checkAwsReview({
   guard = async () => {},
   signal,
 }) {
-  async function scope() {
-    const selected = await awsSelection({ effective, state, profile });
-    const evaluated = await effective('aws', state);
-    if (!evaluated.valid) throw new LocalError('La configuración AWS ya no es válida.');
-    const project = selected.config.project.name;
-    if (!/^[a-z][a-z0-9-]{0,26}$/.test(project) || !['dev', 'main'].includes(state.environment))
-      throw new LocalError('Selecciona un proyecto y entorno AWS válidos.', 400);
-    return {
-      ...selected,
-      project,
-      tentative: evaluated.tentative,
-      signature: createHash('sha256')
-        .update(
-          JSON.stringify([
-            selected.signature,
-            selected.config,
-            evaluated.config,
-            evaluated.tentative,
-          ]),
-        )
-        .digest('hex'),
-    };
-  }
+  const scope = () => awsReviewScope({ effective, state, profile });
   const selected = await scope();
   const fingerprint = sourceFingerprint(root);
   const assertScope = async () => {
@@ -95,7 +193,7 @@ export async function checkAwsReview({
     ...publicEnvironment(env),
     WEB_TEMPLATE_ENVIRONMENT: state.environment,
     WEB_TEMPLATE_DESTINATION: 'local',
-    APP_REVISION: source.revision,
+    APP_REVISION: source.workspaceRevision || source.revision,
     CI: 'true',
   };
   const npm = await npmCli(buildEnv);
@@ -224,6 +322,10 @@ export async function checkAwsReview({
   if (artifacts.length !== layers.length)
     throw new LocalError('La síntesis no contiene los cuatro stacks esperados.');
   const stacks = [];
+  const assembly = relative(root, directory).replace(/\\/g, '/');
+  const assemblyHash = await assemblyFingerprint(root, assembly);
+  const templateOptions = { root, selected, environment: state.environment, env, execute, signal };
+  const platformBaseline = await readPlatformTemplate(templateOptions);
   for (const layer of layers) {
     const name = `${selected.project}-${state.environment}-${layer}`;
     const region = layer === 'certificate' ? 'us-east-1' : selected.region;
@@ -273,25 +375,65 @@ export async function checkAwsReview({
       name,
       region,
       ...summary,
-      tentative: layer === 'application' && (Boolean(selected.tentative) || !certificate),
+      tentative:
+        layer === 'application' &&
+        (Boolean(selected.tentative) || !certificate || Boolean(source.dirty)),
     });
   }
   await assertScope();
   const after = await repository();
   if (JSON.stringify(after.source) !== JSON.stringify(source))
     throw new LocalError('Cambió la rama remota durante la revisión. Repite el paso.');
+  if ((await readPlatformTemplate(templateOptions)) !== platformBaseline)
+    throw new LocalError('La plataforma cambió en AWS durante la revisión. Repite el paso.');
+  await assertScope();
+  if ((await assemblyFingerprint(root, assembly)) !== assemblyHash)
+    throw new LocalError('El ensamblado cambió durante el diff. Repite la revisión.');
+  const id = randomUUID();
   return {
     review: {
+      id,
+      project: selected.project,
+      account: selected.account,
+      region: selected.region,
+      profile: selected.name,
+      environment: state.environment,
       revision: source.revision,
+      ...(source.dirty ? { workspaceRevision: source.workspaceRevision } : {}),
       assembly: relative(root, directory).replace(/\\/g, '/'),
       stacks,
     },
+    record: {
+      id,
+      context: state.context,
+      environment: state.environment,
+      revision: source.revision,
+      ...(source.dirty ? { workspaceRevision: source.workspaceRevision } : {}),
+      assembly,
+      fingerprint,
+      signature: selected.signature,
+      assemblyHash,
+      templateHash: templateHash(
+        await jsonArtifact(
+          directory,
+          artifacts.find(
+            ([name]) => name === `${selected.project}-${state.environment}-platform`,
+          )[1].properties.templateFile,
+        ),
+      ),
+      platformBaseline,
+    },
     messages: [
       'npm run check: correcto (aplicación, launcher, infraestructura y empaquetado).',
+      ...(source.dirty
+        ? [
+            'Revisión local con cambios confirmados (-dirty). CodePipeline publicará el commit remoto, sin incluir esos cambios; application es provisional.',
+          ]
+        : []),
       `Síntesis de cuatro stacks completada para ${selected.project}/${state.environment}.`,
       ...stacks.map(
         (stack) =>
-          `${stack.name} · ${stack.region}: ${stack.changed ? 'con cambios' : 'sin cambios'}${stack.tentative ? ' · revisión provisional de application (catálogo o certificado pendiente)' : ''}.`,
+          `${stack.name} · ${stack.region}: ${stack.changed ? 'con cambios' : 'sin cambios'}${stack.tentative ? (source.dirty ? ' · revisión provisional de application (cambios locales confirmados)' : ' · revisión provisional de application (catálogo o certificado pendiente)') : ''}.`,
       ),
       'Diff de plantillas sin change sets, publicación de assets ni despliegues. Los reemplazos son orientativos; los valores de propiedades no se muestran.',
     ],

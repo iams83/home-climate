@@ -502,7 +502,7 @@ test('AWS DNS/bootstrap HTTP: perfil main/dev, zona pública y toolkit en ambas 
         ].includes(`${service}/${operation}`),
       );
       assert.ok(args.includes('--query'));
-      assert.equal(settings.timeout, 10000);
+      assert.equal(settings.timeout, service === 'sts' ? 10000 : 30000);
       assert.equal(settings.maxBuffer, 16 * 1024);
       assert.equal(settings.windowsHide, true);
       if (service === 'cloudformation') {
@@ -815,6 +815,33 @@ test('AWS DNS/bootstrap: descarta cambios concurrentes en DNS, cuenta, región, 
   }
 });
 
+test('AWS DNS/bootstrap: el diagnóstico identifica GetParameter y su fallo de red sin publicar la causa original', async () => {
+  await assert.rejects(
+    checkAwsPrerequisite(
+      bootstrapOptions({
+        execute: async (_, args, options) => {
+          if (args[0] === 'ssm') {
+            assert.equal(options.timeout, 30000);
+            assert.equal(args[args.indexOf('--cli-connect-timeout') + 1], '5');
+            assert.equal(args[args.indexOf('--cli-read-timeout') + 1], '15');
+            throw Object.assign(new Error('fixture-private-message'), {
+              stderr: 'Could not connect to endpoint fixture-private-address',
+            });
+          }
+          return { stdout: JSON.stringify(bootstrapReply(args)) };
+        },
+      }),
+    ),
+    (error) => {
+      assert.equal(error.diagnostic.operation, 'GetParameter');
+      assert.equal(error.diagnostic.code, 'NETWORK');
+      assert.match(error.message, /GetParameter: NETWORK/);
+      assert.doesNotMatch(error.message, /fixture-private/);
+      return true;
+    },
+  );
+});
+
 test('AWS DNS/bootstrap: versión mínima coincide con el DefaultStackSynthesizer instalado', async (t) => {
   const { App, Stack, CfnResource, DefaultStackSynthesizer } = await import('aws-cdk-lib');
   const root = await fixture(t);
@@ -881,4 +908,149 @@ test('AWS revisión HTTP: exige detener la aplicación local antes de reconstrui
   const response = await s.post({ step: 'review' });
   assert.equal(response.status, 409);
   assert.match((await response.json()).error, /Detén la aplicación local/);
+});
+
+test('AWS plataforma HTTP: revisión obligatoria, confirmación, trabajo por ID, bloqueos y consulta protegida', async (t) => {
+  let exists = false,
+    release,
+    started;
+  const ready = new Promise((done) => {
+    started = done;
+  });
+  let deployments = 0;
+  const template = { Resources: { Fixture: { Type: 'AWS::S3::Bucket' } } };
+  const s = await serverFixture(t, {
+    awsExecute: async (file, args, options) => {
+      if (file === 'git') {
+        if (args.includes('ls-remote')) return { stdout: 'a'.repeat(40) + '\trefs/heads/main\n' };
+        if (args[0] === 'remote')
+          return { stdout: 'git@github.com:fixture-owner/fixture-repository.git' };
+        if (args[0] === 'rev-parse') return { stdout: 'a'.repeat(40) };
+        if (args[0] === 'branch') return { stdout: 'main' };
+        return { stdout: args[0] === 'status' ? ' M README.md' : '' };
+      }
+      if (file === 'aws') {
+        if (args[0] === 'sts') return { stdout: JSON.stringify(caller) };
+        if (args[0] !== 'cloudformation' || args.includes('CDKToolkit'))
+          return { stdout: JSON.stringify(bootstrapReply(args)) };
+        if (args.includes('get-template') && exists) return { stdout: JSON.stringify(template) };
+        if (
+          args.includes('describe-stacks') &&
+          exists &&
+          !args.some((arg) => arg.endsWith('-certificate'))
+        )
+          return {
+            stdout: JSON.stringify({
+              id: `arn:aws:cloudformation:eu-west-1:${caller.Account}:stack/web-template-project-main-platform/fixture-id`,
+              status: 'CREATE_COMPLETE',
+              project: 'web-template-project',
+              environment: 'main',
+            }),
+          };
+        throw Object.assign(new Error('fixture-private-error'), {
+          stderr: 'ValidationError: Stack does not exist',
+        });
+      }
+      if (args.includes('check')) assert.equal(options.env.APP_REVISION, 'a'.repeat(40) + '-dirty');
+      if (args[0].endsWith('entry.js')) {
+        const artifacts = {};
+        for (const layer of ['platform', 'foundation', 'certificate', 'application']) {
+          const name = `web-template-project-main-${layer}`;
+          artifacts[name] = {
+            type: 'aws:cloudformation:stack',
+            environment: `aws://${caller.Account}/${layer === 'certificate' ? 'us-east-1' : 'eu-west-1'}`,
+            properties: { templateFile: name + '.template.json' },
+          };
+          await writeFile(
+            resolve(options.env.CDK_OUTDIR, name + '.template.json'),
+            JSON.stringify(template),
+          );
+        }
+        await writeFile(
+          resolve(options.env.CDK_OUTDIR, 'manifest.json'),
+          JSON.stringify({ artifacts }),
+        );
+      }
+      if (args.includes('deploy')) {
+        deployments++;
+        started();
+        await new Promise((done) => {
+          release = done;
+          options.signal.addEventListener('abort', done, { once: true });
+        });
+        exists = true;
+      }
+      return {
+        stdout: args.includes('diff')
+          ? 'Number of stacks with differences: 0'
+          : 'fixture-private-output',
+      };
+    },
+  });
+  const post = (body, headers = {}) =>
+    fetch(s.origin + '/api/aws/platform', {
+      method: 'POST',
+      headers: {
+        Origin: s.origin,
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': s.csrf,
+        ...headers,
+      },
+      body: JSON.stringify({ context: 'main-context', ...body }),
+    });
+  const get = (headers = {}) =>
+    fetch(s.origin + '/api/aws/platform/state?context=main-context', {
+      headers: { 'X-CSRF-Token': s.csrf, ...headers },
+    });
+  assert.equal((await get({ 'X-CSRF-Token': '' })).status, 403);
+  assert.equal(
+    (await post({ review: '11111111-2222-3333-4444-555555555555', confirmation: 'confirmed' }))
+      .status,
+    409,
+  );
+  const gitPending = await (await s.post({ step: 'repository' })).json();
+  assert.equal(gitPending.code, 'GIT_CONFIRMATION_REQUIRED');
+  assert.equal(
+    (await s.post({ step: 'repository', confirmation: 'confirmed', review: gitPending.review }))
+      .status,
+    200,
+  );
+  const reviewed = await (await s.post({ step: 'review' })).json();
+  assert.ok(reviewed.review?.id);
+  assert.equal(reviewed.review.workspaceRevision, 'a'.repeat(40) + '-dirty');
+  assert.equal(
+    reviewed.record,
+    undefined,
+    'El recibo interno de revisión no se envía al navegador',
+  );
+  const body = { review: reviewed.review.id, confirmation: 'confirmed' };
+  assert.equal((await post(body, { 'X-CSRF-Token': '' })).status, 403);
+  assert.equal((await post(body, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post({ ...body, command: 'arbitrary' })).status, 400);
+  const unconfirmed = await post({ review: body.review });
+  assert.equal(unconfirmed.status, 400);
+  assert.equal((await unconfirmed.json()).operationStarted, false);
+  const response = await post(body);
+  assert.equal(response.status, 202);
+  await ready;
+  assert.equal((await response.json()).job.id, body.review);
+  const duplicate = await post(body);
+  assert.equal(duplicate.status, 202);
+  assert.equal(deployments, 1);
+  assert.equal((await s.post({ step: 'review' })).status, 409);
+  assert.equal((await s.post({ step: 'identity' })).status, 409);
+  assert.equal((await get()).status, 200, 'Consultar sigue disponible durante el despliegue');
+  release();
+  let job;
+  for (let i = 0; i < 100; i++) {
+    job = (await (await get()).json()).job;
+    if (job.status === 'succeeded') break;
+    await new Promise((done) => setTimeout(done, 5));
+  }
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.workspaceRevision, 'a'.repeat(40) + '-dirty');
+  assert.doesNotMatch(JSON.stringify(job), /fixture-private/);
+  assert.equal((await post(body)).status, 202);
+  assert.equal(deployments, 1);
+  assert.equal((await s.post({ step: 'identity' })).status, 200);
 });

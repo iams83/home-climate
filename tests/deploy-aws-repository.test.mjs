@@ -82,7 +82,7 @@ async function gitFixture(t) {
     return result;
   };
   const editor = createRuntimeConfiguration({ root, remote: {} });
-  const check = (environment = 'main') =>
+  const check = (environment = 'main', gitApproval = {}) =>
     checkAwsPrerequisite({
       step: 'repository',
       root,
@@ -90,6 +90,7 @@ async function gitFixture(t) {
       effective: editor.effective,
       env,
       execute,
+      gitApproval,
     });
   return { root, bare, git, commit, check, execute, calls, during: (fn) => (afterQuery = fn) };
 }
@@ -120,15 +121,65 @@ test('AWS rama remota: Git real contrasta main y dev desde una rama auxiliar sin
   await assert.rejects(access(resolve(s.root, '.git/FETCH_HEAD')), { code: 'ENOENT' });
 });
 
-test('AWS rama remota: cambios sin commit y commits sin publicar no acreditan el SHA remoto', async (t) => {
+test('AWS rama remota: cambios sin commit requieren consentimiento vigente y los commits deben estar publicados', async (t) => {
   const s = await gitFixture(t);
   const original = await s.git('rev-parse', 'HEAD');
   await writeFile(resolve(s.root, 'README.md'), 'changed fixture');
-  await assert.rejects(s.check(), /cambios locales.*commit/);
+  let proof;
+  await assert.rejects(s.check(), (error) => {
+    assert.equal(error.code, 'GIT_CONFIRMATION_REQUIRED');
+    assert.match(error.message, /podría no ser trazable/);
+    proof = error.review;
+    return true;
+  });
   assert.ok(!s.calls.some((args) => args.includes('ls-remote')));
+  let consent;
+  const approval = {
+    confirmation: 'confirmed',
+    review: proof,
+    consent: () => consent,
+    onConsent: (value) => {
+      consent = value;
+    },
+  };
+  const result = await s.check('main', approval);
+  assert.equal(result.source.dirty, true);
+  assert.equal(result.source.revision, original);
+  assert.equal(result.source.workspaceRevision, original + '-dirty');
+  assert.match(result.messages.join(' '), /CodePipeline publicará el commit remoto/);
+  assert.equal((await s.check('main', { consent: () => consent })).source.dirty, true);
+  const path = resolve(s.root, 'config/base.yaml');
+  const saved = await readFile(path, 'utf8');
+  await writeFile(path, saved + '\n# first change\n');
+  let changedProof;
+  await assert.rejects(s.check('main', approval), (error) => {
+    changedProof = error.review;
+    return error.code === 'GIT_CONFIRMATION_REQUIRED' && error.review !== proof;
+  });
+  await s.check('main', { ...approval, review: changedProof });
+  await writeFile(path, saved + '\n# other change\n');
+  await assert.rejects(
+    s.check('main', { ...approval, review: changedProof }),
+    (error) => error.code === 'GIT_CONFIRMATION_REQUIRED' && error.review !== changedProof,
+  );
+  await writeFile(path, saved);
   await s.commit();
   await assert.rejects(s.check(), /SHA.*no coincide con HEAD/);
   assert.equal(await s.git('--git-dir', s.bare, 'rev-parse', 'refs/heads/main'), original);
+});
+
+test('AWS rama remota: omitir comprueba Git local y exige consentimiento sin consultar origin ni el remoto', async (t) => {
+  const s = await gitFixture(t);
+  await writeFile(resolve(s.root, 'README.md'), 'dirty fixture');
+  let review;
+  await assert.rejects(s.check('main', { skipRemote: true }), (error) => {
+    review = error.review;
+    return error.code === 'GIT_CONFIRMATION_REQUIRED';
+  });
+  const result = await s.check('main', { skipRemote: true, confirmation: 'confirmed', review });
+  assert.equal(result.git.dirty, true);
+  assert.equal(result.source, undefined);
+  assert.ok(!s.calls.some((args) => args.includes('ls-remote')));
 });
 
 test('AWS rama remota: detecta rama ausente y HEAD separado con Git real', async (t) => {
@@ -307,6 +358,35 @@ test('AWS rama remota HTTP: contexto/CSRF y resultado público con Git real y tr
     localBranch: 'main',
   });
   assert.ok(!JSON.stringify(result).includes(s.root));
+  await writeFile(resolve(s.root, 'README.md'), 'dirty HTTP fixture');
+  const dirtyState = await (await fetch(origin + '/api/deployment/state')).json();
+  const pending = await (await post({ context: dirtyState.context })).json();
+  assert.equal(pending.code, 'GIT_CONFIRMATION_REQUIRED');
+  assert.match(pending.review, /^[a-f0-9]{64}$/);
+  const accepted = await post({
+    context: dirtyState.context,
+    confirmation: 'confirmed',
+    review: pending.review,
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).source.dirty, true);
+  assert.equal(
+    (await post({ context: dirtyState.context })).status,
+    200,
+    'Reutiliza el consentimiento para el mismo estado',
+  );
+  await writeFile(
+    resolve(s.root, 'config/base.yaml'),
+    (await readFile(resolve(s.root, 'config/base.yaml'), 'utf8')) + '\n# changed after consent',
+  );
+  const changedState = await (await fetch(origin + '/api/deployment/state')).json();
+  const stale = await post({
+    context: changedState.context,
+    confirmation: 'confirmed',
+    review: pending.review,
+  });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, 'GIT_CONFIRMATION_REQUIRED');
   s.during(() => writeFile(resolve(s.root, 'README.md'), 'changed during query'));
   const rejected = await post();
   assert.equal(rejected.status, 409);

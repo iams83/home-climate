@@ -131,6 +131,7 @@ export async function checkAwsPrerequisite({
   profile = () => ({}),
   guard,
   signal,
+  gitApproval,
 }) {
   if (
     !['configuration', 'dependencies', 'identity', 'repository', 'bootstrap', 'review'].includes(
@@ -150,7 +151,7 @@ export async function checkAwsPrerequisite({
       guard,
       signal,
       identity: () => checkIdentity({ root, state, effective, profile, env, execute }),
-      repository: () => checkAwsRepository({ root, state, effective, env, execute }),
+      repository: () => checkAwsRepository({ root, state, effective, env, execute, gitApproval }),
     });
   if (step === 'bootstrap')
     return checkAwsBootstrap({
@@ -162,7 +163,8 @@ export async function checkAwsPrerequisite({
       execute,
       identity: () => checkIdentity({ root, state, effective, profile, env, execute }),
     });
-  if (step === 'repository') return checkAwsRepository({ root, state, effective, env, execute });
+  if (step === 'repository')
+    return checkAwsRepository({ root, state, effective, env, execute, gitApproval });
   if (step === 'configuration') {
     const result = await effective('aws', state);
     if (!result.valid)

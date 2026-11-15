@@ -165,7 +165,10 @@ test('AWS revisión: catálogo y certificado existentes permiten revisar applica
       effective: async () => ({ valid: true, config: config(), tentative: false }),
       repository: async () => ({ source: { ...source, branch: 'dev', localBranch: 'feature' } }),
       execute: async (file, args, settings) => {
-        if (file === 'aws') return { stdout: JSON.stringify(certificate) };
+        if (file === 'aws') {
+          if (args.includes('get-template')) return { stdout: JSON.stringify({ Resources: {} }) };
+          return { stdout: JSON.stringify(certificate) };
+        }
         if (args[0].endsWith('entry.js')) {
           assert.equal(settings.env.WEB_TEMPLATE_CERTIFICATE_ARN, certificate);
           await assembly(settings.env.CDK_OUTDIR, 'dev');
@@ -303,6 +306,37 @@ test('AWS revisión: errores, sustituciones y secciones sin recursos en el resum
     resourceDiff.replace('differences: 1', 'differences: 0'),
   ])
     assert.throws(() => summarizeCdkDiff(output), /resumen|incoherente/);
+});
+
+test('AWS revisión: cambios del ensamblado o del stack remoto durante el diff invalidan el recibo', async (t) => {
+  for (const kind of ['assembly', 'remote']) {
+    const root = await fixture(t),
+      base = options(root);
+    let diffs = 0;
+    await assert.rejects(
+      checkAwsReview(
+        options(root, {
+          execute: async (file, args, settings) => {
+            if (args.includes('diff')) {
+              diffs++;
+              if (kind === 'assembly')
+                await writeFile(
+                  resolve(
+                    args[args.indexOf('--app') + 1],
+                    'web-template-project-main-platform.template.json',
+                  ),
+                  JSON.stringify({ Resources: {} }),
+                );
+            }
+            if (kind === 'remote' && diffs && args.includes('get-template'))
+              return { stdout: JSON.stringify({ Resources: {} }) };
+            return base.execute(file, args, settings);
+          },
+        }),
+      ),
+      /cambió|cambió en AWS/,
+    );
+  }
 });
 
 test('AWS revisión: parser contrastado con CDK real y dos plantillas locales, sin consultas AWS', async (t) => {

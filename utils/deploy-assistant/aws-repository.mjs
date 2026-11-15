@@ -1,4 +1,7 @@
 import { LocalError, publicEnvironment } from './local-runtime.mjs';
+import { createHash } from 'node:crypto';
+import { gitCleanReview, dirtyGitWarning } from './git-clean-check.mjs';
+import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
 
 function githubRepository(value) {
   if (typeof value !== 'string' || /[\s\x00-\x1f\x7f]/.test(value)) return;
@@ -36,7 +39,14 @@ function githubRepository(value) {
   return parts.join('/').toLowerCase();
 }
 
-export async function checkAwsRepository({ root, state, effective, env, execute }) {
+export async function checkAwsRepository({
+  root,
+  state,
+  effective,
+  env,
+  execute,
+  gitApproval = {},
+}) {
   if (!['main', 'dev'].includes(state.environment))
     throw new LocalError(
       'Selecciona una rama Git con entorno main o dev antes de consultar el remoto.',
@@ -67,7 +77,14 @@ export async function checkAwsRepository({ root, state, effective, env, execute 
         ),
       );
       if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error();
-      return { origin, revision, branch, dirty: Boolean(status) };
+      return {
+        origin,
+        revision,
+        branch,
+        dirty: Boolean(status),
+        statusFingerprint: createHash('sha256').update(status).digest('hex'),
+        ...(status ? { fingerprint: sourceFingerprint(root) } : {}),
+      };
     } catch {
       throw new LocalError(
         'No se pudo consultar Git local. Comprueba que el checkout tiene un commit y el remoto origin configurado.',
@@ -92,7 +109,7 @@ export async function checkAwsRepository({ root, state, effective, env, execute 
       );
     return `${owner}/${name}`;
   }
-  const [before, repository] = await Promise.all([local(), scope()]);
+  const before = await local();
   if (!before.branch)
     throw new LocalError(
       'Selecciona una rama local antes de comprobar la rama remota; HEAD está separado.',
@@ -101,10 +118,29 @@ export async function checkAwsRepository({ root, state, effective, env, execute 
     throw new LocalError(
       'La rama local no corresponde al entorno seleccionado. Refresca el launcher.',
     );
-  if (before.dirty)
-    throw new LocalError(
-      'Hay cambios locales sin guardar en un commit. Confírmalos en Git y sube el commit a la rama remota del entorno antes de repetir esta comprobación.',
-    );
+  const review = gitCleanReview(before);
+  if (
+    before.dirty &&
+    gitApproval.consent?.() !== review &&
+    (gitApproval.confirmation !== 'confirmed' || gitApproval.review !== review)
+  ) {
+    const error = new LocalError(dirtyGitWarning);
+    error.code = 'GIT_CONFIRMATION_REQUIRED';
+    error.review = review;
+    throw error;
+  }
+  if (gitApproval.skipRemote) {
+    if (JSON.stringify(await local()) !== JSON.stringify(before))
+      throw new LocalError('Cambió el checkout durante la comprobación. Revisa Git de nuevo.');
+    gitApproval.onConsent?.(before.dirty ? review : undefined);
+    return {
+      git: { dirty: before.dirty, revision: before.revision, branch: before.branch },
+      messages: [
+        'Estado Git local comprobado. Se omite la consulta remota; no se acredita origin ni el SHA de la rama remota.',
+      ],
+    };
+  }
+  const repository = await scope();
   if (githubRepository(before.origin) !== repository.toLowerCase())
     throw new LocalError(
       'El remoto origin no coincide con el repositorio GitHub del YAML o usa una URL no admitida. Usa HTTPS sin credenciales en la URL, git@github.com:propietario/repositorio.git o SSH de GitHub, y revisa owner/name.',
@@ -172,17 +208,24 @@ export async function checkAwsRepository({ root, state, effective, env, execute 
     throw new LocalError(
       'El SHA de la rama remota no coincide con HEAD local. Revisa y sincroniza los commits desde tu terminal; el launcher no hace push, pull ni cambia de revisión.',
     );
+  gitApproval.onConsent?.(before.dirty ? review : undefined);
   return {
     source: {
       repository,
       branch: state.environment,
       revision: before.revision,
       localBranch: before.branch,
+      ...(before.dirty ? { dirty: true, workspaceRevision: before.revision + '-dirty' } : {}),
     },
     messages: [
       `Rama remota comprobada: ${repository} · ${state.environment}.`,
       `SHA remoto y HEAD local coinciden: ${before.revision}.`,
-      'Checkout limpio. La consulta no descarga ni publica cambios y no acredita la autorización de CodeConnections.',
+      ...(before.dirty
+        ? [
+            'Continuación con cambios locales confirmada para este estado Git. La plataforma local puede no ser trazable; CodePipeline publicará el commit remoto, sin incluir esos cambios.',
+          ]
+        : ['Checkout limpio.']),
+      'La consulta no descarga ni publica cambios y no acredita la autorización de CodeConnections.',
     ],
   };
 }
