@@ -53,6 +53,8 @@ El 15 de noviembre `Publish` terminó en `Succeeded` para la revisión `cd5f34ff
 
 `main` publica Google directo y DynamoDB en la revisión `6320869abb464392509e1085b7aa58ec18e0e658` (ejecución `c679ce27-eef8-4173-87ec-4b758aa526ed` en `Succeeded`). `platform` quedó en `UPDATE_COMPLETE` con permisos limitados a `web-template-main-documents-v2`. La tabla se verificó `ACTIVE` con claves `pk/sk`. Pasó un smoke independiente y `/api/auth/login` devolvió HTTP 302 hacia Google con PKCE S256 y el callback `https://web-template.lavandadev.net/api/auth/callback`. Queda verificar el callback y la sesión con una cuenta real. La prueba de empaquetado Lambda usa configuración y catálogo ficticios independientes del perfil publicado.
 
+`main` habilitó S3 de ficheros en la revisión `71ddb0ab65908f5947469e9d9bc1e1c4e6315ab3` (ejecución `fb14dfc4-e1bb-4f75-89b4-d68458ab51be` en `Succeeded`). `foundation` creó `web-template-main-files-423733189921` en `eu-west-1`. Se verificaron acceso público bloqueado, política no pública, cifrado AES256 y versionado. El smoke independiente pasó, health devolvió `files: OK` y `/api/product/file` devolvió HTTP 401 sin sesión. El simulador IAM autorizó `GetObject`, `PutObject` y `DeleteObject` al rol de runtime sobre un objeto del bucket. Queda comprobar esas operaciones desde el navegador con una sesión real.
+
 La instalación tenía aceptación previa de identidad, zona y toolkit CDK. Sigue pendiente el despliegue de dev. La evidencia anterior de Local/Dinahosting tampoco acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
 ## Pendientes prioritarios
