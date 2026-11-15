@@ -176,14 +176,38 @@ test('CloudFront /api y /api/* separados de SPA, sin caché, Lambda imagen y zon
   );
   assert.deepEqual(
     dist.CacheBehaviors.map((b) => b.PathPattern),
-    ['/api', '/api/*'],
+    ['/api', '/api/*', '/assets/*'],
   );
   assert.ok(
-    dist.CacheBehaviors.every(
+    dist.CacheBehaviors.slice(0, 2).every(
       (b) => b.CachePolicyId === cf.CachePolicy.CACHING_DISABLED.cachePolicyId,
     ),
   );
-  assert.ok(dist.CacheBehaviors.every((b) => !b.FunctionAssociations));
+  assert.equal(dist.CacheBehaviors[0].FunctionAssociations, undefined);
+  assert.equal(dist.CacheBehaviors[1].FunctionAssociations[0].EventType, 'viewer-request');
+  assert.equal(
+    dist.CacheBehaviors[2].CachePolicyId,
+    cf.CachePolicy.CACHING_OPTIMIZED.cachePolicyId,
+  );
+  assert.equal(
+    dist.DefaultCacheBehavior.CachePolicyId,
+    cf.CachePolicy.CACHING_DISABLED.cachePolicyId,
+  );
+  assert.deepEqual(
+    dist.DefaultCacheBehavior.ResponseHeadersPolicyId,
+    dist.CacheBehaviors[2].ResponseHeadersPolicyId,
+  );
+  t.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
+    ResponseHeadersPolicyConfig: {
+      SecurityHeadersConfig: {
+        ContentSecurityPolicy: { Override: true },
+        ContentTypeOptions: { Override: true },
+        ReferrerPolicy: { Override: true, ReferrerPolicy: 'same-origin' },
+      },
+    },
+  });
+  t.hasResourceProperties('AWS::ApiGatewayV2::Api', { ProtocolType: 'WEBSOCKET' });
+  t.hasResourceProperties('AWS::ApiGatewayV2::Stage', { StageName: c.environment });
   assert.equal(dist.CustomErrorResponses, undefined);
   t.hasResourceProperties('AWS::Lambda::Function', {
     PackageType: 'Image',
@@ -273,6 +297,7 @@ test('IAM: creación con ámbito válido y condiciones; runtime autoriza UpdateI
     const stageTags = [
       `arn:aws:apigateway:${c.aws.region}::/apis/*/stages`,
       `arn:aws:apigateway:${c.aws.region}::/apis/*/stages/$default`,
+      `arn:aws:apigateway:${c.aws.region}::/apis/*/stages/${c.environment}`,
     ];
     for (const action of ['apigateway:TagResource', 'apigateway:UntagResource']) {
       const matches = permission(action);

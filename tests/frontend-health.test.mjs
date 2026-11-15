@@ -137,11 +137,9 @@ test('demo WebSocket: espera el eco, respeta el montaje, reconecta y descarta me
   app.session = { authenticated: true };
   app.hello = { ...app.hello, destination: 'aws' };
   app.connectEcho();
-  assert.equal(sockets.length, 2);
-  assert.match(app.render().echoStatus, /requiere el servidor Node/);
-  app.hello = { ...app.hello, destination: 'local' };
-  app.connectEcho();
+  assert.equal(sockets.length, 3);
   sockets[2].open();
+  assert.equal(app.render().echoStatus, 'Conectado');
   app.disconnectedCallback();
   assert.equal(sockets[2].readyState, 3);
 });

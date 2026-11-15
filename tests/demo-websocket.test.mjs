@@ -6,6 +6,11 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { WebSocket } from 'ws';
+import {
+  ApiGatewayManagementApiClient,
+  DeleteConnectionCommand,
+  PostToConnectionCommand,
+} from '@aws-sdk/client-apigatewaymanagementapi';
 import { getRequestListener } from '@hono/node-server';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { createApp } from '../apps/backend/dist/app.js';
@@ -229,7 +234,7 @@ test(
     assert.equal((await largeClosed)[0], 1009);
   },
 );
-test('demo no registra WebSocket con auth desactivado ni en Lambda', async (t) => {
+test('demo no registra WebSocket con auth desactivado', async (t) => {
   const root = await configurationFixture(t);
   for (const destination of ['local', 'aws']) {
     const config = loadConfig({
@@ -253,9 +258,104 @@ test('demo no registra WebSocket con auth desactivado ni en Lambda', async (t) =
           }
         : {}),
     });
-    if (destination === 'local') config.services.auth = { provider: 'none' };
+    config.services.auth = { provider: 'none' };
     const app = createApp(config, { services: doubles() });
     t.after(() => app.close());
     assert.equal((await app.app.request(config.app.origin + '/api/product/echo/ws')).status, 404);
   }
+});
+
+test('API Gateway WebSocket autentica, devuelve el eco, revoca y limpia la conexión', async (t) => {
+  const root = await configurationFixture(t);
+  const config = loadConfig({
+    rootDir: root,
+    environment: 'dev',
+    destination: 'aws',
+    env: {},
+    catalog: {
+      project: 'web-template-project',
+      environment: 'dev',
+      destination: 'aws',
+      resources: {
+        secrets: { application: 'fixture' },
+        database: { table: 'fixture' },
+        files: { bucket: 'fixture' },
+        auth: { issuer: 'https://example.test', clientId: 'fixture' },
+      },
+    },
+  });
+  const services = doubles();
+  const app = createApp(config, { services });
+  t.after(() => app.close());
+
+  const id = 's'.repeat(43),
+    key = 'session:' + createHash('sha256').update(id).digest('hex');
+  await services.repository.put(
+    documentKey(key),
+    {
+      identity: { issuer: 'https://example.test', subject: 'alice' },
+      csrfToken: 'fixture',
+    },
+    { expiresAt: Date.now() / 1000 + 600 },
+  );
+
+  const connectionId = 'conn-123';
+  const headers = {
+    origin: config.app.origin,
+    cookie: `wts_${config.project.name}_dev=${id}`,
+  };
+  const connectEvent = {
+    requestContext: { routeKey: '$connect', connectionId },
+    queryStringParameters: { path: '/api/product/echo/ws' },
+    headers,
+  };
+  assert.equal((await app.dispatchWebSocket({ ...connectEvent, headers: {} })).statusCode, 401);
+  assert.equal(
+    (
+      await app.dispatchWebSocket({
+        ...connectEvent,
+        headers: { ...headers, origin: 'https://other.test' },
+      })
+    ).statusCode,
+    403,
+  );
+  const connectRes = await app.dispatchWebSocket(connectEvent);
+  assert.equal(connectRes.statusCode, 200);
+
+  const stored = await services.repository.get({ partition: 'ws_connection', sort: connectionId });
+  assert.ok(stored);
+  assert.equal(stored.value.prefix, '/api/product/echo');
+  assert.equal(stored.value.sessionHash, documentKey(key).sort);
+  assert.ok(!JSON.stringify(stored).includes(id));
+
+  const calls = [];
+  t.mock.method(ApiGatewayManagementApiClient.prototype, 'send', async (command) => {
+    calls.push(command);
+    return {};
+  });
+  const message = {
+    requestContext: {
+      routeKey: '$default',
+      connectionId,
+      domainName: 'example.execute-api.eu-west-1.amazonaws.com',
+      stage: 'dev',
+    },
+    body: '¡Hola!',
+  };
+  assert.equal((await app.dispatchWebSocket(message)).statusCode, 200);
+  assert.ok(calls[0] instanceof PostToConnectionCommand);
+  assert.equal(calls[0].input.ConnectionId, connectionId);
+  assert.equal(Buffer.from(calls[0].input.Data).toString(), message.body);
+  await services.repository.delete(documentKey(key));
+  assert.equal((await app.dispatchWebSocket(message)).statusCode, 401);
+  assert.ok(calls[1] instanceof DeleteConnectionCommand);
+  assert.equal(calls.length, 2);
+
+  const disconnectRes = await app.dispatchWebSocket({
+    requestContext: { routeKey: '$disconnect', connectionId },
+  });
+  assert.equal(disconnectRes.statusCode, 200);
+
+  const deleted = await services.repository.get({ partition: 'ws_connection', sort: connectionId });
+  assert.equal(deleted, undefined);
 });

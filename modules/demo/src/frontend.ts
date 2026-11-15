@@ -105,7 +105,6 @@ class TemplateApp extends LitElement {
       !this.isConnected ||
       !this.session.authenticated ||
       !this.hello ||
-      this.hello.destination === 'aws' ||
       !this.capabilities.auth
     )
       return;
@@ -359,15 +358,13 @@ class TemplateApp extends LitElement {
       echoMessage: this.echoMessage,
       echoResponse: this.echoResponse,
       echoStatus:
-        this.hello?.destination === 'aws'
-          ? 'Esta prueba requiere el servidor Node de Local o Dinahosting.'
-          : this.echoState === 'connecting'
-            ? 'Conectando…'
-            : this.echoState === 'connected'
-              ? this.echoPending
-                ? 'Esperando respuesta…'
-                : 'Conectado'
-              : 'Desconectado. Puedes volver a conectar.',
+        this.echoState === 'connecting'
+          ? 'Conectando…'
+          : this.echoState === 'connected'
+            ? this.echoPending
+              ? 'Esperando respuesta…'
+              : 'Conectado'
+            : 'Desconectado. Puedes volver a conectar.',
       echoDisabled: this.echoState !== 'connected' || !this.session.authenticated,
       echoSendDisabled:
         this.echoState !== 'connected' ||
@@ -375,7 +372,7 @@ class TemplateApp extends LitElement {
         !this.echoMessage.trim() ||
         this.echoMessage.length > 1000,
       echoRetryHidden:
-        this.echoState !== 'disconnected' || !this.hello || this.hello.destination === 'aws',
+        this.echoState !== 'disconnected' || !this.hello,
       echoInput: (event: Event) => {
         this.echoMessage = (event.target as HTMLInputElement).value;
       },

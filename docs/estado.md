@@ -6,7 +6,7 @@ Revisado el **15 de noviembre de 2026**. [Arquitectura](arquitectura.md) define 
 
 - Identidad proyecto/entorno/revisión, OIDC Google/Cognito, sesiones persistentes, Origin/CSRF y API keys con permisos explícitos. Los transportes admiten verificadores de credenciales del producto, revalidación y fecha de autenticación para operaciones sensibles. [Contrato](autenticacion.md).
 - Documentos API 2 con claves compuestas, consultas ordenadas, revisiones, TTL, consumo atómico y transacciones idempotentes en SQLite, MySQL/MariaDB y DynamoDB. Ficheros disco/S3 y secretos cifrados/Secrets Manager; recursos opcionales explícitos.
-- Producto aislado, demo generada mediante `fork:init`, transportes Node HTTP/SSE/WebSocket y bundles Node/Passenger y Lambda HTTP. El protocolo y la coordinación de cada producto permanecen fuera del núcleo.
+- Producto aislado, demo generada mediante `fork:init`, transportes unificados de WebSocket (emulación Node en Local/Dinahosting y API Gateway WebSocket en AWS) y HTTP/SSE, con bundles Node/Passenger y Lambda. El protocolo y la coordinación de cada producto permanecen fuera del núcleo.
 - Deploy Assistant Local/Dinahosting con generaciones, procesos, planes y SFTP; [CLI por ID/cursor](../utils/deploy-assistant/CLI.md) y tokens temporales de 1/4/8 horas o 3/7 días. Los canales privados conservan los secretos fuera del contexto del agente.
 - Puente LAN Local gestionado por el servidor con `runtime.lanHost`; arranque con rollback, cierre conjunto y smoke sobre ambos orígenes. [Acceso LAN](desarrollo-local.md#acceso-desde-la-lan).
 - CDK/CodePipeline y comprobaciones previas AWS del launcher: configuración, herramientas, STS, Git/rama remota, DNS/bootstrap y pruebas/síntesis/diff. Creación/actualización de platform desde el ensamblado revisado, confirmación y seguimiento por ID con registro público persistente. Conexión Git, coordinación del pipeline, generaciones de secretos y retirada desde el launcher siguen pendientes; sus pasos no se presentan como ejecutados. [Operación AWS](aws.md).
@@ -62,7 +62,7 @@ La instalación tenía aceptación previa de identidad, zona y toolkit CDK. Sigu
 1. Aceptar las instalaciones con el [checklist por destino](deployment/README.md): sesiones, permisos, persistencia tras reinicio y copias/restauración.
 2. Verificar MySQL/MariaDB y DynamoDB reales: concurrencia, consultas, transacciones, idempotencia, TTL y permisos sobre el esquema vigente.
 3. Operar retención física, caducados y copias/restauración conforme a [desarrollo local](desarrollo-local.md#mysql-y-mariadb-desde-local).
-4. Cerrar AWS: caché HTML, retención de assets y cabeceras CloudFront, bases de la imagen Lambda por digest, coordinación del pipeline en el launcher, generaciones de secretos y retirada.
+4. Cerrar AWS: validar WebSocket autenticado, revalidación de HTML, retención de assets y cabeceras CloudFront en la URL publicada. Completar coordinación del pipeline en el launcher, generaciones de secretos y retirada.
 5. Aceptar la interfaz del launcher en una instalación real: accesibilidad, responsive, almacén y conflictos.
 
 Los cambios del núcleo se revisan, verifican y registran según [forks](forks.md#actualizar-web-template). Cada producto conserva sus fallos y aceptación en `product/docs/estado.md`.

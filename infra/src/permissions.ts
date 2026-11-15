@@ -44,6 +44,24 @@ export function runtimePermissions(c: InfraConfig) {
     ),
   ];
 }
+export function runtimeBoundaryPermissions(c: InfraConfig) {
+  return [
+    ...runtimePermissions(c),
+    ...(c.providers.database === 'dynamodb'
+      ? [
+          statement(
+            ['execute-api:ManageConnections'],
+            ['POST', 'DELETE'].flatMap((method) =>
+              ['', '/*'].map(
+                (path) =>
+                  `arn:aws:execute-api:${c.aws.region}:${c.aws.accountId}:*/${c.environment}/${method}/@connections${path}`,
+              ),
+            ),
+          ),
+        ]
+      : []),
+  ];
+}
 export function executionPermissions(
   c: InfraConfig,
   layer: 'foundation' | 'certificate' | 'application',
@@ -304,6 +322,7 @@ export function executionPermissions(
       [
         `arn:aws:apigateway:${c.aws.region}::/apis/*/stages`,
         `arn:aws:apigateway:${c.aws.region}::/apis/*/stages/$default`,
+        `arn:aws:apigateway:${c.aws.region}::/apis/*/stages/${c.environment}`,
       ],
     ),
     statement(['cloudfront:CreateDistribution', 'cloudfront:CreateFunction'], ['*'], {
@@ -312,8 +331,10 @@ export function executionPermissions(
         'aws:RequestTag/Environment': c.environment,
       },
     }),
-    // OAC creation supports neither resource ARNs nor project tag conditions.
-    statement(['cloudfront:CreateOriginAccessControl'], ['*']),
+    statement(
+      ['cloudfront:CreateOriginAccessControl', 'cloudfront:CreateResponseHeadersPolicy'],
+      ['*'],
+    ),
     statement(
       [
         'cloudfront:GetDistribution',
@@ -337,6 +358,15 @@ export function executionPermissions(
         `arn:aws:cloudfront::${c.aws.accountId}:function/${c.names.stem}-*`,
         `arn:aws:cloudfront::${c.aws.accountId}:origin-access-control/*`,
       ],
+    ),
+    statement(
+      [
+        'cloudfront:GetResponseHeadersPolicy',
+        'cloudfront:GetResponseHeadersPolicyConfig',
+        'cloudfront:UpdateResponseHeadersPolicy',
+        'cloudfront:DeleteResponseHeadersPolicy',
+      ],
+      [`arn:aws:cloudfront::${c.aws.accountId}:response-headers-policy/*`],
     ),
     statement(
       ['acm:DescribeCertificate'],

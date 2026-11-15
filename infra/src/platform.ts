@@ -16,7 +16,7 @@ import {
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { type InfraConfig, roleArn } from './config.js';
-import { runtimePermissions, executionPermissions } from './permissions.js';
+import { runtimeBoundaryPermissions, executionPermissions } from './permissions.js';
 export class PlatformStack extends Stack {
   constructor(scope: Construct, id: string, c: InfraConfig, props: StackProps) {
     super(scope, id, props);
@@ -52,7 +52,7 @@ export class PlatformStack extends Stack {
     new iam.ManagedPolicy(this, 'RuntimeBoundary', {
       managedPolicyName: `${c.names.stem}-runtime-boundary`,
       path: `/${c.project.name}/${c.environment}/`,
-      statements: runtimePermissions(c),
+      statements: runtimeBoundaryPermissions(c),
     });
     const artifacts = new s3.Bucket(this, 'Artifacts', {
       bucketName: c.names.artifacts,

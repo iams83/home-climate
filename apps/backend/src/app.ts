@@ -157,7 +157,7 @@ export function createApp(
     }),
   );
   const demoEcho =
-    config.demo.enabled && provider && config.deployment.destination !== 'aws'
+    config.demo.enabled && provider
       ? createDemoEcho()
       : undefined;
   const transportRuntime = productTransports(config, services, [
@@ -481,6 +481,7 @@ export function createApp(
     app,
     services,
     attachTransports: transportRuntime.attach,
+    dispatchWebSocket: transportRuntime.dispatchWebSocket,
     closeTransports: () => {
       transportRuntime.close();
       demoEcho?.close();

@@ -1,7 +1,20 @@
 # Dominio y retornos adicionales propios de AWS dev.
 app:
   publicUrl: https://${project.name}-dev.${config.infrastructure.aws.dns.zoneName}
+services:
+  files:
+    provider: s3
+    bucket: ${resources.files.bucket}
+  database:
+    provider: dynamodb
+    table: ${resources.database.table}
+  auth:
+    provider: cognito
+    issuer: ${resources.auth.issuer}
+    clientId: ${resources.auth.clientId}
 infrastructure:
   aws:
+    repository:
+      connectionArn: arn:aws:codeconnections:eu-west-1:423733189921:connection/597d2646-4573-4ccf-b6bc-609d71179b2b
     cognitoCallbacks: []
 # El callback localhost de dev lo añade CDK; aquí se amplían los retornos.

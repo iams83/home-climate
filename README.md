@@ -6,7 +6,7 @@ Plantilla Node/TypeScript con Hono, Lit/Vite y proveedores configurables de iden
 
 La base de datos y los ficheros son opcionales: selecciona `provider: none` en su bloque de `services`. Una web sin base de datos debe desactivar también el login, que guarda allí sus sesiones. Consulta los [ejemplos de configuración](docs/configuracion.md#recursos-opcionales).
 
-La demo incluye un [eco WebSocket](docs/forks.md#transportes-node-http-sse-y-websocket) con sesión en Local/Dinahosting: escribe un mensaje, pulsa Enviar o Enter y comprueba la respuesta del servidor. Los proyectos derivados mantienen su guía propia en `product/docs/README.md`.
+La demo incluye un [eco WebSocket](docs/forks.md#transportes-http-sse-y-websocket) con sesión. Escribe un mensaje, pulsa Enviar o Enter y comprueba la respuesta del servidor. Los proyectos derivados mantienen su guía propia en `product/docs/README.md`.
 
 ## Crear un proyecto desde un fork
 

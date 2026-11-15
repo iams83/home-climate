@@ -1,14 +1,29 @@
 import type { z } from 'zod';
 import type { ServiceCapabilities } from '@web-template-project/contracts';
-import type { IncomingMessage } from 'node:http';
-import type { Duplex } from 'node:stream';
 export type TransportIdentity = {
   principal?: Principal;
   application?: ApplicationPrincipal;
   machine: boolean;
   revalidate?: () => Promise<void>;
 };
-/** Node-only streaming protocols, confined to /api/product/<path>. */
+export type WebSocketConnection = {
+  connectionId: string;
+  identity: TransportIdentity;
+};
+export type WebSocketSender = {
+  send(connectionId: string, message: string): Promise<void>;
+  close(connectionId: string, code?: number, reason?: string): Promise<void>;
+};
+export type ProductWebSocketHandler = {
+  onConnect?(connection: WebSocketConnection): void | Promise<void>;
+  onMessage?(
+    connection: WebSocketConnection,
+    data: string,
+    sender: WebSocketSender,
+  ): void | Promise<void>;
+  onDisconnect?(connection: WebSocketConnection): void | Promise<void>;
+};
+/** Streaming protocols, confined to /api/product/<path>. */
 export type ProductTransport = {
   path: string;
   /** Omit to accept browser sessions only. Bearer credentials never accept Origin. */
@@ -18,13 +33,8 @@ export type ProductTransport = {
   /** Product-owned credentials. Return undefined only for unclaimed key namespaces. */
   authenticateApiKey?(request: Request): Promise<ApplicationPrincipal | undefined>;
   authorize(identity: TransportIdentity): void | Promise<void>;
-  fetch(request: Request, identity: TransportIdentity): Response | Promise<Response>;
-  upgrade?(
-    request: IncomingMessage,
-    socket: Duplex,
-    head: Buffer,
-    identity: TransportIdentity,
-  ): void;
+  fetch?(request: Request, identity: TransportIdentity): Response | Promise<Response>;
+  websocket?: ProductWebSocketHandler;
 };
 export type DocumentKey = { partition: string; sort: string };
 export type RecordValue<T> = { value: T; revision: number; expiresAt?: number };

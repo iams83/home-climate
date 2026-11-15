@@ -91,6 +91,79 @@ export class ApplicationStack extends Stack {
       apiName: `${c.names.stem}-api`,
       defaultIntegration: new integrations.HttpLambdaIntegration('Lambda', fn),
     });
+    const webSocket = c.providers.database === 'dynamodb';
+    const wsApi = webSocket
+      ? new apigw.CfnApi(this, 'WebSocketApi', {
+          name: `${c.names.stem}-ws`,
+          protocolType: 'WEBSOCKET',
+          routeSelectionExpression: '$request.body.action',
+        })
+      : undefined;
+    let wsRouter: cf.Function | undefined;
+    if (wsApi) {
+      const wsHost = Fn.select(2, Fn.split('/', wsApi.attrApiEndpoint));
+      const wsIntegration = new apigw.CfnIntegration(this, 'WsIntegration', {
+        apiId: wsApi.ref,
+        integrationType: 'AWS_PROXY',
+        integrationMethod: 'POST',
+        integrationUri: `arn:aws:apigateway:${this.region}:lambda:path/2015-03-31/functions/${fn.functionArn}/invocations`,
+      });
+      const connectRoute = new apigw.CfnRoute(this, 'ConnectRoute', {
+        apiId: wsApi.ref,
+        routeKey: '$connect',
+        authorizationType: 'NONE',
+        target: `integrations/${wsIntegration.ref}`,
+      });
+      const disconnectRoute = new apigw.CfnRoute(this, 'DisconnectRoute', {
+        apiId: wsApi.ref,
+        routeKey: '$disconnect',
+        target: `integrations/${wsIntegration.ref}`,
+      });
+      const defaultRoute = new apigw.CfnRoute(this, 'DefaultRoute', {
+        apiId: wsApi.ref,
+        routeKey: '$default',
+        target: `integrations/${wsIntegration.ref}`,
+      });
+      const wsStage = new apigw.CfnStage(this, 'WsStage', {
+        apiId: wsApi.ref,
+        stageName: c.environment,
+        autoDeploy: true,
+      });
+      wsStage.addResourceDependency(connectRoute);
+      wsStage.addResourceDependency(disconnectRoute);
+      wsStage.addResourceDependency(defaultRoute);
+
+      fn.addPermission('WebSocketInvoke', {
+        principal: new iam.ServicePrincipal('apigateway.amazonaws.com'),
+        sourceArn: `arn:aws:execute-api:${this.region}:${this.account}:${wsApi.ref}/${c.environment}/*`,
+      });
+      role.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['execute-api:ManageConnections'],
+          resources: ['POST', 'DELETE'].flatMap((method) =>
+            ['', '/*'].map(
+              (path) =>
+                `arn:aws:execute-api:${this.region}:${this.account}:${wsApi.ref}/${c.environment}/${method}/@connections${path}`,
+            ),
+          ),
+        }),
+      );
+      wsRouter = new cf.Function(this, 'WebSocketRouter', {
+        functionName: `${c.names.stem}-ws-router`,
+        runtime: cf.FunctionRuntime.JS_2_0,
+        code: cf.FunctionCode.fromInline(`import cf from 'cloudfront';
+function handler(event) {
+  const request = event.request;
+  if (request.method === 'GET' && request.headers['sec-websocket-key'] &&
+      /^\\/api\\/product\\/[a-z][a-z0-9-]*\\/ws$/.test(request.uri)) {
+    request.querystring.path = {value: request.uri};
+    request.uri = '/${c.environment}';
+    cf.updateRequestOrigin({domainName: '${wsHost}'});
+  }
+  return request;
+}`),
+      });
+    }
     const origin = new origins.HttpOrigin(Fn.select(2, Fn.split('/', api.apiEndpoint)), {
       protocolPolicy: cf.OriginProtocolPolicy.HTTPS_ONLY,
     });
@@ -108,20 +181,51 @@ export class ApplicationStack extends Stack {
         "function handler(event) { var request=event.request; var uri=request.uri; if(uri.charAt(uri.length-1)==='/' || uri.split('/').pop().indexOf('.')===-1) request.uri='/index.html'; return request; }",
       ),
     });
+    const frontendHeaders = new cf.ResponseHeadersPolicy(this, 'FrontendHeaders', {
+      responseHeadersPolicyName: `${c.names.stem}-frontend`,
+      securityHeadersBehavior: {
+        contentSecurityPolicy: {
+          contentSecurityPolicy: `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; connect-src 'self' wss://${c.names.hostname}`,
+          override: true,
+        },
+        contentTypeOptions: { override: true },
+        referrerPolicy: { referrerPolicy: cf.HeadersReferrerPolicy.SAME_ORIGIN, override: true },
+      },
+    });
+    const frontendOrigin = origins.S3BucketOrigin.withOriginAccessControl(web);
     const distribution = new cf.Distribution(this, 'Frontend', {
       comment: c.names.stem,
       domainNames: [c.names.hostname],
       certificate: acm.Certificate.fromCertificateArn(this, 'Certificate', options.certificateArn),
       defaultRootObject: 'index.html',
       defaultBehavior: {
-        origin: origins.S3BucketOrigin.withOriginAccessControl(web),
+        origin: frontendOrigin,
         viewerProtocolPolicy: cf.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-        cachePolicy: cf.CachePolicy.CACHING_OPTIMIZED,
+        cachePolicy: cf.CachePolicy.CACHING_DISABLED,
+        responseHeadersPolicy: frontendHeaders,
         functionAssociations: [
           { function: viewer, eventType: cf.FunctionEventType.VIEWER_REQUEST },
         ],
       },
-      additionalBehaviors: { '/api': apiBehavior, '/api/*': apiBehavior },
+      additionalBehaviors: {
+        '/api': apiBehavior,
+        '/api/*': {
+          ...apiBehavior,
+          ...(wsRouter
+            ? {
+                functionAssociations: [
+                  { function: wsRouter, eventType: cf.FunctionEventType.VIEWER_REQUEST },
+                ],
+              }
+            : {}),
+        },
+        '/assets/*': {
+          origin: frontendOrigin,
+          viewerProtocolPolicy: cf.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          cachePolicy: cf.CachePolicy.CACHING_OPTIMIZED,
+          responseHeadersPolicy: frontendHeaders,
+        },
+      },
     });
     const zone = route53.HostedZone.fromHostedZoneAttributes(this, 'SharedZone', {
       zoneName: c.aws.dns.zoneName,
@@ -140,5 +244,9 @@ export class ApplicationStack extends Stack {
     new CfnOutput(this, 'WebBucket', { value: web.bucketName });
     new CfnOutput(this, 'DistributionId', { value: distribution.distributionId });
     new CfnOutput(this, 'PublicUrl', { value: `https://${c.names.hostname}` });
+    if (wsApi && c.providers.auth !== 'none')
+      new CfnOutput(this, 'WebSocketUrl', {
+        value: `wss://${c.names.hostname}/api/product/echo/ws`,
+      });
   }
 }

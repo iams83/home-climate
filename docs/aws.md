@@ -35,7 +35,7 @@ Cada entorno posee cuatro stacks:
 | `<proyecto>-<entorno>-platform`    | ECR de herramientas y backend, roles propios, límite de permisos runtime, bucket de artefactos, conexión Git y pipeline |
 | `<proyecto>-<entorno>-foundation`  | S3 de datos, DynamoDB, Secrets Manager, User Pool, dominio administrado y cliente Cognito                               |
 | `<proyecto>-<entorno>-certificate` | Certificado DNS en us-east-1 usando la zona existente                                                                   |
-| `<proyecto>-<entorno>-application` | Lambda Docker, HTTP API, frontend S3 privado, CloudFront, registros A/AAAA y logs                                       |
+| `<proyecto>-<entorno>-application` | Lambda Docker, HTTP API, WebSocket API, frontend S3 privado, CloudFront, registros A/AAAA y logs |
 
 Los buckets llevan además el ID de cuenta para evitar colisiones entre cuentas. Se validan nombres; no se truncan ni se inventa un generador de nombres. La zona y el toolkit son dependencias compartidas. Los identificadores que asigna AWS aparecen en los outputs y en el catálogo.
 
@@ -47,7 +47,7 @@ Secuencia de pipeline, para las ramas homónimas `dev` y `main`:
 2. **Tools** usa CodeBuild administrado para crear/verificar la imagen de herramientas del entorno. Así no necesita una imagen que aún no existe.
 3. **Foundation** usa esa imagen ECR para desplegar recursos persistentes y certificado, publicando el catálogo de recursos de identidad/datos.
 4. **Application** usa herramientas ECR, instala desde los lockfiles de raíz y launcher (`npm ci` y `npm ci --prefix utils/deploy-assistant`), verifica el proyecto y construye la imagen Lambda y el artefacto frontend.
-5. **Publish** despliega Lambda/HTTP API/CloudFront con los identificadores reales, sincroniza frontend, espera la invalidación y ejecuta smoke público.
+5. **Publish** despliega Lambda, API Gateway y CloudFront con los identificadores reales, publica el frontend, espera la invalidación y ejecuta el smoke público.
 
 CodePipeline V2 en modo QUEUED serializa ejecuciones por entorno. Las plataformas dev/main y sus imágenes son distintas. No hay builds de PR ni previews. Reejecutar la plataforma no se añade a cada cambio de aplicación: actualiza manualmente la plataforma cuando cambien sus recursos, herramientas seleccionadas o permisos.
 
@@ -77,9 +77,9 @@ El pipeline ejecuta `node scripts/aws.mjs foundation` y `node scripts/aws.mjs ap
 
 Antes de desplegar, application contrasta los metadatos públicos del HTML con el artefacto. Después de publicar e invalidar CloudFront, el smoke comprueba proyecto/entorno/revisión esperados en hello, revisión en health y frontend, y disponibilidad/tipo de scripts y hojas de estilo. Para ejecutarlo manualmente: `npm run smoke -- URL proyecto entorno SHA`. El build debe recibir `WEB_TEMPLATE_ENVIRONMENT` y `APP_REVISION` coherentes con el artefacto; el pipeline ya los fija. Este control no sustituye login ni operaciones privadas reales. Durante la secuencia backend → sincronización frontend puede haber una ventana de revisiones mezcladas; si la publicación se interrumpe, completa o recupera ambas partes antes de darla por válida.
 
-La publicación actual usa `s3 sync --delete`, sin asignar `Cache-Control` distinto a HTML y assets, y el frontend utiliza `CACHING_OPTIMIZED` (TTL predeterminado de 24 horas). No conserva los assets de versiones anteriores. Un HTML antiguo en una caché del navegador o proxy puede referenciar archivos ya eliminados incluso después de invalidar CloudFront: [la invalidación no vacía esas cachés](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html). Antes de aceptar actualizaciones reales, definir revalidación del HTML y retención de assets durante la compatibilidad/recuperación. El smoke actual consulta la versión publicada y no prueba ese escenario.
+Publish sube primero los archivos del frontend y después `index.html` con `Cache-Control: no-cache`. CloudFront deshabilita la caché de HTML y rutas SPA y aplica su política de caché optimizada a `/assets/*`. La sincronización conserva los assets de revisiones anteriores en sus rutas originales para que navegadores con una pestaña antigua puedan seguir cargándolos. La retirada de esos assets es manual y debe respetar las revisiones que se quieran recuperar.
 
-El frontend S3/CloudFront tampoco tiene una `ResponseHeadersPolicy`. Las cabeceras CSP, `X-Content-Type-Options` y `Referrer-Policy` configuradas por Hono solo alcanzan la API en este destino; no protegen el documento HTML servido desde S3. Pendiente aplicar y verificar esas protecciones al frontend, incluida su compatibilidad con Lit. Ambas carencias están confirmadas por el código y la síntesis; sus efectos no se han reproducido en AWS real.
+CloudFront aplica al frontend una `ResponseHeadersPolicy` con CSP, `X-Content-Type-Options: nosniff` y `Referrer-Policy: same-origin`. La CSP admite los estilos de Lit y limita las conexiones WebSocket al dominio del entorno. Hono emite las cabeceras de las respuestas API.
 
 El catálogo se transmite como output JSON `ResourceCatalog` de foundation y llega a Lambda en `WEB_TEMPLATE_RESOURCES`, ligado a proyecto/entorno/destino. CDK entrega también `WEB_TEMPLATE_RUNTIME_CONFIGURATION`: composición de despliegue con referencias, sin infraestructura ni acceso de publicación. La compilación y la imagen excluyen montaje y YAML privado. No introduzcas valores secretos en la configuración que sintetiza CDK; Secrets Manager los resuelve en ejecución. La publicación de subconjuntos desde el launcher a AWS sigue pendiente. Cada capa se sintetiza por separado para no exigir a la plataforma un catálogo aún inexistente.
 
@@ -87,13 +87,15 @@ El catálogo se transmite como output JSON `ResourceCatalog` de foundation y lle
 
 La imagen de herramientas parte de la base pública de CodeBuild Amazon Linux 2023 para `linux/amd64`, fijada por digest en `docker/tools.Dockerfile`. Usa un tag versionado (`infrastructure.aws.toolsVersion`, inicial `v1`) en el ECR propio. El build calcula la huella del Dockerfile: si el tag está libre, construye la imagen; si ya existe y su huella difiere, incrementa la versión y actualiza platform. La imagen Lambda lleva el SHA Git completo. ECR usa tags inmutables. No se utiliza `latest` para decidir qué aplicación publicar.
 
-El SDK y las dependencias se fijan en manifiestos/lockfile. Valida los cambios de las imágenes base en dev y aplica después el cambio a main. Queda pendiente fijar por digest las bases de `docker/lambda.Dockerfile`; su estado se registra en [estado](estado.md).
+El SDK y las dependencias se fijan en manifiestos/lockfile. `docker/lambda.Dockerfile` fija por digest las dos bases `linux/amd64`, Node para compilar y la imagen oficial Node.js de Lambda para ejecutar. Para actualizar esas bases, resuelve los digests de la arquitectura y verifica el build en CodeBuild.
 
 Solo caducan capas ECR sin etiqueta después de siete días. Se conservan imágenes etiquetadas para rollback; elimina revisiones antiguas explícitamente cuando hayas comprobado cuáles siguen en uso. Los artefactos caducan a treinta días y los logs se conservan un mes. Los buckets tienen versionado.
 
 ## API e identidad
 
 CloudFront define `/api` y `/api/*` antes de la ruta frontend. Ambos comportamientos tienen caché desactivada, permiten todos los métodos y transmiten cookies/consulta/cabeceras salvo Host del navegador. El origen es HTTP API → Lambda. La función de reescritura SPA se aplica únicamente al frontend; un error API conserva JSON y su estado HTTP.
+
+Con DynamoDB habilitado, CloudFront dirige los handshakes de `/api/product/<transporte>/ws` a API Gateway WebSocket en el mismo dominio público. Lambda valida la cookie y `Origin`, registra la conexión con caducidad en DynamoDB y vuelve a comprobar la sesión en cada mensaje. API Gateway mantiene el socket. Lambda usa `@connections` para enviar mensajes y cerrar conexiones revocadas al siguiente mensaje. La demo abre `/api/product/echo/ws` con la sesión web, envía texto y muestra el eco en la misma página.
 
 El frontend se sincroniza en S3 privado con Origin Access Control. La imagen Lambda contiene API y configuración versionada, sin frontend ni secretos privados. El backend necesita S3 para persistir archivos: el perfil AWS rechaza disco local como almacenamiento persistente.
 

@@ -139,7 +139,7 @@ export async function prepareProduct(
         throw new Error('PRODUCT_TRANSPORT_INVALID');
       if (transport.secretAlias !== undefined && !config.product?.secrets[transport.secretAlias])
         throw new Error('PRODUCT_SECRET_UNDECLARED');
-      if (config.deployment.destination === 'aws')
+      if (config.deployment.destination === 'aws' && !transport.websocket)
         throw new Error('PRODUCT_TRANSPORT_REQUIRES_NODE');
       transports.push(transport);
     }

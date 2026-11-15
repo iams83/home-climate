@@ -108,14 +108,24 @@ if (mode === 'synth') {
     });
     const published = await outputs('application');
     if (published.WebBucket !== c.names.web) throw new Error('Bucket de publicación inesperado');
+    const frontend = resolve(artifactDir, 'release/node/apps/frontend/dist');
+    const bucket = `s3://${published.WebBucket}`;
+    execFileSync(
+      'aws',
+      ['s3', 'sync', frontend, bucket, '--exclude', 'index.html', '--region', c.aws.region],
+      { stdio: 'inherit' },
+    );
     execFileSync(
       'aws',
       [
         's3',
-        'sync',
-        resolve(artifactDir, 'release/node/apps/frontend/dist'),
-        `s3://${published.WebBucket}`,
-        '--delete',
+        'cp',
+        resolve(frontend, 'index.html'),
+        `${bucket}/index.html`,
+        '--cache-control',
+        'no-cache',
+        '--content-type',
+        'text/html; charset=utf-8',
         '--region',
         c.aws.region,
       ],
