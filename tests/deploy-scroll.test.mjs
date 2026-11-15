@@ -54,6 +54,8 @@ function fixture(section = 'deployments') {
       dinahostingContext: () => context,
       deploymentContext: () => context,
       vaultContext: () => context,
+      renderLocal: (view) => `Local/${view}`,
+      renderDinahosting: (view) => `Dinahosting/${view}`,
       mountConfiguration: () => (mounted = true),
     },
     { get: (target, name) => target[name] || (() => '') },
@@ -70,6 +72,7 @@ function fixture(section = 'deployments') {
     location: { hash: `#${section}` },
   });
   return {
+    app,
     panels,
     callbacks,
     click: (dataset) =>
@@ -77,11 +80,30 @@ function fixture(section = 'deployments') {
   };
 }
 
-test('UI: las actualizaciones Local/Dinahosting conservan el scroll de los paneles', async () => {
-  const { panels, callbacks, click } = fixture();
-  for (const destination of ['local', 'dinahosting']) {
-    await click({ destination });
-    await click({ view: 'process' });
+test('UI: abre vistas por destino y conserva el scroll durante las actualizaciones', async () => {
+  const { app, panels, callbacks, click } = fixture();
+  const groups = [...app.innerHTML.matchAll(/<li class="destination-group"><h2.*?<\/ul><\/li>/g)];
+  assert.equal(groups.length, 3);
+  for (const [index, destination] of ['local', 'dinahosting', 'aws'].entries()) {
+    assert.deepEqual(
+      [...groups[index][0].matchAll(/data-destination="([^"]+)" data-view="([^"]+)"/g)].map(
+        ([, target, view]) => [target, view],
+      ),
+      ['config', 'process', 'history'].map((view) => [destination, view]),
+    );
+  }
+  for (const [destination, name] of [
+    ['local', 'Local'],
+    ['dinahosting', 'Dinahosting'],
+  ]) {
+    await click({ destination, view: 'process' });
+    assert.ok(app.innerHTML.includes(`<div class="editor">${name}/process</div>`));
+    assert.ok(
+      app.innerHTML.includes(
+        `data-destination="${destination}" data-view="process" aria-current="page"`,
+      ),
+    );
+    assert.equal((app.innerHTML.match(/data-view="[^"]+" aria-current="page"/g) || []).length, 1);
     const editor = panels.get('.editor');
     editor.scrollTop = 640;
     editor.scrollLeft = 48;
@@ -93,7 +115,8 @@ test('UI: las actualizaciones Local/Dinahosting conservan el scroll de los panel
       assert.equal(panels.get('.editor').scrollLeft, 48);
       assert.equal(panels.get('.sidebar').scrollTop, 120);
     }
-    await click({ view: 'history' });
+    await click({ destination, view: 'history' });
+    assert.ok(app.innerHTML.includes(`<div class="editor">${name}/history</div>`));
     assert.equal(panels.get('.editor').scrollTop, 0, 'Una vista nueva empieza arriba');
   }
 });

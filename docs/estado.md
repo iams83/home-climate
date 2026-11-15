@@ -15,6 +15,10 @@ El snapshot vigente contiene `deployment` y `configuration`; las referencias usa
 
 ## Verificación
 
+Las pruebas de interfaz cubren el acceso directo a las vistas por destino desde el panel de despliegues.
+
+El gestor de secretos tiene pruebas con datos ficticios para el árbol por nombre lógico, la búsqueda, las referencias pendientes y el menú contextual con plegado y borrado confirmado, además de la vista de ficheros adicionales.
+
 Base genérica integrada y verificada con Node **24.22.1** y npm **11.19.1**, sin modo de desarrollo del núcleo, perfiles privados ni SQL externo. La demo de plantilla se comprueba independientemente del negocio de Argos.
 
 | Comprobación                 | dev                                                                | main                                                               |

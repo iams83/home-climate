@@ -159,8 +159,7 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   });
   const click = (dataset) =>
     listeners.click({ target: { closest: () => ({ dataset, disabled: false }) } });
-  await click({ destination: 'aws' });
-  await click({ view: 'process' });
+  await click({ destination: 'aws', view: 'process' });
   for (const process of ['test', 'install', 'update', 'remove']) {
     await click({ process });
     const ids = [
@@ -174,9 +173,9 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
       await click({ action: 'skip' });
     }
     assert.match(app.innerHTML, /Omitido por el usuario/);
-    await click({ view: 'history' });
+    await click({ destination: 'aws', view: 'history' });
     assert.match(app.innerHTML, /Omitido por el usuario/);
-    await click({ view: 'process' });
+    await click({ destination: 'aws', view: 'process' });
   }
   await click({ process: 'install' });
   await click({ step: '3' });

@@ -362,16 +362,37 @@ function navigate(destination: Destination, view: View = 'config') {
   executionId++;
   state.running = false;
   state.destination = destination;
-  state.view = view;
+  state.view = 'config';
   if (destination === 'aws') state.step = done().size < steps().length ? done().size : 0;
-  render();
+  showDeploymentView(view);
   if (destination === 'local') void refreshLocal();
   if (destination === 'dinahosting') void refreshDinahosting();
 }
+function showDeploymentView(view: View) {
+  if (state.destination === 'aws' && view === 'process' && state.view === 'config') {
+    completed.clear();
+    skipped.clear();
+    awsSummaries.clear();
+    awsIdentities.clear();
+    awsSources.clear();
+    awsPrerequisites.clear();
+    awsReviews.clear();
+    awsError = '';
+    state.step = 0;
+  }
+  state.view = view;
+  render();
+}
 function renderSidebar() {
+  const destinations = (['local', 'dinahosting', 'aws'] as const).map((destination) => {
+    const views = (['config', 'process', 'history'] as const).map((view) => {
+      const active = destination === state.destination && view === state.view;
+      return `<li><button class="nav-item${active ? ' active' : ''}" data-destination="${destination}" data-view="${view}" ${active ? 'aria-current="page"' : ''}>${icon({ process: 'play', config: 'settings', history: 'clock' }[view])}<span>${viewLabels[view]}</span></button></li>`;
+    });
+    return `<li class="destination-group"><h2 class="destination-heading">${icon({ local: 'monitor', dinahosting: 'server', aws: 'cloud' }[destination])}${labels[destination]}</h2><ul class="destination-views" role="list">${views.join('')}</ul></li>`;
+  });
   return `<aside class="sidebar"><div class="sidebar-heading">DESPLIEGUES<button data-action="about" aria-label="Información del asistente">${icon('more')}</button></div>
-    <nav class="destination-list" aria-label="Entornos de despliegue">${(['local', 'dinahosting', 'aws'] as Destination[]).map((d) => `<button class="nav-item destination-item ${state.destination === d ? 'active' : ''}" data-destination="${d}" aria-current="${state.destination === d ? 'page' : 'false'}">${icon({ local: 'monitor', dinahosting: 'server', aws: 'cloud' }[d])}<span>${labels[d]}</span>${state.destination === d ? icon('chevron') : ''}</button>`).join('')}</nav>
-    <div class="section-label">DETALLES DEL DESPLIEGUE</div><nav aria-label="Vistas del despliegue">${(['config', 'process', 'history'] as View[]).map((v) => `<button class="nav-item ${state.view === v ? 'active' : ''}" data-view="${v}">${icon({ process: 'play', config: 'settings', history: 'clock' }[v])}${viewLabels[v]}</button>`).join('')}</nav>
+    <nav class="destination-list" aria-label="Destinos de despliegue"><ul role="list">${destinations.join('')}</ul></nav>
     <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Configuración, herramientas, identidad STS, Git, DNS, bootstrap y revisión de cambios reales. Aprovisionamiento AWS en desarrollo.' : 'Local y Dinahosting ejecutan pasos reales. AWS incorpora comprobaciones previas.'}</div></aside>`;
 }
 function renderHeading() {
@@ -790,23 +811,12 @@ document.addEventListener('click', async (event) => {
   )
     return;
   const d = button.dataset;
-  if (d.destination) return navigate(d.destination as Destination);
   if (d.view) {
-    if (state.destination === 'aws' && d.view === 'process' && state.view === 'config') {
-      completed.clear();
-      skipped.clear();
-      awsSummaries.clear();
-      awsIdentities.clear();
-      awsSources.clear();
-      awsPrerequisites.clear();
-      awsReviews.clear();
-      awsError = '';
-      state.step = 0;
-    }
-    if (!['config', 'process', 'history'].includes(d.view)) return;
-    state.view = d.view as View;
-    render();
-    return;
+    const destination = d.destination ?? state.destination;
+    if (!Object.hasOwn(labels, destination) || !Object.hasOwn(viewLabels, d.view)) return;
+    const view = d.view as View;
+    if (destination === state.destination) return showDeploymentView(view);
+    return navigate(destination as Destination, view);
   }
   if (d.process) {
     executionId++;

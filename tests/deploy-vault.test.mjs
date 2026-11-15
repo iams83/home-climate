@@ -52,6 +52,7 @@ async function runtimeVaultUI(now = Date.now) {
     active: false,
     handlers: {},
     fields: {},
+    list: { innerHTML: '', scrollTop: 0 },
     exists: false,
     tokens: [],
     sealed: [],
@@ -101,6 +102,19 @@ async function runtimeVaultUI(now = Date.now) {
     addEventListener: () => {},
   };
   environment.dialog = dialog;
+  const menu = {
+    innerHTML: '',
+    open: false,
+    style: {},
+    offsetWidth: 180,
+    offsetHeight: 64,
+    matches: () => menu.open,
+    showPopover: () => (menu.open = true),
+    hidePopover: () => (menu.open = false),
+    querySelector: () => null,
+    focus() {},
+  };
+  environment.menu = menu;
   const exports = {};
   runInNewContext(outputText, {
     exports,
@@ -128,7 +142,14 @@ async function runtimeVaultUI(now = Date.now) {
       }
     },
     document: {
-      querySelector: () => dialog,
+      documentElement: { clientWidth: 800, clientHeight: 600 },
+      querySelector: (selector) =>
+        ({
+          '.vault-list': environment.list,
+          '#modal': dialog,
+          '#vault-tree-menu': menu,
+          '#vault-tree-menu:popover-open': menu.open ? menu : null,
+        })[selector] ?? null,
       addEventListener: (name, callback) => (environment.handlers[name] ||= []).push(callback),
     },
     window: { addEventListener: () => {} },
@@ -301,6 +322,149 @@ test('UI Secretos: explica la pérdida de contraseña y solo crea desde cero des
   assert.ok(e.calls.every(({ options }) => !options?.body?.includes(password)));
 });
 
+test('UI Secretos: agrupa por puntos y filtra por el nombre completo, conservando los pliegues', async () => {
+  const { ui, environment: e } = await runtimeVaultUI();
+  await ui.openUnifiedVault();
+  e.active = true;
+  e.vaults[0].unlocked = true;
+  e.vaults[0].entries = {
+    standalone: 'fixture-standalone-value',
+    service: 'fixture-prefix-value',
+    'service.auth.clientSecret': 'fixture-auth-value',
+    'service.auth.clientId': 'fixture-id-value',
+    'service..token': 'fixture-empty-segment-value',
+  };
+  const html = ui.renderVault();
+  assert.match(html, /data-vault-entry="standalone"[^>]*><span[^>]*>standalone<\/span>/);
+  assert.match(html, /data-vault-entry="service"/);
+  assert.match(html, /data-vault-branch="service" open>.*data-vault-branch="service\.auth" open>/);
+  assert.match(
+    html,
+    /data-vault-entry="service\.auth\.clientSecret"[^>]*><span[^>]*>clientSecret<\/span>/,
+  );
+  assert.match(
+    html,
+    /data-vault-branch="service\." open>.*\(vacío\).*data-vault-entry="service\.\.token"/,
+  );
+  assert.doesNotMatch(html, /fixture-auth-value/);
+
+  for (const callback of e.handlers.toggle)
+    callback({ target: { dataset: { vaultBranch: 'service' }, isConnected: true, open: false } });
+  await ui.vaultClick({ dataset: { vaultEntry: 'standalone' } });
+  assert.match(ui.renderVault(), /data-vault-branch="service"\s*>/);
+
+  const search = (value) => {
+    for (const callback of e.handlers.input) callback({ target: { id: 'vault-search', value } });
+    return e.list.innerHTML;
+  };
+  const match = search('AUTH.CLIENTSECRET');
+  assert.match(
+    match,
+    /data-vault-branch="service" open>.*data-vault-entry="service\.auth\.clientSecret"/,
+  );
+  assert.doesNotMatch(match, /standalone|clientId/);
+  assert.match(search('inexistente'), /No hay entradas que mostrar/);
+  assert.match(search(''), /data-vault-branch="service"\s*>/);
+
+  await ui.vaultClick({ dataset: { vaultEntry: 'service.auth.clientSecret' } });
+  assert.match(ui.renderVault(), /<h2>service\.auth\.clientSecret<\/h2>/);
+});
+
+test('UI Secretos: el menú pliega carpetas y confirma el borrado de las claves indicadas', async () => {
+  const { ui, environment: e } = await runtimeVaultUI();
+  e.metadata.references = [{ name: 'service.pending', usages: [] }];
+  await ui.openUnifiedVault();
+  e.active = true;
+  const vault = e.vaults[0];
+  vault.unlocked = true;
+  vault.entries = {
+    service: 'fixture-prefix-value',
+    'service.auth.key': 'fixture-auth-value',
+    'service.other': 'fixture-other-value',
+    'serviceable.key': 'fixture-other-prefix-value',
+    standalone: 'fixture-standalone-value',
+  };
+  const branch = { dataset: { vaultBranch: 'service' }, open: true };
+  const openMenu = (target, keyboard = false) => {
+    const row = {
+      dataset: target.dataset,
+      parentElement: target,
+      matches: () => target === branch,
+      isConnected: true,
+      focus() {},
+      getBoundingClientRect: () => ({ left: 20, bottom: 40 }),
+    };
+    let prevented = false;
+    const event = {
+      target: { closest: () => row },
+      preventDefault: () => (prevented = true),
+      ...(keyboard ? { shiftKey: true, key: 'F10' } : { clientX: 795, clientY: 595 }),
+    };
+    for (const callback of e.handlers[keyboard ? 'keydown' : 'contextmenu']) callback(event);
+    assert.equal(prevented, true);
+    assert.equal(e.menu.open, true);
+  };
+  const choose = (treeAction) =>
+    e.menu.onclick({
+      target: { closest: () => ({ dataset: { treeAction }, disabled: false }) },
+      stopPropagation() {},
+    });
+  const confirm = async () => {
+    const form = {
+      id: 'vault-form',
+      dataset: { vaultScope: 'local:', vaultForm: 'delete' },
+      querySelectorAll: () => [],
+    };
+    for (const callback of e.handlers.submit) await callback({ target: form, preventDefault() {} });
+  };
+
+  openMenu(branch);
+  assert.match(e.menu.innerHTML, /Plegar carpeta/);
+  assert.deepEqual(e.menu.style, { left: '616px', top: '532px' });
+  choose('toggle');
+  assert.equal(branch.open, false);
+  openMenu(branch, true);
+  assert.match(e.menu.innerHTML, /Desplegar carpeta/);
+  choose('toggle');
+  assert.equal(branch.open, true);
+
+  for (const callback of e.handlers.input)
+    callback({ target: { id: 'vault-search', value: 'auth.key' } });
+  assert.doesNotMatch(e.list.innerHTML, /service\.other/);
+  openMenu(branch);
+  choose('delete');
+  assert.match(
+    e.dialog.innerHTML,
+    /<code>service\.auth\.key<\/code>.*<code>service\.other<\/code>/,
+  );
+  assert.doesNotMatch(
+    e.dialog.innerHTML,
+    /<code>service<\/code>|serviceable|service\.pending|fixture-auth-value/,
+  );
+  await ui.vaultClick({ dataset: { vaultAction: 'cancel' } });
+  assert.equal(vault.names().length, 5);
+  assert.equal(vault.dirty, false);
+
+  openMenu(branch);
+  choose('delete');
+  await confirm();
+  assert.deepEqual(vault.names(), ['service', 'serviceable.key', 'standalone']);
+  assert.equal(vault.dirty, true);
+  for (const callback of e.handlers.input) callback({ target: { id: 'vault-search', value: '' } });
+  assert.match(e.list.innerHTML, /data-vault-entry="service\.pending".*No introducido todavía/);
+  openMenu({ dataset: { vaultEntry: 'service.pending' } });
+  assert.match(e.menu.innerHTML, /data-tree-action="delete" disabled/);
+
+  await ui.vaultClick({ dataset: { vaultEntry: 'standalone' } });
+  openMenu({ dataset: { vaultEntry: 'service' } });
+  assert.doesNotMatch(e.menu.innerHTML, /data-tree-action="toggle"/);
+  choose('delete');
+  assert.match(e.dialog.innerHTML, /<strong>service<\/strong>/);
+  await confirm();
+  assert.deepEqual(vault.names(), ['serviceable.key', 'standalone']);
+  assert.match(ui.renderVault(), /<h2>standalone<\/h2>/);
+});
+
 test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir un valor sin crear entradas vacías', async () => {
   const { ui, environment: e } = await runtimeVaultUI();
   e.metadata.references = [
@@ -320,7 +484,10 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
   const select = (name) => ui.vaultClick({ dataset: { vaultEntry: name } });
   let html = ui.renderVault();
   assert.match(html, /2 sin introducir/);
-  assert.match(html, /local.oauth<small>No introducido todavía/);
+  assert.match(
+    html,
+    /data-vault-entry="local\.oauth"[^>]*><span[^>]*>oauth<small>No introducido todavía/,
+  );
   assert.deepEqual(e.source.names(), ['fixture']);
   await select('local.oauth');
   assert.match(ui.renderVault(), /Solicitado por Local · dev, Local · main/);
@@ -342,7 +509,10 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
   assert.equal(e.source.value('local.oauth'), 'fixture-new-private-value');
   html = ui.renderVault();
   assert.match(html, /1 sin introducir/);
-  assert.doesNotMatch(html, /local.oauth<small>No introducido todavía|fixture-new-private-value/);
+  assert.doesNotMatch(
+    html,
+    /data-vault-entry="local\.oauth"[^>]*><span[^>]*>oauth<small>|fixture-new-private-value/,
+  );
   assert.match(html, /Cambios sin guardar/);
   e.metadata.references.push({
     name: 'new.reference',
@@ -353,7 +523,10 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
   await click('refresh-references');
   assert.deepEqual(e.source.names(), previousNames);
   assert.equal(e.source.dirty(), true);
-  assert.match(ui.renderVault(), /new.reference<small>No introducido todavía/);
+  assert.match(
+    ui.renderVault(),
+    /data-vault-entry="new\.reference"[^>]*><span[^>]*>reference<small>No introducido todavía/,
+  );
   assert.equal(e.calls.filter(({ url }) => url === '/api/local/secrets').length, previousFileReads);
   assert.ok(e.calls.every(({ options }) => !options?.body?.includes('fixture-new-private-value')));
   e.active = true;
@@ -394,7 +567,12 @@ test('explorador: mantiene sesiones independientes, confirma conflictos y conser
   e.fields['#vault-password'] = { value: password };
   await submit('unlock');
   e.vaults[1].entries.fixture = 'fixture-additional-value';
+  e.vaults[1].entries['extra.service.key'] = 'fixture-extra-value';
   assert.equal(ui.vaultContext().unlocked, true);
+  assert.match(
+    ui.renderVault(),
+    /data-vault-branch="extra" open>.*data-vault-entry="extra\.service\.key"/,
+  );
   assert.ok(
     ui.renderVaultSidebar().indexOf('Almacén unificado') <
       ui.renderVaultSidebar().indexOf('fixture-extra.json'),

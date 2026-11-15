@@ -20,6 +20,7 @@ type PickerOptions = {
   types: { description: string; accept: Record<string, string[]> }[];
 };
 type SecretRequirement = { name: string; usages: { destination: string; environment: string }[] };
+type SecretNode = { name?: string; children: Map<string, SecretNode> };
 declare global {
   interface Window {
     scrypt: { scrypt: ConstructorParameters<typeof SecretVault>[0] };
@@ -45,9 +46,11 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
   let pendingDownload: { revision: number; encoded: string } | undefined;
   let pendingDiscard: ((confirmed: boolean) => void) | undefined;
   let pendingCopy: string[] = [];
+  let pendingDeletion: string[] = [];
   let requirements: SecretRequirement[] = [],
     referenceWarnings: string[] = [];
   let pendingRequired = '';
+  const collapsedBranches = new Set<string>();
   let busy = false,
     revealed = false;
   let lastActivity = Date.now();
@@ -143,15 +146,94 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       local && requirements.some((entry) => entry.name === name) && !vault.names().includes(name)
     );
   }
-  function renderEntries(names: string[]) {
-    return names.length
-      ? names
-          .map(
-            (name) =>
-              `<button class="vault-entry ${selected === name ? 'selected' : ''} ${missingRequirement(name) ? 'missing' : ''}" data-vault-entry="${escape(name)}" aria-pressed="${selected === name}">${icon('key')}<span class="vault-entry-label">${escape(name)}${missingRequirement(name) ? '<small>No introducido todavía</small>' : ''}</span>${icon('chevron')}</button>`,
-          )
-          .join('')
+  function renderEntries(storedNames = new Set(vault.names())) {
+    const names = new Set([...storedNames, ...requirements.map((entry) => entry.name)]);
+    const filter = query.toLowerCase();
+    const tree = new Map<string, SecretNode>();
+    for (const name of names) {
+      if (!name.toLowerCase().includes(filter)) continue;
+      let children = tree;
+      const segments = name.split('.');
+      for (const [index, segment] of segments.entries()) {
+        let node = children.get(segment);
+        if (!node) {
+          node = { children: new Map() };
+          children.set(segment, node);
+        }
+        if (index === segments.length - 1) node.name = name;
+        children = node.children;
+      }
+    }
+    const renderNodes = (nodes: Map<string, SecretNode>, prefix: string, depth: number): string => {
+      const indent = `style="--vault-indent: ${Math.min(depth, 6) * 30}px"`;
+      return [...nodes]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([segment, node]) => {
+          const label = escape(segment || '(vacío)');
+          const path = prefix + segment;
+          const escapedPath = escape(path);
+          const missing = node.name !== undefined && !storedNames.has(node.name);
+          const entry =
+            node.name === undefined
+              ? ''
+              : `<button class="vault-entry ${selected === node.name ? 'selected' : ''} ${missing ? 'missing' : ''}" ${indent} data-vault-entry="${escapedPath}" title="${escapedPath}" aria-pressed="${selected === node.name}" aria-keyshortcuts="Shift+F10">${icon('key')}<span class="vault-entry-label">${label}${missing ? '<small>No introducido todavía</small>' : ''}</span>${icon('chevron')}</button>`;
+          const branch = node.children.size
+            ? `<details class="vault-branch" data-vault-branch="${escapedPath}" ${filter || !collapsedBranches.has(path) ? 'open' : ''}><summary class="vault-entry" ${indent} title="${escapedPath}" aria-keyshortcuts="Shift+F10">${icon('folder')}<span>${label}</span>${icon('chevron')}</summary>${renderNodes(node.children, path + '.', depth + 1)}</details>`
+            : '';
+          return entry + branch;
+        })
+        .join('');
+    };
+    return tree.size
+      ? renderNodes(tree, '', 0)
       : '<div class="empty-state">No hay entradas que mostrar.</div>';
+  }
+  function confirmDeletion(path: string, names: string[], folder = false) {
+    if (!names.length) return;
+    pendingDeletion = names;
+    show(
+      folder ? 'Eliminar carpeta' : 'Eliminar secreto',
+      folder
+        ? `<p>Se eliminarán las siguientes entradas de <strong>${escape(path || '(vacío)')}</strong>, incluidas las de sus subcarpetas.</p><ul class="vault-delete-list">${names.map((name) => `<li><code>${escape(name)}</code></li>`).join('')}</ul><p>El borrado se aplica al fichero cuando guardas los cambios.</p>`
+        : `<p>Se eliminará <strong>${escape(path)}</strong> del fichero cuando guardes los cambios.</p>`,
+      'delete',
+      folder ? 'Eliminar carpeta' : 'Eliminar entrada',
+    );
+  }
+  function openTreeMenu(event: MouseEvent | KeyboardEvent) {
+    if (!active() || !vault.unlocked || busy || dialog.open) return;
+    const row = (event.target as Element | null)?.closest<HTMLElement>(
+      '.vault-list [data-vault-entry], .vault-list .vault-branch > summary',
+    );
+    if (!row) return;
+    const branch = row.matches('summary') ? (row.parentElement as HTMLDetailsElement) : null;
+    const path = branch?.dataset.vaultBranch ?? row.dataset.vaultEntry!;
+    const names = vault
+      .names()
+      .filter((name) => (branch ? name.startsWith(path + '.') : name === path));
+    const menu = document.querySelector<HTMLElement>('#vault-tree-menu')!;
+    event.preventDefault();
+    lastActivity = Date.now();
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    menu.innerHTML = `${branch ? `<button type="button" data-tree-action="toggle">${icon(branch.open ? 'chevron' : 'down')}${branch.open ? 'Plegar carpeta' : 'Desplegar carpeta'}</button>` : ''}<button type="button" data-tree-action="delete" ${names.length ? '' : 'disabled'}>${icon('trash')}${branch ? 'Eliminar carpeta' : 'Eliminar clave'}</button>`;
+    menu.onclick = (click) => {
+      const button = (click.target as Element).closest<HTMLButtonElement>('[data-tree-action]');
+      if (!button || button.disabled) return;
+      click.stopPropagation();
+      menu.hidePopover();
+      if (!row.isConnected || !active() || !vault.unlocked || busy) return;
+      if (button.dataset.treeAction === 'delete') confirmDeletion(path, names, Boolean(branch));
+      else if (branch) branch.open = !branch.open;
+    };
+    row.focus({ preventScroll: true });
+    menu.showPopover();
+    const bounds = row.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const x = 'clientX' in event ? event.clientX : bounds.left;
+    const y = 'clientY' in event ? event.clientY : bounds.bottom;
+    menu.style.left = `${Math.max(4, Math.min(x, clientWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(y, clientHeight - menu.offsetHeight - 4))}px`;
+    (menu.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menu).focus();
   }
   function renderVault() {
     const header = `<header class="workspace-heading"><div><span class="field-label">${local ? 'ALMACÉN UNIFICADO' : 'GESTOR DE SECRETOS'}</span><h1 class="vault-title">${escape(filename || 'Secretos locales')}</h1></div><div class="local-controls">${vault.unlocked ? `${action('save', local || handle ? 'Guardar fichero' : 'Guardar como…', 'file', false, true)}${action('save-as', 'Descargar copia', 'external')}${action('rekey', 'Cambiar contraseña', 'key')}${action('lock', 'Bloquear', 'lock')}` : ''}${local && backing?.exists ? action('create-token', 'Crear token', 'key', !vault.unlocked || vault.dirty) + action('tokens', 'Tokens CLI', 'key') : ''}${local ? action('refresh-references', 'Actualizar referencias', 'refresh') + action('reload-local', 'Recargar fichero', 'refresh') : action('close', 'Cerrar fichero', 'stop')}</div></header>`;
@@ -168,21 +250,15 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       return `${header}${status}<div class="empty-state">${busy ? 'Consultando el fichero configurado…' : 'Recarga para consultar el fichero configurado.'}</div><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
     if (!vault.unlocked)
       return `${header}${location}${status}<section class="vault-drop-zone" ${local ? '' : 'data-vault-drop'}><div class="vault-drop-icon">${icon(filename ? 'lock' : 'folder')}</div><h2>${local && !backing?.exists ? 'El fichero configurado aún no existe' : filename ? 'Fichero bloqueado' : 'Abre tu fichero de secretos'}</h2><p>${local ? (backing?.exists ? 'Introduce la contraseña para consultar y editar sus entradas.' : 'Crea una contraseña nueva para empezar de cero en esta misma ruta. Después guarda el fichero y añade los secretos necesarios.') : filename ? 'Introduce la contraseña para consultar y editar sus entradas.' : 'Arrastra aquí un fichero cifrado o selecciónalo desde tu equipo.'}</p>${local && backing?.exists ? recoveryHelp() : ''}<div class="detail-actions">${local ? (backing?.exists ? action('unlock', 'Desbloquear', 'key', false, true) : action('new', 'Crear fichero', 'plus', false, true)) : (filename ? action('unlock', 'Desbloquear', 'key', false, true) : action('open', 'Abrir fichero', 'folder', false, true)) + action('new', 'Crear fichero', 'plus')}</div><small>AES-256-GCM · scrypt · contraseña de al menos 16 bytes</small></section><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
-    const names = [
-      ...new Set([...vault.names(), ...(local ? requirements.map((entry) => entry.name) : [])]),
-    ]
-      .filter((name) => name.toLowerCase().includes(query.toLowerCase()))
-      .sort((a, b) => a.localeCompare(b));
-    const missingCount = local
-      ? requirements.filter((entry) => !vault.names().includes(entry.name)).length
-      : 0;
+    const storedNames = new Set(vault.names());
+    const missingCount = requirements.filter((entry) => !storedNames.has(entry.name)).length;
     const detail =
-      selected && vault.names().includes(selected)
+      selected && storedNames.has(selected)
         ? `<section class="panel"><div class="panel-heading"><span>Detalle del secreto</span><span class="badge">TEXTO</span></div><div class="detail-body"><h2>${escape(selected)}</h2><div class="command-label"><span>Valor del secreto</span><span>${revealed ? 'VISIBLE' : 'OCULTO'}</span></div><pre class="vault-value">${revealed ? escape(vault.value(selected)) : '••••••••••••••••'}</pre><div class="detail-actions">${action('reveal', revealed ? 'Ocultar valor' : 'Mostrar valor', 'eye')}${action('edit', 'Editar', 'settings')}${action('delete', 'Eliminar', 'trash')}</div><p class="workflow-note">Los cambios se aplican al fichero cuando lo guardas cifrado.</p></div></section>`
         : selected && missingRequirement(selected)
           ? `<section class="panel"><div class="panel-heading"><span>Secreto solicitado</span><span class="badge warn">No introducido todavía</span></div><div class="detail-body"><h2>${escape(selected)}</h2><p>Solicitado por ${escape(requestedBy(selected))}.</p><p>Introduce un valor para crear esta entrada en el almacén unificado.</p><div class="detail-actions">${action('create-required', 'Introducir valor', 'plus', false, true)}</div><p class="workflow-note">Después guarda el fichero cifrado para conservarlo.</p></div></section>`
           : '<section class="panel"><div class="empty-state">Selecciona una entrada para ver su detalle o crea un secreto.</div></section>';
-    return `${header}${location}${status}${local && referenceWarnings.length ? `<div class="notice" role="status">${referenceWarnings.map(escape).join('<br>')}</div>` : ''}<div class="notice ${vault.dirty ? 'production' : ''}">${vault.dirty ? 'Cambios sin guardar. Guarda el fichero cifrado antes de cerrarlo.' : 'El fichero está desbloqueado. Los valores se muestran solo al solicitarlos.'}</div><div class="process-toolbar"><h2 class="section-title">Secretos <span class="badge">${vault.names().length}</span>${missingCount ? `<span class="badge warn">${missingCount} sin introducir</span>` : ''}</h2>${action('add', 'Crear secreto', 'plus', false, true)}</div><div class="vault-grid"><section class="panel"><div class="vault-search"><label for="vault-search">Buscar por nombre</label><input id="vault-search" type="search" value="${escape(query)}" placeholder="Filtrar entradas…" autocomplete="off" /></div><div class="vault-list">${renderEntries(names)}</div></section>${detail}</div><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
+    return `${header}${location}${status}${local && referenceWarnings.length ? `<div class="notice" role="status">${referenceWarnings.map(escape).join('<br>')}</div>` : ''}<div class="notice ${vault.dirty ? 'production' : ''}">${vault.dirty ? 'Cambios sin guardar. Guarda el fichero cifrado antes de cerrarlo.' : 'El fichero está desbloqueado. Los valores se muestran solo al solicitarlos.'}</div><div class="process-toolbar"><h2 class="section-title">Secretos <span class="badge">${storedNames.size}</span>${missingCount ? `<span class="badge warn">${missingCount} sin introducir</span>` : ''}</h2>${action('add', 'Crear secreto', 'plus', false, true)}</div><div class="vault-grid"><section class="panel"><div class="vault-search"><label for="vault-search">Buscar por nombre</label><input id="vault-search" type="search" value="${escape(query)}" placeholder="Filtrar entradas…" autocomplete="off" /></div><div class="vault-list">${renderEntries(storedNames)}</div><div id="vault-tree-menu" popover="auto" role="group" aria-label="Acciones del árbol de secretos" tabindex="-1"></div></section>${detail}</div><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
   }
 
   async function loadFile(file: File) {
@@ -197,6 +273,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       const next = await file.text();
       // Keep only the selected encrypted file. Decryption happens after entering a password.
       vault.lock();
+      collapsedBranches.clear();
       encoded = next;
       openingPassword = '';
       filename = file.name;
@@ -327,6 +404,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       handle = undefined;
     }
     vault.lock();
+    collapsedBranches.clear();
     openingPassword = '';
     if (source === 'local') sourceChanged();
     selected = '';
@@ -334,6 +412,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     query = '';
     message = 'Fichero bloqueado.';
     pendingDownload = undefined;
+    pendingDeletion = [];
     if (dialog.querySelector<HTMLFormElement>('#vault-form')?.dataset.vaultScope === scope) {
       dialog.close();
       dialog.innerHTML = '';
@@ -393,6 +472,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         break;
       case 'cancel':
         pendingCopy = [];
+        pendingDeletion = [];
         pendingRequired = '';
         dialog.close();
         dialog.innerHTML = '';
@@ -474,12 +554,8 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         ).join('');
         break;
       case 'delete':
-        show(
-          'Eliminar secreto',
-          `<p>Se eliminará <strong>${escape(selected)}</strong> del fichero cuando guardes los cambios.</p>`,
-          'delete',
-          'Eliminar entrada',
-        );
+        if (vault.unlocked && vault.names().includes(selected))
+          confirmDeletion(selected, [selected]);
         break;
       case 'rekey':
         show(
@@ -596,9 +672,15 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
           revealed = false;
         }
         if (mode === 'delete') {
-          vault.remove(selected);
-          selected = '';
-          revealed = false;
+          const storedNames = new Set(vault.names());
+          if (!pendingDeletion.length || pendingDeletion.some((name) => !storedNames.has(name)))
+            throw new Error('Las entradas han cambiado. Abre de nuevo la confirmación de borrado.');
+          for (const name of pendingDeletion) vault.remove(name);
+          if (pendingDeletion.includes(selected)) {
+            selected = '';
+            revealed = false;
+          }
+          pendingDeletion = [];
         }
         if (mode === 'saved' && pendingDownload) {
           vault.markSaved(pendingDownload.revision);
@@ -642,14 +724,30 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       lastActivity = Date.now();
       const input = event.target as HTMLInputElement;
       if (input.id === 'vault-search') {
-        const start = input.selectionStart;
+        document.querySelector<HTMLElement>('#vault-tree-menu:popover-open')?.hidePopover();
         query = input.value;
-        refresh();
-        const next = document.querySelector<HTMLInputElement>('#vault-search')!;
-        next.focus();
-        if (start !== null) next.setSelectionRange(start, start);
+        const list = document.querySelector<HTMLElement>('.vault-list')!;
+        list.innerHTML = renderEntries();
+        list.scrollTop = 0;
       }
     });
+    document.addEventListener('contextmenu', openTreeMenu);
+    document.addEventListener('keydown', (event) => {
+      if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu')
+        openTreeMenu(event);
+    });
+    document.addEventListener(
+      'toggle',
+      (event) => {
+        if (!active() || query) return;
+        const branch = event.target as HTMLDetailsElement;
+        const path = branch.dataset.vaultBranch;
+        if (path === undefined || !branch.isConnected) return;
+        if (branch.open) collapsedBranches.delete(path);
+        else collapsedBranches.add(path);
+      },
+      true,
+    );
     document.addEventListener('pointerdown', () => {
       if (active()) lastActivity = Date.now();
     });
@@ -676,6 +774,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       else {
         dialog.innerHTML = '';
         pendingDownload = undefined;
+        pendingDeletion = [];
         pendingDiscard?.(false);
         pendingDiscard = undefined;
       }
@@ -688,6 +787,8 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     });
     window.addEventListener('pagehide', () => {
       vault.lock();
+      collapsedBranches.clear();
+      pendingDeletion = [];
       openingPassword = '';
       dialog.innerHTML = '';
     });
@@ -763,6 +864,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         throw new Error('El almacén unificado local no está disponible. Reinicia el asistente.');
       if (!force && backing?.path === metadata.file) return;
       vault.lock();
+      collapsedBranches.clear();
       backing = undefined;
       openingPassword = '';
       encoded = filename = '';

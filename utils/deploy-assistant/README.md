@@ -27,6 +27,8 @@ Abrir <http://127.0.0.1:4317>. Reiniciar el launcher y recargar tras cambiar fue
 
 El almacén maestro es `.local/local/secrets.enc.json`, compartido entre ramas/destinos. Crearlo/desbloquearlo desde **Secretos**. Si se pierde la contraseña, el usuario puede borrar manualmente ese fichero y pulsar **Recargar fichero**; solo cuando falta se ofrece empezar de cero. Se pierden entradas y claves de generaciones anteriores, que deben volver a prepararse.
 
+En **Despliegues**, abre **Configuración**, **Proceso** o **Historial** directamente bajo **Local**, **Dinahosting** o **AWS** en el panel izquierdo.
+
 Recorrido mínimo:
 
 1. **Secretos:** crear/desbloquear el maestro e introducir y guardar las referencias pendientes.
@@ -177,6 +179,10 @@ continúan funcionando. La guía del CLI concentra límites y recuperación.
 **Secretos** es una sección única del asistente y fija el almacén unificado local como fuente del sistema para todos los destinos. Las vistas de cada despliegue son Configuración, Proceso e Historial. Los proveedores de secretos del servidor se seleccionan en Configuración; no cambian la fuente del asistente. **Abrir fichero…**, arrastrar un sobre o **Nuevo fichero…** añaden sesiones independientes con contraseña, selección, búsqueda, cambios y bloqueo. Cambiar de fichero no cierra otros; bloquear/cerrar pide resolver cambios pendientes. El maestro no se sustituye ni cierra al abrir otro.
 
 Permite mostrar valores, crear/editar/renombrar/borrar, generar valores, renovar contraseña y guardar/descargar. **Copiar entrada/todas al unificado** revisa conflictos, sin borrar origen ni guardar automáticamente. Los archivos adicionales nunca alimentan la configuración.
+
+Cada almacén muestra los secretos en un árbol plegable. Por ejemplo, `google.oauth.clientSecret` aparece como `clientSecret` dentro de `google` y `oauth`. El detalle muestra el nombre completo. La búsqueda filtra por ese nombre y despliega las ramas de las coincidencias.
+
+Pulsa el botón secundario o `Mayús+F10` sobre una fila para abrir su menú contextual. Desde ahí puedes plegar o desplegar una carpeta, eliminar una clave o eliminar las entradas guardadas de una carpeta y sus subcarpetas. La confirmación de carpeta enumera todas las entradas afectadas, incluso si la búsqueda las oculta. Una clave que coincide con el nombre de la carpeta se elimina desde su propia fila. Los borrados se aplican al fichero al guardarlo.
 
 Las referencias ausentes de configuraciones guardadas dev/main aparecen como **No introducido todavía**, con sus consumidores y **Introducir valor**. Solo se crean al darles valor y requieren **Guardar fichero**. **Actualizar referencias** relee capas sin descartar cambios; borradores no participan. La capa privada remota Dinahosting usa la última lectura del editor: abrir esa configuración primero si falta.
 
