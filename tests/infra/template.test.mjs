@@ -262,18 +262,43 @@ test('IAM: creación con ámbito válido y condiciones; runtime autoriza UpdateI
       .flatMap((resource) => resource.Properties.PolicyDocument.Statement);
     const permission = (action) =>
       statements.filter((statement) => [].concat(statement.Action).includes(action));
+    const runtimeNameArn = `arn:aws:iam::${c.aws.accountId}:role/${c.names.stem}-runtime`;
+    const runtimePathArn = `arn:aws:iam::${c.aws.accountId}:role/${c.project.name}/${environment}/runtime/${c.names.stem}-*`;
+    const byRuntimeName = statements.filter((statement) => statement.Resource === runtimeNameArn);
+    assert.equal(byRuntimeName.length, 1);
+    assert.deepEqual(byRuntimeName[0].Action, ['iam:GetRole', 'iam:DeleteRole']);
+    for (const action of ['iam:GetRole', 'iam:DeleteRole', 'iam:CreateRole', 'iam:PassRole']) {
+      assert.ok(permission(action).some((statement) => statement.Resource === runtimePathArn));
+    }
+    const stageTags = [
+      `arn:aws:apigateway:${c.aws.region}::/apis/*/stages`,
+      `arn:aws:apigateway:${c.aws.region}::/apis/*/stages/$default`,
+    ];
+    for (const action of ['apigateway:TagResource', 'apigateway:UntagResource']) {
+      const matches = permission(action);
+      assert.equal(matches.length, 1);
+      assert.deepEqual(matches[0].Resource, stageTags);
+    }
     const certificate = permission('acm:RequestCertificate');
     assert.equal(certificate.length, 1);
     assert.equal(certificate[0].Resource, '*');
     assert.deepEqual(certificate[0].Condition['ForAllValues:StringEquals']['acm:DomainNames'], [
       c.names.hostname,
     ]);
-    assert.equal(certificate[0].Condition.StringEquals['acm:ValidationMethod'], 'DNS');
-    for (const action of [
-      'acm:RequestCertificate',
-      'cloudfront:CreateDistribution',
-      'cloudfront:CreateFunction',
-    ]) {
+    assert.deepEqual(certificate[0].Condition.StringEquals, {
+      'aws:RequestedRegion': 'us-east-1',
+      'acm:ValidationMethod': 'DNS',
+    });
+    assert.deepEqual(certificate[0].Condition.StringEqualsIfExists, {
+      'aws:RequestTag/Project': c.project.name,
+      'aws:RequestTag/Environment': environment,
+      'acm:Export': 'DISABLED',
+    });
+    assert.deepEqual(certificate[0].Condition.Null, {
+      'acm:DomainNames': 'false',
+      'acm:CertificateAuthority': 'true',
+    });
+    for (const action of ['cloudfront:CreateDistribution', 'cloudfront:CreateFunction']) {
       const [statement] = permission(action);
       assert.equal(statement.Resource, '*');
       assert.equal(statement.Condition.StringEquals['aws:RequestTag/Project'], c.project.name);

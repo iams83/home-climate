@@ -171,9 +171,18 @@ export function executionPermissions(
       bootstrapRead,
       statement(['acm:RequestCertificate'], ['*'], {
         StringEquals: {
+          'aws:RequestedRegion': 'us-east-1',
+          'acm:ValidationMethod': 'DNS',
+        },
+        // CloudFormation puede solicitar el certificado antes de aplicar las etiquetas.
+        StringEqualsIfExists: {
           'aws:RequestTag/Project': c.project.name,
           'aws:RequestTag/Environment': c.environment,
-          'acm:ValidationMethod': 'DNS',
+          'acm:Export': 'DISABLED',
+        },
+        Null: {
+          'acm:DomainNames': 'false',
+          'acm:CertificateAuthority': 'true',
         },
         'ForAllValues:StringEquals': { 'acm:DomainNames': [c.names.hostname] },
       }),
@@ -219,6 +228,11 @@ export function executionPermissions(
     statement(['iam:CreateRole', 'iam:PutRolePermissionsBoundary'], [appRoles], {
       StringEquals: { 'iam:PermissionsBoundary': boundary },
     }),
+    // IAM evalúa el nombre sin path al consultar o borrar el rol antes de que exista.
+    statement(
+      ['iam:GetRole', 'iam:DeleteRole'],
+      [`arn:aws:iam::${c.aws.accountId}:role/${c.names.stem}-runtime`],
+    ),
     statement(
       [
         'iam:GetRole',
@@ -283,6 +297,13 @@ export function executionPermissions(
         `arn:aws:apigateway:${c.aws.region}::/apis`,
         `arn:aws:apigateway:${c.aws.region}::/apis/*`,
         `arn:aws:apigateway:${c.aws.region}::/tags/*`,
+      ],
+    ),
+    statement(
+      ['apigateway:TagResource', 'apigateway:UntagResource'],
+      [
+        `arn:aws:apigateway:${c.aws.region}::/apis/*/stages`,
+        `arn:aws:apigateway:${c.aws.region}::/apis/*/stages/$default`,
       ],
     ),
     statement(['cloudfront:CreateDistribution', 'cloudfront:CreateFunction'], ['*'], {

@@ -1,6 +1,6 @@
 # AWS: aprovisionamiento y publicación
 
-La infraestructura está definida en CDK TypeScript y se valida mediante síntesis sin credenciales. Los datos de ejemplo no sirven para desplegar. La primera ejecución real sigue pendiente; consulta [estado](estado.md). El contrato YAML está en [configuración](configuracion.md).
+La infraestructura está definida en CDK TypeScript y se valida mediante síntesis sin credenciales. Los datos de ejemplo no sirven para desplegar. Consulta [estado](estado.md) para la evidencia de la plataforma, la publicación y la aceptación. El contrato YAML está en [configuración](configuracion.md).
 
 Para ejecutar preparación, primera publicación y actualizaciones en orden, sigue el [checklist AWS](deployment/aws.md). CodeBuild aporta el SHA de Source como revisión explícita; el build lo guarda en el HTML y paquetes, y Lambda lo contrasta con su `APP_REVISION` al arrancar.
 
@@ -106,6 +106,10 @@ Secrets Manager crea inicialmente un JSON con `demo.signingKey` aleatoria. Si se
 Lambda tiene permisos para su tabla/bucket/secreto/logs y un límite de permisos creado por la plataforma. Los builds de capas asumen roles propios de despliegue que solo pueden modificar sus stacks y pasar el rol CloudFormation de esa capa. La ejecución CloudFormation restringe nombres físicos e IAM y limita Route 53 al subdominio del proyecto. AWS asigna IDs de API Gateway y CloudFront; algunos permisos de creación/consulta necesitan un ámbito más amplio dentro de la cuenta. Estos roles no constituyen una frontera equivalente a cuentas AWS separadas. Sus permisos deben verificarse mediante la primera ejecución real; una síntesis no prueba autorización IAM.
 
 Los roles de foundation/certificate/application publican templates en el toolkit compartido bajo `<proyecto>-<entorno>/<capa>/`; platform utiliza el bootstrap estándar. Las políticas restringen nombres, ARNs, dominio y etiquetas donde AWS los admite; algunas consultas/creaciones necesitan `*`. El detalle ejecutable está en [permissions.ts](../infra/src/permissions.ts) y [platform.ts](../infra/src/platform.ts), contrastado por [pruebas IAM](../tests/infra/template.test.mjs).
+
+El rol de certificate permite solicitar en `us-east-1` un certificado público no exportable, con validación DNS y únicamente para el dominio del entorno. Las etiquetas de proyecto y entorno deben coincidir cuando figuran en la solicitud. El recurso de CloudFormation también las declara para que queden en el certificado. Si la primera creación de certificate termina en `ROLLBACK_COMPLETE`, resuelve el fallo y comprueba el inventario antes de retirar ese stack y reintentar el paso `Foundation` de la misma ejecución.
+
+El rol de application puede consultar y borrar por nombre exacto el rol de runtime durante la creación y el rollback, cuando IAM todavía no puede resolver su path. La creación, los cambios de políticas y `PassRole` conservan el alcance por path. El proveedor de HTTP API V2 también requiere permisos de etiquetado sobre la colección de stages y el stage `$default` de la región. Si falla la primera creación, contrasta el inventario de CloudFormation con los servicios. Si quedó un bucket web o grupo de logs retenido, impórtalo con su ID lógico original antes de reintentar `Publish`.
 
 Al cambiar permisos o límites, actualiza platform de cada entorno afectado antes de redeplegar application. Las políticas incluyen DynamoDB Query/ConditionCheckItem, S3 ListBucket y Cognito DescribeUserPoolDomain; AccessDenied debe corregirse, sin fallback a otro proveedor.
 

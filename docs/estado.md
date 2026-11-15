@@ -1,6 +1,6 @@
 # Estado y próximos pasos
 
-Revisado el **2 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
+Revisado el **15 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
 
 ## Implementado
 
@@ -35,14 +35,24 @@ La cobertura incluye contrato de documentos y concurrencia simulada, sesiones, s
 
 El diagnóstico de cambio de huella SFTP muestra la esperada y la recibida sin modificar la configuración. Verificado con un servidor SSH real en loopback: rechazo antes de autenticar y sin escrituras, y conexión/copia con la huella correcta. Los errores de autenticación y red conservan el mensaje general sin revelar la causa interna. Esta comprobación no acredita la huella ni la conexión del hosting real.
 
-Existe aceptación previa de identidad, zona y toolkit CDK en la instalación configurada; no se ha repetido ni ampliado durante esta integración. La primera publicación AWS y la aceptación dev/main con servicios reales siguen pendientes. La evidencia anterior de Local/Dinahosting tampoco acredita el contrato actual de documentos ni la persistencia tras reiniciar.
+El primer intento de `web-template-main` (`a110ba32-0025-4e18-a480-4272580bd9da`, del 2 de noviembre) falló en `Source / Git` cuando la conexión estaba pendiente. Tras autorizar GitHub, el 15 de noviembre `Tools` falló al resolver `public.ecr.aws/codebuild/standard:7.0`. El repositorio ECR de herramientas estaba vacío. El commit `cd5f34f` fijó por digest la base pública CodeBuild Amazon Linux 2023 `linux/amd64` y se publicó en `main` y en la nueva rama `dev`. En la ejecución `f967ce5b-8782-431c-9418-f59aacc529f5`, CodeBuild terminó `Tools` en `SUCCEEDED` y publicó `v1` en el ECR de `main`. La plataforma de `dev` requiere su propio aprovisionamiento.
+
+En esa ejecución, el primer intento de `Foundation` creó `web-template-main-foundation` y su recurso de Secrets Manager. El stack `web-template-main-certificate` en `us-east-1` terminó en `ROLLBACK_COMPLETE` tras un `AccessDenied` de `acm:RequestCertificate` y el certificado quedó sin ID físico. Mediante AWS CLI se aplicó un change set que solo modificó la política IAM del rol de certificate y se eliminó el stack fallido tras comprobar su inventario. El reintento en la misma ejecución terminó en `Succeeded`; se comprobó el mismo ID del stack de datos, el nuevo `certificate` en `CREATE_COMPLETE` y el certificado de `web-template.lavandadev.net` en `ISSUED`, con exportación desactivada.
+
+`Application` completó la compilación. El primer intento de `Publish` terminó con `application` en `ROLLBACK_FAILED` por `iam:GetRole` e `iam:DeleteRole` sobre el nombre del rol de runtime antes de existir. Se comprobó la ausencia del rol, el bucket web y el grupo de logs. Un change set de `platform` añadió únicamente esas dos acciones sobre el nombre exacto de main. AWS CLI retiró el stack fallido y reintentó `Publish` con los artefactos de la misma ejecución.
+
+El siguiente intento llegó a crear recursos de application y falló al etiquetar el stage por defecto de HTTP API. El proveedor de CloudFormation declara `apigateway:TagResource` y `apigateway:UntagResource`; un segundo change set de `platform` los acotó a la colección de stages y a `$default`. El rollback dejó retenidos el bucket web y el grupo de logs. AWS CLI retiró el stack en rollback e importó ambos recursos con sus IDs lógicos originales antes de reintentar `Publish` en la misma ejecución.
+
+El 15 de noviembre `Publish` terminó en `Succeeded` para la revisión `cd5f34ff1755e882ba5cb2fe340829753e536e40`. `application` quedó en `UPDATE_COMPLETE` con Lambda y CloudFront creados y conservó los stacks foundation y certificate. Un smoke independiente verificó la URL `https://web-template.lavandadev.net`, la identidad y revisión de frontend/API, health y assets. El perfil publicado tiene autenticación, documentos y ficheros en `none`.
+
+La instalación tenía aceptación previa de identidad, zona y toolkit CDK. Siguen pendientes el despliegue de dev y la aceptación con los proveedores opcionales habilitados. La evidencia anterior de Local/Dinahosting tampoco acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
 ## Pendientes prioritarios
 
 1. Aceptar las instalaciones con el [checklist por destino](deployment/README.md): sesiones, permisos, persistencia tras reinicio y copias/restauración.
 2. Verificar MySQL/MariaDB y DynamoDB reales: concurrencia, consultas, transacciones, idempotencia, TTL y permisos sobre el esquema vigente.
 3. Operar retención física, caducados y copias/restauración conforme a [desarrollo local](desarrollo-local.md#mysql-y-mariadb-desde-local).
-4. Cerrar AWS: caché HTML, retención de assets y cabeceras CloudFront, bases Docker por digest, aprovisionamiento del launcher, generaciones de secretos y retirada.
+4. Cerrar AWS: caché HTML, retención de assets y cabeceras CloudFront, bases de la imagen Lambda por digest, aprovisionamiento del launcher, generaciones de secretos y retirada.
 5. Aceptar la interfaz del launcher en una instalación real: accesibilidad, responsive, almacén y conflictos.
 
 Los cambios del núcleo se revisan, verifican y registran según [forks](forks.md#actualizar-web-template). Cada producto conserva sus fallos y aceptación en `product/docs/estado.md`.
