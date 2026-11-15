@@ -1,6 +1,14 @@
-# Dominio y retornos adicionales propios de AWS main.
+# Dominio e identidad del despliegue AWS main.
 app:
   publicUrl: https://${project.name}.${config.infrastructure.aws.dns.zoneName}
+services:
+  database:
+    provider: dynamodb
+    table: ${resources.database.table}
+  auth:
+    provider: google
+    clientId: ${secret.google.clientId}
+    clientSecret: ${secret.google.clientSecret}
 infrastructure:
   aws:
     cognitoCallbacks: []
