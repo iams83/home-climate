@@ -101,7 +101,7 @@ Cognito tiene un pool por proyecto/entorno, registro con email/verificación y r
 
 Secrets Manager crea inicialmente un JSON con `demo.signingKey` aleatoria. Si seleccionas Google directo o MySQL/MariaDB, añade `google.clientSecret` o `mysql.connection` mediante un canal privado del servicio. CDK no copia secretos reales desde el equipo ni los introduce en imágenes o artefactos.
 
-El montaje AWS de `main` usa Google directo y DynamoDB para sesiones y estado OAuth. Registra `https://<dominio>/api/auth/callback` en el cliente OAuth de tipo aplicación web y añade `google.clientId` y `google.clientSecret` al diccionario del secreto existente. El bucket de ficheros es opcional. Los permisos de DynamoDB se aplican en platform antes de que el pipeline de `main` cree la tabla en foundation y publique Lambda.
+El montaje AWS de `main` usa Google directo y DynamoDB para sesiones y estado OAuth. Registra `https://<dominio>/api/auth/callback` en el cliente OAuth de tipo aplicación web y añade `google.clientId` y `google.clientSecret` al diccionario del secreto existente. El montaje habilita también un bucket S3 privado para los ficheros de la aplicación. Aplica los permisos de DynamoDB y S3 en platform antes de que el pipeline de `main` cree los recursos en foundation y publique Lambda.
 
 ## Permisos, recuperación y retirada
 

@@ -1,7 +1,10 @@
-# Dominio e identidad del despliegue AWS main.
+# Dominio y proveedores del despliegue AWS main.
 app:
   publicUrl: https://${project.name}.${config.infrastructure.aws.dns.zoneName}
 services:
+  files:
+    provider: s3
+    bucket: ${resources.files.bucket}
   database:
     provider: dynamodb
     table: ${resources.database.table}
