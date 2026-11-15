@@ -62,7 +62,7 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 ## Cada actualización y recuperación
 
 - [ ] Guardar y subir un commit a la rama dev/main elegida; seguir su pipeline hasta Publish y smoke. No hay despliegues PR ni previews. El SHA procede de Source, no de tu variable local.
-- [ ] Si cambian plataforma/IAM/herramientas, actualizar `aws:platform` expresamente para cada entorno afectado según [permisos y recuperación](../aws.md#permisos-recuperación-y-retirada). Cambiar `toolsVersion` si cambia su Dockerfile; los tags ECR son inmutables.
+- [ ] Si cambia la plataforma, sus permisos IAM o la versión de herramientas seleccionada, actualizar `aws:platform` expresamente para cada entorno afectado según [permisos y recuperación](../aws.md#permisos-recuperación-y-retirada). Al modificar el Dockerfile de herramientas, incrementar `toolsVersion` si la imagen ya se publicó con ese tag inmutable.
 - [ ] Verificar revisión y flujo privado tras publicar. Si la publicación se interrumpe entre backend/frontend, completar o recuperar ambas partes antes de aceptarla.
 - [ ] Conservar imagen SHA y artefacto frontend compatible para rollback; revisar antes cambios de infraestructura/datos y seguir [recuperación AWS](../aws.md#permisos-recuperación-y-retirada). Los recursos Retain requieren importación/reconciliación si se retiran sus stacks.
 

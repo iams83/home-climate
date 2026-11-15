@@ -85,9 +85,9 @@ El catálogo se transmite como output JSON `ResourceCatalog` de foundation y lle
 
 ## Imágenes y actualización
 
-La imagen de herramientas usa un tag versionado (`infrastructure.aws.toolsVersion`, inicial `v1`) en el ECR propio. El build calcula la huella de `docker/tools.Dockerfile`: si ya existe ese tag, lo verifica; si la definición cambió, exige incrementar el tag. La imagen Lambda lleva el SHA Git completo. ECR usa tags inmutables. No se utiliza `latest` para decidir qué aplicación publicar.
+La imagen de herramientas parte de la base pública de CodeBuild Amazon Linux 2023 para `linux/amd64`, fijada por digest en `docker/tools.Dockerfile`. Usa un tag versionado (`infrastructure.aws.toolsVersion`, inicial `v1`) en el ECR propio. El build calcula la huella del Dockerfile: si el tag está libre, construye la imagen; si ya existe y su huella difiere, incrementa la versión y actualiza platform. La imagen Lambda lleva el SHA Git completo. ECR usa tags inmutables. No se utiliza `latest` para decidir qué aplicación publicar.
 
-El SDK y las dependencias se fijan en manifiestos/lockfile. Las imágenes base están declaradas en Dockerfiles; al actualizar herramientas/base Node, incrementa su versión, valida dev y aplica después el cambio a main. Fijar también las bases por digest y registrar sus digests requiere resolverlas mediante una construcción real; su estado se registra en [estado](estado.md).
+El SDK y las dependencias se fijan en manifiestos/lockfile. Valida los cambios de las imágenes base en dev y aplica después el cambio a main. Queda pendiente fijar por digest las bases de `docker/lambda.Dockerfile`; su estado se registra en [estado](estado.md).
 
 Solo caducan capas ECR sin etiqueta después de siete días. Se conservan imágenes etiquetadas para rollback; elimina revisiones antiguas explícitamente cuando hayas comprobado cuáles siguen en uso. Los artefactos caducan a treinta días y los logs se conservan un mes. Los buckets tienen versionado.
 
