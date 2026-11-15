@@ -21,6 +21,7 @@ test(
       await readFile(resolve(root, 'release/aws/package.json'), 'utf8'),
     );
     const revision = await readFile(resolve(root, 'release/aws/REVISION'), 'utf8');
+    const fixtureFile = resolve(root, 'lambda-http-fixture.yaml');
     process.env.WEB_TEMPLATE_ROOT = resolve(root, 'release/aws');
     delete process.env.WEB_TEMPLATE_ENVIRONMENT;
     process.env.WEB_TEMPLATE_DESTINATION = 'aws';
@@ -47,6 +48,25 @@ test(
           environment,
           destination: 'aws',
           env: { WEB_TEMPLATE_RESOURCES: process.env.WEB_TEMPLATE_RESOURCES },
+          privateFile: fixtureFile,
+          layerContents: {
+            [fixtureFile]: JSON.stringify({
+              app: { publicUrl: 'https://example.invalid' },
+              services: {
+                secrets: {
+                  provider: 'aws-secrets-manager',
+                  secretId: '${resources.secrets.application}',
+                },
+                database: { provider: 'dynamodb', table: '${resources.database.table}' },
+                files: { provider: 's3', bucket: '${resources.files.bucket}' },
+                auth: {
+                  provider: 'cognito',
+                  issuer: '${resources.auth.issuer}',
+                  clientId: '${resources.auth.clientId}',
+                },
+              },
+            }),
+          },
         }),
       ),
     );
