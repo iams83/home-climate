@@ -154,16 +154,26 @@ WebSocket sin modificar el callback OAuth. Consulta [acceso LAN](desarrollo-loca
 | auth               | `cognito`             | `issuer`, `clientId`                                                             |
 | auth               | `none`                | Ninguno; sin login ni sesiones                                                   |
 
-Los campos privados de texto de los servicios, `demo.signingSecret` y `infrastructure.sftp` admiten `${secret.nombre}`, completa o dentro de otros strings. El usuario elige los nombres: no existe un espacio obligatorio por destino. `services.secrets`, los selectores `provider` y los metadatos `deployment` no admiten secretos. Los campos numéricos siguen siendo numéricos; los valores públicos de app/proyecto no admiten secretos.
+Los campos privados de texto de los servicios, `demo.signingSecret` y `infrastructure.sftp` admiten `${secret.nombre}`, completa o dentro de otros strings. `services.secrets`, los selectores `provider` y los metadatos `deployment` no admiten secretos. Los campos numéricos siguen siendo numéricos y los valores públicos de app/proyecto no admiten secretos.
 
-Node y Lambda resuelven los parámetros privados de servicios en memoria al arrancar. `auth.clientSecret`, `database.connectionSecret` y la firma de la demo exigen referencias explícitas `${secret.nombre}` y se consultan al consumirlos; no aceptan nombres sin envolver. `demo.signingSecret` vale inicialmente `${secret.demo.signingKey}`. La proyección pública no incorpora valores. El login Google permite clientId vacío en el perfil inicial; requiere completarlo y disponer de su secreto para autenticar.
+La plantilla usa esta convención para nombres lógicos:
+
+| Alcance                                 | Patrón                                   | Ejemplo                        |
+| --------------------------------------- | ---------------------------------------- | ------------------------------ |
+| Común a varios destinos                 | `global.<servicio>.<campo>`              | `global.demo.signingKey`       |
+| Compartido entre entornos de un destino | `<destino>.<servicio>.<campo>`           | `local.google.clientSecret`    |
+| Propio de un destino y entorno          | `<destino>.<entorno>.<servicio>.<campo>` | `aws.main.google.clientSecret` |
+
+El prefijo expresa el alcance de la referencia. El proveedor de cada despliegue resuelve el nombre en su propio almacén. Para aplicar un cambio de nombre en Local o Dinahosting, prepara las entradas con el nombre vigente en el almacén unificado y genera otra vez el runtime. En AWS prepara las entradas en [Secrets Manager](aws.md#api-e-identidad).
+
+Node y Lambda resuelven los parámetros privados de servicios en memoria al arrancar. `auth.clientSecret`, `database.connectionSecret` y la firma de la demo exigen referencias explícitas `${secret.nombre}` y se consultan al consumirlos. `demo.signingSecret` vale inicialmente `${secret.global.demo.signingKey}`. La proyección pública omite estos valores. El login Google permite clientId vacío en el perfil inicial y requiere completarlo y disponer de su secreto para autenticar.
 
 ```yaml
 services:
   auth:
     provider: google
     clientId: CLIENT_ID_PUBLICO
-    clientSecret: ${secret.google.clientSecret}
+    clientSecret: ${secret.local.google.clientSecret}
 ```
 
 El acceso SFTP se configura en montaje u otra capa de despliegue:
@@ -172,8 +182,8 @@ El acceso SFTP se configura en montaje u otra capa de despliegue:
 infrastructure:
   provider: sftp_copy
   sftp:
-    url: sftp://${secret.deployment.sftp.user}@example.invalid:22/home/usuario/app
-    password: ${secret.deployment.sftp.password}
+    url: sftp://${secret.dinahosting.dev.sftp.user}@example.invalid:22/home/usuario/app
+    password: ${secret.dinahosting.dev.sftp.password}
     fingerprint: SHA256:HUELLA_VERIFICADA
 ```
 

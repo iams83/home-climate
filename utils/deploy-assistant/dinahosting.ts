@@ -9,6 +9,7 @@ import {
 } from './local.js';
 import { unifiedSecret, unifiedSource } from './secret-source.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
+import { obsoleteRuntimeKeyNames } from './runtime-key-cleanup.mjs';
 type Target = {
   id: string;
   name: string;
@@ -23,6 +24,7 @@ type Target = {
   hasCredentials: boolean;
 };
 type Job = {
+  id?: string;
   step: string;
   status: string;
   error: string | null;
@@ -77,8 +79,10 @@ type State = {
   history: Job[];
   terminal: TerminalStream;
   runtimeCleanup?: {
+    job?: string;
     kept: string;
     removed: string[];
+    keyGenerations?: string[];
     verified: boolean;
     remaining: { path: string; error: string }[];
   } | null;
@@ -97,6 +101,10 @@ let poll: ReturnType<typeof setTimeout>;
 let refreshInFlight: Promise<void> | undefined;
 let removalConfirmation: { plan: string; target: string; root: string } | undefined;
 let gitConfirmation: { review: string; skip: boolean } | undefined;
+let runtimeKeyCleanupJob = '',
+  runtimeKeyCleanupRequested = '',
+  runtimeKeyCleanupComplete = false,
+  runtimeKeyCleanupNotice = '';
 function confirmDirtyGit(skip = false) {
   const step = data?.steps.find((step) => step.id === 'git-clean');
   if (!step?.review) throw new Error('Refresca la comprobación de Git.');
@@ -129,6 +137,51 @@ export function refreshDinahosting(): Promise<void> {
   });
   return refreshInFlight;
 }
+async function cleanRuntimeKeys(next: State) {
+  const names = obsoleteRuntimeKeyNames(next);
+  if (!names.length) {
+    runtimeKeyCleanupNotice = '';
+    return;
+  }
+  const job = next.job?.id;
+  if (!job || runtimeKeyCleanupJob === job) return;
+  runtimeKeyCleanupComplete = false;
+  try {
+    const source = unifiedSource();
+    if (source.unlocked()) {
+      const stored = new Set(source.names());
+      if (!names.some((name) => stored.has(name))) {
+        runtimeKeyCleanupJob = job;
+        runtimeKeyCleanupComplete = true;
+        runtimeKeyCleanupNotice = '';
+        return;
+      }
+    }
+    if (runtimeKeyCleanupRequested !== job) {
+      runtimeKeyCleanupNotice =
+        'Puedes retirar del almacén unificado las claves de los runtimes eliminados.';
+      return;
+    }
+    const removed = await source.removeSaved(names);
+    if (removed === null) {
+      runtimeKeyCleanupNotice =
+        'Desbloquea el almacén unificado y guarda los cambios pendientes para retirar las claves obsoletas.';
+      return;
+    }
+    runtimeKeyCleanupJob = job;
+    runtimeKeyCleanupComplete = true;
+    runtimeKeyCleanupNotice =
+      removed === 1
+        ? 'Se retiró 1 clave obsoleta del almacén unificado.'
+        : removed
+          ? `Se retiraron ${removed} claves obsoletas del almacén unificado.`
+          : '';
+  } catch {
+    runtimeKeyCleanupJob = job;
+    runtimeKeyCleanupNotice =
+      'Queda pendiente retirar las claves del almacén unificado. Recarga su fichero y vuelve a retirar las claves.';
+  }
+}
 async function readDinahostingState() {
   clearTimeout(poll);
   try {
@@ -138,10 +191,12 @@ async function readDinahostingState() {
     const changed = JSON.stringify(next) !== JSON.stringify(data) || Boolean(error);
     data = next;
     error = '';
+    const previousNotice = runtimeKeyCleanupNotice;
+    await cleanRuntimeKeys(next);
     if (!data.steps.some((s) => s.id === selectedStep)) selectedStep = data.steps[0]?.id || '';
     // Do not replace an open configuration form while the user types credentials.
     if (
-      changed &&
+      (changed || previousNotice !== runtimeKeyCleanupNotice) &&
       active() &&
       !document.querySelector('[data-deployment-form], [data-runtime-editor]')
     )
@@ -169,6 +224,8 @@ async function post(path: string, body: Record<string, string>) {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'No se pudo completar la operación.');
+    if (path === 'run' && body.step === 'prune-runtime' && typeof result.job === 'string')
+      runtimeKeyCleanupRequested = result.job;
     // Drain any poll begun before the mutation, then read the resulting server state.
     await refreshInFlight;
     await refreshDinahosting();
@@ -377,7 +434,7 @@ export function renderDinahosting(nextView: string) {
     content = processView();
     const cleanup = data.runtimeCleanup;
     if (cleanup)
-      content += `<section class="panel"><div class="panel-heading"><span>Limpieza de runtimes obsoletos</span><span>${cleanup.removed.length} eliminados · ${cleanup.remaining.length} pendientes</span></div><p>Generación conservada: <code>${escape(cleanup.kept)}</code></p>${!cleanup.verified ? '<p class="notice">No se pudo verificar el inventario final. Repite el paso al recuperar la conexión.</p>' : ''}<ul>${cleanup.remaining.map((entry) => `<li><code>${escape(entry.path)}</code> · ${escape(entry.error)}</li>`).join('')}</ul></section>`;
+      content += `<section class="panel"><div class="panel-heading"><span>Limpieza de runtimes obsoletos</span><span>${cleanup.removed.length} eliminados · ${cleanup.remaining.length} pendientes</span></div><p>Generación conservada: <code>${escape(cleanup.kept)}</code></p>${runtimeKeyCleanupNotice ? `<p class="notice" role="status">${escape(runtimeKeyCleanupNotice)}</p>` : ''}${!runtimeKeyCleanupComplete && obsoleteRuntimeKeyNames(data).length ? action('cleanup-keys', 'Retirar claves obsoletas', 'trash') : ''}${!cleanup.verified ? '<p class="notice">No se pudo verificar el inventario final. Repite el paso al recuperar la conexión.</p>' : ''}<ul>${cleanup.remaining.map((entry) => `<li><code>${escape(entry.path)}</code> · ${escape(entry.error)}</li>`).join('')}</ul></section>`;
   }
   return (
     heading +
@@ -501,6 +558,12 @@ export async function dinahostingClick(button: HTMLButtonElement) {
   }
   if (mode === 'probe') {
     await post('run', { step: 'probe' });
+    return true;
+  }
+  if (mode === 'cleanup-keys') {
+    runtimeKeyCleanupRequested = data?.job?.id || '';
+    runtimeKeyCleanupJob = '';
+    await refreshDinahosting();
     return true;
   }
   if (mode === 'run') {

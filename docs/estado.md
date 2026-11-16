@@ -19,6 +19,10 @@ Las pruebas de interfaz cubren el acceso directo a las vistas por destino desde 
 
 El gestor de secretos tiene pruebas con datos ficticios para el árbol por nombre lógico, la búsqueda, las referencias pendientes y el menú contextual con plegado y borrado confirmado, además de la vista de ficheros adicionales.
 
+Las pruebas del inventario confirman que `global.demo.signingKey` aparece en los seis perfiles versionados y que las credenciales de Google directo corresponden a AWS main. La interfaz verifica el estado de las entradas guardadas sin uso y lo actualiza al releer las capas. `npm run check` y `npm run aws:synth` pasaron en `dev` y `main`. Las referencias nuevas requieren preparar los valores y, para Local/Dinahosting, generar el runtime de nuevo.
+
+La limpieza final de Dinahosting verifica la selección de Passenger y comunica las generaciones eliminadas al cliente. Las pruebas con SFTP y almacén ficticios verifican la retirada de claves en la web y en el CLI, su alcance por entorno, la conservación de la clave vigente y el reintento tras un inventario incierto o un conflicto de guardado.
+
 Base genérica verificada con Node **24.22.3** y npm **12.2.2**, sin modo de desarrollo del núcleo, perfiles privados ni SQL externo. La demo de plantilla se comprueba independientemente del negocio de Argos.
 
 | Comprobación                 | dev                                                                | main                                                               |

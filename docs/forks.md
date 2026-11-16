@@ -21,7 +21,7 @@ El fork recibe una copia editable de la demo, no una dependencia de ella: fronte
 Inicializar un producto selecciona su composición: el núcleo no activa otra demo en paralelo ni exige conservar sus secretos cuando sustituyes la inicial.
 
 1. Configura los proveedores en `product/config/`, siguiendo [configuración](configuracion.md) y la guía de tu destino. Revisa cliente Google, cuenta/región/zona/repositorio AWS, URLs y rutas del hosting. Los marcadores de Dinahosting son ejemplos que debes sustituir antes de publicar.
-2. Introduce los secretos en el launcher o una terminal privada. La demo usa el alias `signingKey`, cuya referencia inicial es `${secret.demo.signingKey}`. No incluyas valores secretos en código/YAML versionado ni los pegues en chats.
+2. Introduce los secretos en el almacén del destino por un canal privado. La demo usa el alias `signingKey`, cuya referencia inicial es `${secret.global.demo.signingKey}`. No incluyas valores secretos en código/YAML versionado ni los pegues en chats.
 3. Sigue el [checklist del destino](deployment/README.md): login real, lectura/guardado de nota, conflicto de revisión, fichero, prueba HMAC, logout y persistencia tras reiniciar. Prueba también el eco WebSocket: escribe un mensaje, pulsa Enviar o Enter y comprueba la respuesta del servidor; desconecta/reconecta y cierra sesión. Comprueba health y smoke. Las suites simuladas no acreditan tus proveedores reales.
 4. Registra la evidencia de tu instalación en `product/docs/`. Ese es el punto de partida antes de añadir negocio; la evidencia de web-template no valida automáticamente tu fork.
 
@@ -129,7 +129,7 @@ product:
     title: Mi proyecto
   server: {}
   secrets:
-    signingKey: '${secret.demo.signingKey}'
+    signingKey: '${secret.global.demo.signingKey}'
 ```
 
 La definición valida `public` y `server`; sus campos desconocidos deben rechazarse con esquemas estrictos. `secrets` contiene exactamente los alias declarados y referencias completas `${secret.nombre}`. El backend los lee mediante `secrets.get(alias)`. No se admiten referencias secretas en `public` o `server`, tampoco indirectamente mediante `${config.*}`.

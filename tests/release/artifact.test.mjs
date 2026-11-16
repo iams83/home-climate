@@ -121,7 +121,7 @@ test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 4
     resolve(privateDir, '.local/secrets.enc.json'),
     encryptSecrets(
       {
-        'demo.signingKey': 'fictional-signing-key',
+        'global.demo.signingKey': 'fictional-signing-key',
         'google.clientSecret': 'fictional-google-secret',
         ...productSecrets,
       },

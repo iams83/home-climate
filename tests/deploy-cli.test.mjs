@@ -323,6 +323,44 @@ test('CLI watching detects retention gaps, replaced jobs, restarted launchers an
   );
 });
 
+test('CLI reconciles verified runtime deletions without touching active or unrelated keys', async () => {
+  const obsolete = 'launcher.runtime.dinahosting.main.Old12345.password';
+  const active = 'launcher.runtime.dinahosting.main.New12345.password';
+  const other = 'launcher.runtime.dinahosting.dev.Old12345.password';
+  const pending = 'launcher.runtime.dinahosting.main.Keep1234.password';
+  const passwords = Object.fromEntries(
+    [obsolete, active, other, pending].map((name) => [name, 'fictional-key']),
+  );
+  const f = fake({ values: passwords });
+  Object.assign(f.state, {
+    targets: [{ id: 'main', environment: 'main' }],
+    runtimeGeneration: { generation: 'New12345' },
+    job: { id: 'prune-job', step: 'prune-runtime', status: 'passed' },
+    runtimeCleanup: { job: 'prune-job', verified: false, keyGenerations: ['Old12345', 'New12345'] },
+    steps: [{ id: 'prune-runtime', completed: true }],
+  });
+  await f.client.watch('dinahosting', { job: 'prune-job', cleanupRuntimeKeys: true });
+  f.state.runtimeCleanup.verified = true;
+  await f.client.watch('dinahosting', { job: 'prune-job' });
+  assert.equal(
+    f.calls.some((call) => call.path === '/api/deployment/secrets'),
+    false,
+  );
+  await f.client.unlock();
+  f.conflict();
+  await assert.rejects(f.client.plan('dinahosting'), /ha cambiado/);
+  assert.equal(f.client.vault.dirty, false);
+  assert.ok(f.client.vault.names().includes(obsolete));
+  f.client.vault.lock();
+  assert.equal((await f.client.plan('dinahosting')).status, 'done');
+  const { [obsolete]: _removed, ...retained } = passwords;
+  assert.deepEqual(f.values(), { ...values, ...retained });
+  assert.deepEqual(f.events.find((event) => event.type === 'runtime-keys-cleaned').data, {
+    removed: 1,
+    job: 'prune-job',
+  });
+});
+
 test('CLI prepares SFTP from logical secrets and supplies the exact upload/removal confirmation tokens', async () => {
   const f = fake({
     values: { 'sftp.user': 'fictional-user', 'sftp.password': 'fictional-sftp-private-password' },

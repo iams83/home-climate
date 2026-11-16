@@ -126,6 +126,11 @@ test('ambos entornos: recursos persistentes retenidos e identidad separada', () 
       TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true },
     });
     t.hasResourceProperties('AWS::Cognito::UserPool', { UserPoolName: `${c.names.stem}-identity` });
+    const secret = t.findResources('AWS::SecretsManager::Secret');
+    assert.deepEqual(Object.keys(secret), ['SecretsA3BCC2E9']);
+    assert.equal(secret.SecretsA3BCC2E9.Properties.Name, c.names.secret);
+    assert.equal(secret.SecretsA3BCC2E9.Properties.GenerateSecretString, undefined);
+    assert.equal(secret.SecretsA3BCC2E9.Properties.SecretString, undefined);
     for (const resource of Object.values(t.toJSON().Resources))
       if (
         [

@@ -99,11 +99,15 @@ Con DynamoDB habilitado, CloudFront dirige los handshakes de `/api/product/<tran
 
 El frontend se sincroniza en S3 privado con Origin Access Control. La imagen Lambda contiene API y configuración versionada, sin frontend ni secretos privados. El backend necesita S3 para persistir archivos: el perfil AWS rechaza disco local como almacenamiento persistente.
 
-Cognito tiene un pool por proyecto/entorno, registro con email/verificación y recuperación por email, y un cliente público con código + PKCE. Dev incluye `http://localhost:3000/api/auth/callback`. Añade otros retornos locales/Dinahosting en `cognitoCallbacks` antes de desplegar foundation. Google directo también puede seleccionarse por configuración; añade su secreto lógico al Secrets Manager de la instalación, sin guardar valores en CDK/YAML versionado.
+Cognito tiene un pool por proyecto/entorno, registro con email/verificación y recuperación por email, y un cliente público con código + PKCE. Dev incluye `http://localhost:3000/api/auth/callback`. Añade otros retornos locales/Dinahosting en `cognitoCallbacks` antes de desplegar foundation.
 
-Secrets Manager crea inicialmente un JSON con `demo.signingKey` aleatoria. Si seleccionas Google directo o MySQL/MariaDB, añade `google.clientSecret` o `mysql.connection` mediante un canal privado del servicio. CDK no copia secretos reales desde el equipo ni los introduce en imágenes o artefactos.
+Foundation crea y retiene el recurso de Secrets Manager por entorno. Gestiona su diccionario JSON en Secrets Manager por un canal privado. Añade `global.demo.signingKey` con una clave aleatoria si usas la demo. Si el perfil de la aplicación carece de referencias, inicializa el diccionario con `{}`. El nombre `global.*` puede repetirse en los distintos almacenes del proyecto y cada entorno AWS conserva su propio valor.
 
-El montaje AWS de `main` usa Google directo y DynamoDB para sesiones y estado OAuth. Registra `https://<dominio>/api/auth/callback` en el cliente OAuth de tipo aplicación web y añade `google.clientId` y `google.clientSecret` al diccionario del secreto existente. El montaje habilita también un bucket S3 privado para los ficheros de la aplicación. Aplica los permisos de DynamoDB y S3 en platform antes de que el pipeline de `main` cree los recursos en foundation y publique Lambda.
+`main` usa Google directo. Registra `https://<dominio>/api/auth/callback` en el cliente OAuth de tipo aplicación web y añade `aws.main.google.clientId` y `aws.main.google.clientSecret` al diccionario de `main`. `dev` usa Cognito. Si eliges Google directo en `dev`, referencia `${secret.aws.dev.google.clientId}` y `${secret.aws.dev.google.clientSecret}` en su montaje y prepara ambos valores en el diccionario de `dev`. Para MySQL/MariaDB usa una referencia específica del entorno, como `${secret.aws.main.mysql.connection}`.
+
+En instalaciones existentes prepara las entradas con los nombres vigentes antes de publicar la revisión que las consume. En una primera instalación, introduce el diccionario en cuanto Foundation cree el recurso y comprueba que Publish y el smoke terminan correctamente. Si Publish falla por entradas ausentes, completa el diccionario y reintenta esa etapa.
+
+El montaje AWS de `main` usa DynamoDB para sesiones y estado OAuth y un bucket S3 privado para los ficheros. Aplica los permisos de DynamoDB y S3 en platform antes de que el pipeline de `main` cree los recursos en foundation y publique Lambda.
 
 ## Permisos, recuperación y retirada
 

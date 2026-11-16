@@ -38,7 +38,7 @@ Para ejecutar desde terminal una generación preparada por el launcher, seleccio
 
   La rama main selecciona producción; cualquier otra rama selecciona desarrollo. Tras cambiar de rama, recompila. No hay carga automática de `.env`. Los valores base están en [config](../../config/base.yaml) y [destino local](../../config/destinations/local.yaml).
 
-- [ ] Para la demo completa, preparar el YAML privado y el sobre mediante [Configurar servicios](../desarrollo-local.md#configurar-servicios) y [Gestionar el sobre cifrado](../desarrollo-local.md#gestionar-el-sobre-cifrado). Necesita cliente Google, retorno `http://localhost:3000/api/auth/callback` y entradas `local.google.clientSecret` y `demo.signingKey`.
+- [ ] Para la demo completa, preparar el YAML privado y el sobre mediante [Configurar servicios](../desarrollo-local.md#configurar-servicios) y [Gestionar el sobre cifrado](../desarrollo-local.md#gestionar-el-sobre-cifrado). Necesita cliente Google, retorno `http://localhost:3000/api/auth/callback` y entradas `local.google.clientSecret` y `global.demo.signingKey`.
 - [ ] Seleccionar rutas/clave desde tu terminal privada; recompilar si cambia proyecto/entorno. El montaje se compone al arrancar y no participa en la compilación. Arrancar desde esa misma terminal.
 
   ```powershell

@@ -6,4 +6,4 @@ product:
     title: __PROJECT_NAME__
   server: {}
   secrets:
-    signingKey: '${secret.demo.signingKey}'
+    signingKey: '${secret.global.demo.signingKey}'

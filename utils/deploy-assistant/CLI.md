@@ -464,6 +464,8 @@ fichero regular `.json` fuera de rutas ocultas o con nombres de secretos,
 credenciales o contraseñas; cada YAML tiene límite de 128 KiB. `--input -` acepta
 el objeto JSON por stdin con el mismo límite total.
 
+En Dinahosting, `run prune-runtime --wait` y `plan` retiran del almacén unificado las claves de las generaciones cuya eliminación confirma el inventario remoto final. Si se lanzó el paso sin `--wait`, usa `plan` sin argumento para retomar la retirada en el mismo plan y sesión. `status`, `jobs` y la observación por ID siguen siendo consultas.
+
 `runtime prepare` valida entradas, cifra solo el subconjunto necesario y guarda
 primero la clave aleatoria de recuperación en
 `launcher.runtime.<destino>.<entorno>.<generacion>.password` del maestro. Después

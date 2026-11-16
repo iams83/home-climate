@@ -139,7 +139,11 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
   assert.equal(connection.status, 200);
   assert.deepEqual(await connection.json(), { connection: mount.infrastructure });
   let template = await (await post('configuration/runtime-template')).json();
-  assert.deepEqual(template.names, ['demo.signingKey', 'google.clientSecret', 'mysql.connection']);
+  assert.deepEqual(template.names, [
+    'global.demo.signingKey',
+    'google.clientSecret',
+    'mysql.connection',
+  ]);
   assert.match(template.yaml, /\$\{secret.google.clientSecret\}/);
   assert.doesNotMatch(template.yaml, /fixture-password|infrastructure:|sftp_copy/);
   const snapshot = parse(template.yaml);
@@ -170,7 +174,7 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
     `${homeDir}/.local/runtime/${template.generation}/runtime.yaml`,
   );
   const encoded = encryptSecrets(
-    { 'demo.signingKey': 'fixture-private-runtime' },
+    { 'global.demo.signingKey': 'fixture-private-runtime' },
     'fixture-envelope-key-16',
   );
   assert.equal(

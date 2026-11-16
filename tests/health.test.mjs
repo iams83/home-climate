@@ -117,7 +117,7 @@ test('health: fallos independientes y simultáneos se publican completos y se di
     revision,
     resources: { secrets: 'ERROR', files: 'ERROR', database: 'ERROR', auth: 'ERROR' },
   });
-  assert.ok(expectedNames.includes('demo.signingKey'));
+  assert.ok(expectedNames.includes('global.demo.signingKey'));
   assert.ok(expectedNames.includes('google.clientSecret'));
   const diagnostic = await readFile(join(home, '.local/diagnostics/health.log'), 'utf8');
   for (const resource of ['SECRETS', 'FILES', 'DATABASE', 'AUTH'])

@@ -39,6 +39,7 @@ const assets = new Map([
   ['/vault.js', ['vault.ts', 'text/javascript; charset=utf-8']],
   ['/secret-source.js', ['secret-source.ts', 'text/javascript; charset=utf-8']],
   ['/runtime-export.js', ['runtime-export.ts', 'text/javascript; charset=utf-8']],
+  ['/runtime-key-cleanup.mjs', ['runtime-key-cleanup.mjs', 'text/javascript; charset=utf-8']],
   ['/vault-model.mjs', ['vault-model.mjs', 'text/javascript; charset=utf-8']],
   ['/unlock-token.mjs', ['unlock-token.mjs', 'text/javascript; charset=utf-8']],
   ['/deployment.js', ['deployment.ts', 'text/javascript; charset=utf-8']],

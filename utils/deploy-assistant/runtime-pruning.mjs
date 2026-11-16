@@ -4,7 +4,13 @@ import { inventoryRemoval, removeInventory, removalFailure } from './sftp-remova
 import { safeRemote } from './sftp-runtime.mjs';
 import { verifyPassengerSelection } from './passenger-runtime.mjs';
 
-export async function pruneRuntimeDirectories(client, target, runtime, log = () => {}) {
+export async function pruneRuntimeDirectories(
+  client,
+  target,
+  runtime,
+  log = () => {},
+  previous = [],
+) {
   const root = posix.join(target.remoteDir, '.local/runtime');
   const current = posix.dirname(runtime.runtimeFile);
   if (posix.dirname(current) !== root || posix.basename(current) !== runtime.generation)
@@ -57,14 +63,23 @@ export async function pruneRuntimeDirectories(client, target, runtime, log = () 
     }
   }
   let remaining,
+    keyGenerations = [...new Set([...previous, ...removed])].filter(
+      (name) =>
+        /^(?:[a-z\d]{8}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(name) &&
+        name !== runtime.generation,
+    ),
     verified = false;
   try {
-    remaining = (await inventoryRemoval(client, root)).filter(
+    const finalInventory = await inventoryRemoval(client, root);
+    await verifyPassengerSelection(client, target, runtime);
+    remaining = finalInventory.filter(
       (entry) =>
         entry.type === 'directory' &&
         !entry.path.includes('/') &&
         entry.path !== runtime.generation,
     );
+    const present = new Set(finalInventory.map(({ path }) => path.split('/')[0]));
+    keyGenerations = keyGenerations.filter((name) => !present.has(name));
     verified = true;
   } catch {
     remaining = directories.filter((entry) => !removed.includes(entry.path));
@@ -72,6 +87,7 @@ export async function pruneRuntimeDirectories(client, target, runtime, log = () 
   return {
     kept: current,
     removed,
+    keyGenerations,
     verified,
     remaining: remaining.map(({ path }) => ({
       path,

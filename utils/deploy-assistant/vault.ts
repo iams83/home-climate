@@ -20,7 +20,9 @@ type PickerOptions = {
   types: { description: string; accept: Record<string, string[]> }[];
 };
 type SecretRequirement = { name: string; usages: { destination: string; environment: string }[] };
+type SecretInventory = { references?: SecretRequirement[]; referenceWarnings?: string[] };
 type SecretNode = { name?: string; children: Map<string, SecretNode> };
+const unusedSecretLabel = 'No necesaria para el despliegue';
 declare global {
   interface Window {
     scrypt: { scrypt: ConstructorParameters<typeof SecretVault>[0] };
@@ -47,7 +49,8 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
   let pendingDiscard: ((confirmed: boolean) => void) | undefined;
   let pendingCopy: string[] = [];
   let pendingDeletion: string[] = [];
-  let requirements: SecretRequirement[] = [],
+  let requirements = new Map<string, SecretRequirement['usages']>(),
+    referencesComplete = false,
     referenceWarnings: string[] = [];
   let pendingRequired = '';
   const collapsedBranches = new Set<string>();
@@ -134,20 +137,29 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     };
     return (
       requirements
-        .find((entry) => entry.name === name)
-        ?.usages.map(
-          (usage) => `${labels[usage.destination] || usage.destination} · ${usage.environment}`,
-        )
+        .get(name)
+        ?.map((usage) => `${labels[usage.destination] || usage.destination} · ${usage.environment}`)
         .join(', ') || ''
     );
   }
   function missingRequirement(name: string) {
+    return local && requirements.has(name) && !vault.names().includes(name);
+  }
+  function unusedSecret(name: string) {
     return (
-      local && requirements.some((entry) => entry.name === name) && !vault.names().includes(name)
+      local &&
+      referencesComplete &&
+      /^(?:dinahosting|aws|local)\./.test(name) &&
+      !requirements.has(name)
     );
   }
+  function setReferences(metadata: SecretInventory) {
+    requirements = new Map(metadata.references?.map(({ name, usages }) => [name, usages]));
+    referenceWarnings = metadata.referenceWarnings ?? [];
+    referencesComplete = Boolean(metadata.references && !referenceWarnings.length);
+  }
   function renderEntries(storedNames = new Set(vault.names())) {
-    const names = new Set([...storedNames, ...requirements.map((entry) => entry.name)]);
+    const names = new Set([...storedNames, ...requirements.keys()]);
     const filter = query.toLowerCase();
     const tree = new Map<string, SecretNode>();
     for (const name of names) {
@@ -173,10 +185,12 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
           const path = prefix + segment;
           const escapedPath = escape(path);
           const missing = node.name !== undefined && !storedNames.has(node.name);
+          const unused = node.name !== undefined && !missing && unusedSecret(node.name);
+          const entryStatus = missing ? 'No introducido todavía' : unused ? unusedSecretLabel : '';
           const entry =
             node.name === undefined
               ? ''
-              : `<button class="vault-entry ${selected === node.name ? 'selected' : ''} ${missing ? 'missing' : ''}" ${indent} data-vault-entry="${escapedPath}" title="${escapedPath}" aria-pressed="${selected === node.name}" aria-keyshortcuts="Shift+F10">${icon('key')}<span class="vault-entry-label">${label}${missing ? '<small>No introducido todavía</small>' : ''}</span>${icon('chevron')}</button>`;
+              : `<button class="vault-entry ${selected === node.name ? 'selected' : ''} ${missing ? 'missing' : ''}" ${indent} data-vault-entry="${escapedPath}" title="${escapedPath}" aria-pressed="${selected === node.name}" aria-keyshortcuts="Shift+F10">${icon('key')}<span class="vault-entry-label">${label}${entryStatus ? `<small>${entryStatus}</small>` : ''}</span>${icon('chevron')}</button>`;
           const branch = node.children.size
             ? `<details class="vault-branch" data-vault-branch="${escapedPath}" ${filter || !collapsedBranches.has(path) ? 'open' : ''}><summary class="vault-entry" ${indent} title="${escapedPath}" aria-keyshortcuts="Shift+F10">${icon('folder')}<span>${label}</span>${icon('chevron')}</summary>${renderNodes(node.children, path + '.', depth + 1)}</details>`
             : '';
@@ -251,10 +265,10 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     if (!vault.unlocked)
       return `${header}${location}${status}<section class="vault-drop-zone" ${local ? '' : 'data-vault-drop'}><div class="vault-drop-icon">${icon(filename ? 'lock' : 'folder')}</div><h2>${local && !backing?.exists ? 'El fichero configurado aún no existe' : filename ? 'Fichero bloqueado' : 'Abre tu fichero de secretos'}</h2><p>${local ? (backing?.exists ? 'Introduce la contraseña para consultar y editar sus entradas.' : 'Crea una contraseña nueva para empezar de cero en esta misma ruta. Después guarda el fichero y añade los secretos necesarios.') : filename ? 'Introduce la contraseña para consultar y editar sus entradas.' : 'Arrastra aquí un fichero cifrado o selecciónalo desde tu equipo.'}</p>${local && backing?.exists ? recoveryHelp() : ''}<div class="detail-actions">${local ? (backing?.exists ? action('unlock', 'Desbloquear', 'key', false, true) : action('new', 'Crear fichero', 'plus', false, true)) : (filename ? action('unlock', 'Desbloquear', 'key', false, true) : action('open', 'Abrir fichero', 'folder', false, true)) + action('new', 'Crear fichero', 'plus')}</div><small>AES-256-GCM · scrypt · contraseña de al menos 16 bytes</small></section><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
     const storedNames = new Set(vault.names());
-    const missingCount = requirements.filter((entry) => !storedNames.has(entry.name)).length;
+    const missingCount = [...requirements.keys()].filter((name) => !storedNames.has(name)).length;
     const detail =
       selected && storedNames.has(selected)
-        ? `<section class="panel"><div class="panel-heading"><span>Detalle del secreto</span><span class="badge">TEXTO</span></div><div class="detail-body"><h2>${escape(selected)}</h2><div class="command-label"><span>Valor del secreto</span><span>${revealed ? 'VISIBLE' : 'OCULTO'}</span></div><pre class="vault-value">${revealed ? escape(vault.value(selected)) : '••••••••••••••••'}</pre><div class="detail-actions">${action('reveal', revealed ? 'Ocultar valor' : 'Mostrar valor', 'eye')}${action('edit', 'Editar', 'settings')}${action('delete', 'Eliminar', 'trash')}</div><p class="workflow-note">Los cambios se aplican al fichero cuando lo guardas cifrado.</p></div></section>`
+        ? `<section class="panel"><div class="panel-heading"><span>Detalle del secreto</span><span class="badge">${unusedSecret(selected) ? unusedSecretLabel : 'TEXTO'}</span></div><div class="detail-body"><h2>${escape(selected)}</h2><div class="command-label"><span>Valor del secreto</span><span>${revealed ? 'VISIBLE' : 'OCULTO'}</span></div><pre class="vault-value">${revealed ? escape(vault.value(selected)) : '••••••••••••••••'}</pre><div class="detail-actions">${action('reveal', revealed ? 'Ocultar valor' : 'Mostrar valor', 'eye')}${action('edit', 'Editar', 'settings')}${action('delete', 'Eliminar', 'trash')}</div><p class="workflow-note">Los cambios se aplican al fichero cuando lo guardas cifrado.</p></div></section>`
         : selected && missingRequirement(selected)
           ? `<section class="panel"><div class="panel-heading"><span>Secreto solicitado</span><span class="badge warn">No introducido todavía</span></div><div class="detail-body"><h2>${escape(selected)}</h2><p>Solicitado por ${escape(requestedBy(selected))}.</p><p>Introduce un valor para crear esta entrada en el almacén unificado.</p><div class="detail-actions">${action('create-required', 'Introducir valor', 'plus', false, true)}</div><p class="workflow-note">Después guarda el fichero cifrado para conservarlo.</p></div></section>`
           : '<section class="panel"><div class="empty-state">Selecciona una entrada para ver su detalle o crea un secreto.</div></section>';
@@ -329,6 +343,40 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     }
     refresh();
   }
+  async function saveUnifiedEncoded(next: string) {
+    if (!backing) throw new Error('El almacén unificado aún no está disponible.');
+    const response = await fetch(endpoint + '/secrets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({
+        encoded: next,
+        version: backing.version,
+        reference: backing.reference,
+      }),
+    });
+    const saved = await response.json();
+    if (!response.ok) throw new Error(saved.error || 'No se pudo guardar el fichero.');
+    backing = { ...backing, version: saved.version, reference: saved.reference, exists: true };
+    encoded = next;
+  }
+  async function removeSaved(names: string[]) {
+    if (busy || !vault.unlocked || vault.dirty) return null;
+    busy = true;
+    try {
+      const removed = await vault.removeSaved(names, saveUnifiedEncoded);
+      if (removed) {
+        if (!vault.names().includes(selected)) {
+          selected = '';
+          revealed = false;
+        }
+        sourceChanged();
+      }
+      return removed;
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
   async function save(downloadCopy: boolean) {
     if (busy || !vault.unlocked) return;
     busy = true;
@@ -343,19 +391,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       const result = await vault.exportEncrypted();
       const blob = new Blob([result.encoded], { type: 'application/json' });
       if (local && !downloadCopy && backing) {
-        const response = await fetch(endpoint + '/secrets', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-          body: JSON.stringify({
-            encoded: result.encoded,
-            version: backing.version,
-            reference: backing.reference,
-          }),
-        });
-        const saved = await response.json();
-        if (!response.ok) throw new Error(saved.error || 'No se pudo guardar el fichero.');
-        backing = { ...backing, version: saved.version, reference: saved.reference, exists: true };
-        encoded = result.encoded;
+        await saveUnifiedEncoded(result.encoded);
         vault.markSaved(result.revision);
         message =
           'Almacén unificado guardado. Genera otro runtime para aplicar cambios en los secretos del servidor.';
@@ -819,8 +855,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         return;
       if (!response.ok)
         throw new Error(metadata.error || 'No se pudieron consultar las referencias de secretos.');
-      requirements = metadata.references || [];
-      referenceWarnings = metadata.referenceWarnings || [];
+      setReferences(metadata);
       message = 'Referencias de configuración actualizadas.';
     } catch (cause) {
       if (generation === requestGeneration) message = errorText(cause);
@@ -858,8 +893,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       if (!currentRequest()) return;
       if (!metadataResponse.ok)
         throw new Error(metadata.error || 'No se pudo consultar el proveedor configurado.');
-      requirements = metadata.references || [];
-      referenceWarnings = metadata.referenceWarnings || [];
+      setReferences(metadata);
       if (metadata.provider !== 'file' || !metadata.configured)
         throw new Error('El almacén unificado local no está disponible. Reinicia el asistente.');
       if (!force && backing?.path === metadata.file) return;
@@ -916,6 +950,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       put: (name: string, value: string) =>
         vault.put(name, value, vault.names().includes(name) ? name : null),
       remove: (name: string) => vault.remove(name),
+      removeSaved,
       save: async () => {
         await save(false);
         if (vault.dirty)

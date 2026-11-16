@@ -153,7 +153,7 @@ El esquema es `document_records_v2` en SQLite/MySQL y una tabla DynamoDB propia 
 | POST `/auth/logout`                     | Invalidación de sesión                                             | Sesión + Origin/CSRF                      |
 | GET/PUT `/product/note`                 | Texto privado por usuario con revisión condicional                 | Sesión; escritura con Origin/CSRF         |
 | GET/PUT/DELETE `/product/file`          | Fichero de texto privado por usuario                               | Sesión; escritura/borrado con Origin/CSRF |
-| POST `/product/secret`                  | Prueba HMAC con `demo.signingKey`, sin devolver el secreto         | Sesión + Origin/CSRF                      |
+| POST `/product/secret`                  | Prueba HMAC con `global.demo.signingKey`, sin devolver el secreto  | Sesión + Origin/CSRF                      |
 | WS `/product/echo/ws`                   | Eco de texto de la demo                                            | Sesión + Origin; revalidación por mensaje |
 | GET `/openapi.json`, GET `/docs`        | Contrato OpenAPI 3.1 y Swagger UI                                  | Público                                   |
 

@@ -12,7 +12,7 @@ services:
     clientId: CLIENT_ID_GOOGLE
     clientSecret: '${secret.local.google.clientSecret}'
 demo:
-  signingSecret: '${secret.local.demo.signingKey}'
+  signingSecret: '${secret.global.demo.signingKey}'
 # Si la instalación usa otras rutas, añadir dentro de services:
 # secrets.file es calculado y de solo lectura en Local y Dinahosting; no declararlo.
 #  files:

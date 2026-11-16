@@ -138,7 +138,10 @@ test('worker local: rutas del perfil privado sin catálogo ni valores privados',
     { cwd: root, env },
   );
   const paths = JSON.parse(stdout).paths;
-  assert.deepEqual(JSON.parse(stdout).requiredSecrets, ['demo.signingKey', 'google.clientSecret']);
+  assert.deepEqual(JSON.parse(stdout).requiredSecrets, [
+    'global.demo.signingKey',
+    'google.clientSecret',
+  ]);
   assert.equal(paths.secretFile, resolve(root, '.local/dev/local/secrets.enc.json'));
   assert.equal(paths.databaseFile, resolve(root, 'fixture-data/dev.db'));
   assert.equal(paths.filesDirectory, resolve(root, '../fixture-files'));

@@ -49,6 +49,7 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 
 - [ ] Si la conexión se creó nueva, autorizar GitHub/repo en CodeConnections y esperar `AVAILABLE`. Ver [conexión oficial GitHub](https://docs.aws.amazon.com/codepipeline/latest/userguide/connections-github.html). Reintentar el pipeline si Source falló mientras estaba pendiente.
 - [ ] Esperar **Source → Tools → Foundation → Application → Publish**. Tools prepara/verifica ECR; Foundation crea recursos/certificado/catálogo; Application ejecuta check y construye imagen/frontend; Publish despliega y sincroniza, espera invalidación y smoke.
+- [ ] Cuando Foundation cree el recurso de Secrets Manager, preparar en privado el [diccionario de la aplicación](../aws.md#api-e-identidad), incluida `global.demo.signingKey` si se usa la demo.
 - [ ] Comprobar que el pipeline obtiene un checkout Git con `HEAD` igual al SHA de la ejecución y que imagen, `build-metadata.json`, HTML y health llevan esa revisión. En un fork, el historial debe contener `acceptedRevision`. Actualizar `platform` en instalaciones existentes para activar el checkout con historial y sus permisos.
 - [ ] Confirmar DNS/HTTPS, `/api/health`, `/api/docs`, `/api/openapi.json` y frontend. Exigir la revisión desde local:
 
@@ -56,11 +57,12 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
   npm.cmd run smoke -- https://mi-proyecto-dev.example.com mi-proyecto dev SHA_COMPLETO_PUBLICADO
   ```
 
-- [ ] Probar registro/login/logout Cognito, nota, fichero, HMAC, persistencia y permisos IAM con los servicios reales. Foundation crea `demo.signingKey`; con proveedores predeterminados no hay que suministrar secreto Google/SQL. Si se cambian, provisionar sus entradas mediante Secrets Manager por canal privado.
+- [ ] Probar registro/login/logout con el proveedor configurado, nota, fichero, HMAC, persistencia y permisos IAM con los servicios reales.
 - [ ] Tras aceptar dev, repetir preparación de platform/conexión/publicación con `WEB_TEMPLATE_ENVIRONMENT=main` y rama main. Verificar recursos/usuarios/datos/imágenes separados y coexistencia de proyectos; registrar resultados propios en `product/docs/`.
 
 ## Cada actualización y recuperación
 
+- [ ] Si cambia una referencia, preparar el nombre vigente en el diccionario de Secrets Manager antes de publicar la revisión que lo consume.
 - [ ] Guardar y subir un commit a la rama dev/main elegida; seguir su pipeline hasta Publish y smoke. No hay despliegues PR ni previews. El SHA procede de Source, no de tu variable local.
 - [ ] Si cambia la plataforma, sus permisos IAM o la versión de herramientas seleccionada, actualizar `aws:platform` expresamente para cada entorno afectado según [permisos y recuperación](../aws.md#permisos-recuperación-y-retirada). Al modificar el Dockerfile de herramientas, incrementar `toolsVersion` si la imagen ya se publicó con ese tag inmutable.
 - [ ] Verificar revisión y flujo privado tras publicar. Si la publicación se interrumpe entre backend/frontend, completar o recuperar ambas partes antes de aceptarla.

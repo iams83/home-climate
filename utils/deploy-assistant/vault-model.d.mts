@@ -21,6 +21,7 @@ export class SecretVault {
   value(name: string): string;
   put(name: string, value: string, previous?: string | null): void;
   remove(name: string): void;
+  removeSaved(names: string[], persist: (encoded: string) => Promise<void>): Promise<number>;
   exportEncrypted(): Promise<{ revision: number; encoded: string }>;
   markSaved(revision: number): void;
   lock(): void;

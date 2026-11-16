@@ -12,6 +12,7 @@ import {
 } from '../packages/config/dist/index.js';
 import { configurationFixture } from './config-fixture.mjs';
 import { publicConfigurationFiles } from '../scripts/release-config.mjs';
+import { createRuntimeConfiguration } from '../utils/deploy-assistant/runtime-configuration.mjs';
 const sourceRoot = resolve(import.meta.dirname, '..');
 const templateRoot = await configurationFixture({ after });
 for (const file of [
@@ -75,6 +76,25 @@ test('perfiles versionados: configuración válida y dominio AWS derivado del pr
       assert.equal(config.deployment.environment, environment);
       assert.equal(config.deployment.destination, destination);
     }
+  }
+});
+
+test('inventario versionado: una referencia HMAC común y Google directo acotado a AWS main', async () => {
+  const editor = createRuntimeConfiguration({ root: templateRoot });
+  const { references, referenceWarnings } = await editor.secretReferences({ branch: 'main' });
+  const byName = new Map(references.map(({ name, usages }) => [name, usages]));
+  assert.deepEqual(referenceWarnings, []);
+  assert.deepEqual(
+    byName.get('global.demo.signingKey'),
+    ['dev', 'main'].flatMap((environment) =>
+      ['local', 'dinahosting', 'aws'].map((destination) => ({ destination, environment })),
+    ),
+  );
+  for (const field of ['clientId', 'clientSecret']) {
+    assert.deepEqual(byName.get(`aws.main.google.${field}`), [
+      { destination: 'aws', environment: 'main' },
+    ]);
+    assert.equal(byName.has(`aws.dev.google.${field}`), false);
   }
 });
 

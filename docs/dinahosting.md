@@ -31,13 +31,13 @@ app:
 services:
   database:
     provider: mysql
-    connectionSecret: ${secret.mysql.connection}
+    connectionSecret: ${secret.dinahosting.dev.mysql.connection}
     database: BASE_ASIGNADA_DEV
     connectionLimit: 5
   auth:
     provider: google
     clientId: CLIENTE_GOOGLE_PUBLICO
-    clientSecret: ${secret.google.clientSecret}
+    clientSecret: ${secret.dinahosting.dev.google.clientSecret}
 ```
 
 La API será `/demo/api`, Swagger `/demo/api/docs`. El servidor adapta la base de assets del frontend al montaje, incluidas rutas SPA anidadas.
@@ -51,17 +51,16 @@ La API será `/demo/api`, Swagger `/demo/api/docs`. El servidor adapta la base d
 
 Confirma las rutas con las aplicaciones del panel y registra ambos retornos Google. Las referencias preparadas utilizan estos nombres, con `<entorno>` sustituido por dev/main:
 
-| Nombre                                      | Contenido                                                                 |
-| ------------------------------------------- | ------------------------------------------------------------------------- |
-| `dinahosting.<entorno>.google.clientSecret` | Secreto del cliente Google configurado.                                   |
-| `dinahosting.<entorno>.mysql.connection`    | URI MySQL/MariaDB con credenciales codificadas como componentes URL.      |
-| `dinahosting.<entorno>.mysql.database`      | Base asignada al entorno; debe coincidir con la URI si esta incluye base. |
-| `dinahosting.dev.demo.signingKey`           | Valor aleatorio para HMAC de dev.                                         |
-| `demo.signingKey`                           | Valor para HMAC que referencia el montaje main vigente.                   |
-| `dinahosting.<entorno>.sftp.user`           | Usuario SFTP, codificado como componente URL si es necesario.             |
-| `dinahosting.<entorno>.sftp.password`       | Contraseña SFTP.                                                          |
+| Nombre                                      | Contenido                                                                   |
+| ------------------------------------------- | --------------------------------------------------------------------------- |
+| `dinahosting.<entorno>.google.clientSecret` | Secreto del cliente Google configurado.                                     |
+| `dinahosting.<entorno>.mysql.connection`    | URI MySQL/MariaDB con credenciales codificadas como componentes URL.        |
+| `dinahosting.<entorno>.mysql.database`      | Base asignada al entorno; debe coincidir con la URI si esta incluye base.   |
+| `global.demo.signingKey`                    | Clave HMAC de la demo compartida por Local y ambos entornos de Dinahosting. |
+| `dinahosting.<entorno>.sftp.user`           | Usuario SFTP, codificado como componente URL si es necesario.               |
+| `dinahosting.<entorno>.sftp.password`       | Contraseña SFTP.                                                            |
 
-Ambos montajes referencian además `dinahosting.sftp.fingerprint`: huella SSH verificada de lavandadev.com con formato `SHA256:…`. Son trece nombres, sin valores creados automáticamente. El almacén real no se ha consultado. Cada sobre del servidor incluye solo las cuatro entradas de Google/SQL/HMAC que referencia su montaje; el acceso SFTP queda fuera. Local y main utilizan el nombre lógico `demo.signingKey` del almacén unificado; dev utiliza su referencia propia. Cambiar esos nombres requiere actualizar las referencias YAML y generar otro runtime.
+Ambos montajes referencian además `dinahosting.sftp.fingerprint`, la huella SSH verificada de lavandadev.com con formato `SHA256:…`. Cada sobre del servidor incluye las cuatro entradas de Google, SQL y HMAC que referencia su montaje. Las entradas SFTP se usan al publicar. Si cambias un nombre, prepara la entrada en el almacén unificado, actualiza la referencia YAML y genera otro runtime.
 
 ## Crear y publicar el paquete
 
@@ -101,9 +100,9 @@ La copia del paquete no es atómica y no borra archivos remotos adicionales: man
 
 **Actualización** termina con **Eliminar runtimes obsoletos**, después de reiniciar, superar el smoke y confirmar la aceptación funcional. El paso exige esos resultados sin omisiones y una generación publicada y configurada. Comprueba en `.htaccess` que Passenger sigue seleccionándola y que existen sus tres archivos; conserva esa carpeta y elimina los demás directorios de `.local/runtime`, incluidos los UUID anteriores. Las nuevas generaciones usan ocho caracteres alfanuméricos aleatorios; no se renombran las existentes.
 
-La limpieza consulta nombres/metadatos, sin leer sobres ni claves; borra secuencialmente, sin seguir enlaces y sin modificar otras rutas de `.local` ni el almacén unificado. Solo elimina directorios hijos directos distintos de la generación vigente, cualquiera que sea su nombre; los archivos y enlaces situados directamente en `.local/runtime` se conservan. Registra eliminaciones y carpetas pendientes, e indica si el inventario final se pudo verificar. Un fallo de borrado permite continuar con las otras generaciones; si cambia la selección de Passenger, el paso se detiene. Corregir el acceso o los permisos y **Repetir paso** para consultar y limpiar los restos. El fallo de limpieza no revierte la versión ya publicada.
+La limpieza remota consulta nombres y metadatos. Borra secuencialmente los directorios hijos de `.local/runtime` distintos de la generación vigente y conserva los archivos y enlaces situados directamente en esa ruta. Registra eliminaciones y carpetas pendientes. Un fallo de borrado permite continuar con otras generaciones. Si cambia la selección de Passenger, el paso se detiene. Corrige el acceso o los permisos y pulsa **Repetir paso** para limpiar los restos.
 
-Conservar fuera de `.local/runtime` las copias que se necesiten para recuperación: después de limpiar solo queda la generación vigente entre los directorios inventariados. Primera instalación y Test no ejecutan esta limpieza. Omitirla conserva las generaciones antiguas y registra la omisión; no equivale a una limpieza completada.
+El navegador o CLI retira del almacén unificado las claves de las generaciones de ese entorno cuya eliminación confirma el inventario final. Si quedan carpetas pendientes, conserva sus claves. Si falta verificar el inventario completo, aplaza la retirada. La web puede retomarla con **Retirar claves obsoletas** en el resultado del paso. Para recuperar una versión anterior, conserva fuera de `.local/runtime` la copia completa, incluido su `passenger-key.json`. Primera instalación y Test quedan fuera de este paso.
 
 ## Diagnóstico
 

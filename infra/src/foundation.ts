@@ -42,15 +42,10 @@ export class FoundationStack extends Stack {
             removalPolicy: RemovalPolicy.RETAIN,
           })
         : undefined;
-    const secrets = new sm.Secret(this, 'Secrets', {
-      secretName: c.names.secret,
-      generateSecretString: {
-        secretStringTemplate: '{}',
-        generateStringKey: 'demo.signingKey',
-        passwordLength: 48,
-        excludePunctuation: true,
-      },
-    });
+    const secrets = new sm.Secret(this, 'Secrets', { secretName: c.names.secret });
+    // Keep the existing logical ID and let operators manage the JSON value in Secrets Manager.
+    const secretResource = secrets.node.defaultChild as sm.CfnSecret;
+    secretResource.generateSecretString = undefined;
     secrets.applyRemovalPolicy(RemovalPolicy.RETAIN);
     const pool =
       c.providers.auth === 'cognito'

@@ -199,7 +199,7 @@ const definitions = {
   'prune-runtime': {
     title: 'Eliminar runtimes obsoletos',
     description:
-      'Tras reiniciar, comprobar y aceptar la publicación, conserva la generación seleccionada por Passenger y elimina los demás directorios de .local/runtime. Enumera solo metadatos y borra secuencialmente sin seguir enlaces; registra cada ruta y los pendientes.',
+      'Tras aceptar la publicación, conserva el runtime que usa Passenger y limpia los anteriores. El cliente retira del almacén las claves de las generaciones cuya eliminación verifica el inventario final.',
     checks: [
       'Generación publicada y seleccionada por Passenger',
       'Reinicio, smoke y aceptación completados',
@@ -824,8 +824,9 @@ export function createDinahostingController({
         );
       await verifyRuntime?.(generated.generation);
       runtimeCleanup = await withSftp((client) =>
-        pruneRuntimeDirectories(client, t, generated, (text) => log(text)),
+        pruneRuntimeDirectories(client, t, generated, log, runtimeCleanup?.keyGenerations),
       );
+      runtimeCleanup.job = job.id;
       log(
         `Limpieza de runtimes: ${runtimeCleanup.removed.length} carpetas eliminadas; ${runtimeCleanup.remaining.length} pendientes. Generación conservada: ${runtimeCleanup.kept}.`,
       );
@@ -1102,7 +1103,7 @@ export function createDinahostingController({
     } else if (['config', 'connect', 'compare'].includes(id)) comparison = null;
     if (processKind === 'uninstall' && ['prepare', 'retire', 'connect', 'inventory'].includes(id))
       removal = null;
-    if (processKind === 'update') runtimeCleanup = null;
+    if (processKind === 'update' && id !== 'prune-runtime') runtimeCleanup = null;
     job = {
       id: randomUUID(),
       step: id,

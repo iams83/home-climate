@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SecretVault } from './vault-model.mjs';
 import { openUnlockToken, parseUnlockToken } from './unlock-token.mjs';
+import { obsoleteRuntimeKeyNames } from './runtime-key-cleanup.mjs';
 
 const scrypt = promisify(deriveKey);
 const newVault = () =>
@@ -268,17 +269,27 @@ export class AssistantClient {
   value(name) {
     return this.protect(this.vault.value(name));
   }
-  async saveVault() {
-    const exported = await this.vault.exportEncrypted();
+  async persistVault(encoded) {
     this.file = {
       ...this.file,
       ...(await this.request('POST', '/api/deployment/secrets', {
         reference: this.file.reference,
         version: this.file.version,
-        encoded: exported.encoded,
+        encoded,
       })),
     };
+  }
+  async saveVault() {
+    const exported = await this.vault.exportEncrypted();
+    await this.persistVault(exported.encoded);
     this.vault.markSaved(exported.revision);
+  }
+  async cleanRuntimeKeys(snapshot) {
+    const names = obsoleteRuntimeKeyNames(snapshot);
+    if (!names.length) return;
+    await this.unlock();
+    const removed = await this.vault.removeSaved(names, (encoded) => this.persistVault(encoded));
+    if (removed) this.event('runtime-keys-cleaned', { removed, job: snapshot.job.id });
   }
   resolveSecrets(value) {
     if (typeof value === 'string')
@@ -436,7 +447,17 @@ export class AssistantClient {
     }
     return this.request('POST', `/api/${destination}/run`, body);
   }
-  async watch(destination, { job, follow = true, after, terminalSession, expectedContext } = {}) {
+  async watch(
+    destination,
+    {
+      job,
+      follow = true,
+      after,
+      terminalSession,
+      expectedContext,
+      cleanupRuntimeKeys = false,
+    } = {},
+  ) {
     this.runnable(destination);
     const deadline = Date.now() + this.timeoutMs;
     const previous = after === undefined ? this.cursors.get(destination) : undefined;
@@ -502,6 +523,8 @@ export class AssistantClient {
         ]) !== expectedContext
       )
         throw new CliError('Cambió el checkout, el destino o el plan. Se detiene la secuencia.', 3);
+      if (destination === 'dinahosting' && cleanupRuntimeKeys && current?.id === snapshot.job?.id)
+        await this.cleanRuntimeKeys(snapshot);
       if (current?.status === 'failed')
         throw new CliError(current.error || 'El trabajo falló.', 1, {
           job: current,
@@ -537,10 +560,15 @@ export class AssistantClient {
     const expectedContext = identity(snapshot);
     for (;;) {
       if (snapshot.job?.status === 'running')
-        await this.watch(destination, { job: snapshot.job.id, expectedContext });
+        await this.watch(destination, {
+          job: snapshot.job.id,
+          expectedContext,
+          cleanupRuntimeKeys: true,
+        });
       snapshot = await this.state(destination);
       if (identity(snapshot) !== expectedContext)
         throw new CliError('Cambió el contexto del plan. Consulta el estado.', 3);
+      if (destination === 'dinahosting') await this.cleanRuntimeKeys(snapshot);
       const step = snapshot.steps.find((step) => !step.completed);
       if (!step)
         return {
@@ -568,7 +596,7 @@ export class AssistantClient {
           3,
         );
       this.event('accepted', { destination, step: step.id, job });
-      await this.watch(destination, { job, expectedContext });
+      await this.watch(destination, { job, expectedContext, cleanupRuntimeKeys: true });
       snapshot = await this.state(destination);
     }
   }

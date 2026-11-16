@@ -10,8 +10,6 @@ services:
     database: '${secret.dinahosting.main.mysql.database}'
   auth:
     clientSecret: '${secret.dinahosting.main.google.clientSecret}'
-demo:
-  signingSecret: '${secret.demo.signingKey}'
 infrastructure:
   provider: sftp_copy
   sftp:

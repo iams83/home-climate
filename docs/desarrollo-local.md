@@ -124,7 +124,7 @@ El JSON de entrada tiene claves lógicas planas:
 ```json
 {
   "local.google.clientSecret": "SECRETO_PRIVADO_DEL_CLIENTE",
-  "demo.signingKey": "CLAVE_PRIVADA_DE_LA_DEMOSTRACION"
+  "global.demo.signingKey": "CLAVE_PRIVADA_DE_LA_DEMOSTRACION"
 }
 ```
 
@@ -135,7 +135,7 @@ Para crear el primer sobre con entrada oculta en PowerShell 7, después de selec
 ```powershell
 $entradas = @{
   'local.google.clientSecret' = Read-Host 'Secreto del cliente Google' -MaskInput
-  'demo.signingKey' = Read-Host 'Clave HMAC de la demo' -MaskInput
+  'global.demo.signingKey' = Read-Host 'Clave HMAC de la demo' -MaskInput
 }
 try {
   $entradas | ConvertTo-Json -Compress | npm.cmd run secrets -- create $sobreLocal

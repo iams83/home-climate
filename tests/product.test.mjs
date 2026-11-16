@@ -306,7 +306,7 @@ test('fork generado: configuración, build, bundle, secretos declarados y versio
   assert.deepEqual(withoutHmac.product.secrets, {});
   assert.ok(
     !collectSecretReferences(runtimeSnapshot(withoutHmac).configuration).includes(
-      'demo.signingKey',
+      'global.demo.signingKey',
     ),
   );
   await writeFile(

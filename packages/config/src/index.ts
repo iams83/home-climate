@@ -191,7 +191,7 @@ export const configSchema = z
     demo: z
       .object({ enabled: z.boolean().default(true), signingSecret: nonempty })
       .strict()
-      .default({ enabled: true, signingSecret: '${secret.demo.signingKey}' }),
+      .default({ enabled: true, signingSecret: '${secret.global.demo.signingKey}' }),
     product: z
       .object({
         configVersion: z.number().int().positive(),

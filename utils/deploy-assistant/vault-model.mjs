@@ -184,8 +184,35 @@ export class SecretVault {
   async exportEncrypted() {
     this.#require();
     const revision = this.#revision;
+    return { revision, encoded: await this.#encrypt(this.#values) };
+  }
+  async removeSaved(names, persist) {
+    this.#require();
+    if (this.dirty)
+      throw new Error('Guarda los cambios del almacén unificado antes de limpiar claves.');
+    const values = { ...this.#values };
+    const removed = new Map();
+    for (const name of names) {
+      if (!Object.hasOwn(values, name)) continue;
+      removed.set(name, values[name]);
+      delete values[name];
+    }
+    if (!removed.size) return 0;
+    const key = this.#key;
+    const revision = this.#revision;
+    await persist(await this.#encrypt(values));
+    if (this.#key === key) {
+      for (const [name, value] of removed)
+        if (this.#values[name] === value) delete this.#values[name];
+      if (this.#revision === revision) this.#saved = revision + 1;
+      this.#revision++;
+    }
+    return removed.size;
+  }
+  async #encrypt(values) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const plain = encoder.encode(JSON.stringify(this.#values));
+    const salt = this.#salt;
+    const plain = encoder.encode(JSON.stringify(values));
     let encrypted;
     try {
       encrypted = new Uint8Array(
@@ -198,23 +225,21 @@ export class SecretVault {
     } finally {
       plain.fill(0);
     }
-    return {
-      revision,
-      encoded:
-        JSON.stringify(
-          {
-            version: 1,
-            algorithm: 'aes-256-gcm',
-            kdf: 'scrypt',
-            salt: to64(this.#salt),
-            iv: to64(iv),
-            tag: to64(encrypted.slice(-16)),
-            ciphertext: to64(encrypted.slice(0, -16)),
-          },
-          null,
-          2,
-        ) + '\n',
-    };
+    return (
+      JSON.stringify(
+        {
+          version: 1,
+          algorithm: 'aes-256-gcm',
+          kdf: 'scrypt',
+          salt: to64(salt),
+          iv: to64(iv),
+          tag: to64(encrypted.slice(-16)),
+          ciphertext: to64(encrypted.slice(0, -16)),
+        },
+        null,
+        2,
+      ) + '\n'
+    );
   }
   markSaved(revision) {
     this.#require();

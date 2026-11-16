@@ -19,6 +19,7 @@ import {
   probeFingerprint,
 } from '../utils/deploy-assistant/sftp-runtime.mjs';
 import { createDinahostingController } from '../utils/deploy-assistant/dinahosting-runtime.mjs';
+import { obsoleteRuntimeKeyNames } from '../utils/deploy-assistant/runtime-key-cleanup.mjs';
 import {
   inventoryRemoval,
   removeInventory,
@@ -410,6 +411,10 @@ test('Actualizar: limpieza final conserva la generación publicada y elimina car
   const state = await run(f.controller, 'prune-runtime');
   assert.equal(state.steps.at(-1).id, 'prune-runtime');
   assert.equal(state.runtimeCleanup.removed.length, 2);
+  assert.deepEqual(obsoleteRuntimeKeyNames(state).sort(), [
+    'launcher.runtime.dinahosting.dev.6c38a2ee-f0b0-4ea0-b6d9-662aefb77700.password',
+    'launcher.runtime.dinahosting.dev.Old12345.password',
+  ]);
   assert.deepEqual(state.runtimeCleanup.remaining, []);
   assert.ok(f.memory.files.has(f.directory + '/passenger-key.json'));
   assert.ok(f.memory.files.has(f.directory + '/runtime.yaml'));
@@ -451,8 +456,29 @@ test('Actualizar: limpieza no actúa con aceptación omitida ni selección Passe
     ['Fail1234'],
   );
   assert.ok(!f.memory.dirs.has(base + '/Good1234'));
+  assert.deepEqual(obsoleteRuntimeKeyNames(state), [
+    'launcher.runtime.dinahosting.dev.Good1234.password',
+  ]);
   assert.ok(f.memory.files.has(f.directory + '/runtime.yaml'));
   assert.doesNotMatch(JSON.stringify(state), /fixture-private-error/);
+  f.memory.client.delete = remove;
+  const list = f.memory.client.list;
+  f.memory.client.list = async (path) => {
+    if (path === base && !f.memory.dirs.has(base + '/Fail1234'))
+      throw new Error('fixture-final-list');
+    return list(path);
+  };
+  f.controller.launch('prune-runtime');
+  const unverified = await settle(f.controller);
+  assert.equal(unverified.job.status, 'failed');
+  assert.equal(unverified.runtimeCleanup.verified, false);
+  assert.deepEqual(obsoleteRuntimeKeyNames(unverified), []);
+  f.memory.client.list = list;
+  const retried = await run(f.controller, 'prune-runtime');
+  assert.deepEqual(obsoleteRuntimeKeyNames(retried).sort(), [
+    'launcher.runtime.dinahosting.dev.Fail1234.password',
+    'launcher.runtime.dinahosting.dev.Good1234.password',
+  ]);
 });
 
 test('Dinahosting: Git limpio abre instalación y actualización sin confirmar; test y retirada no cambian', async (t) => {
@@ -1277,7 +1303,7 @@ for (const environment of ['dev', 'main'])
       `/srv/fixture-project/${environment}/.local/runtime/${template.generation}/runtime.yaml`,
     );
     assert.deepEqual(template.names, [
-      'demo.signingKey',
+      'global.demo.signingKey',
       'google.clientSecret',
       'mysql.connection',
     ]);
@@ -1447,6 +1473,7 @@ async function dinahostingUI(state) {
   const dependency = {
     createPlanRunner,
     isPlanRunning,
+    obsoleteRuntimeKeyNames,
     deploymentError: () => environment.profileError,
     reapplyDeployment: async (destination) => {
       environment.reapplied = destination;
@@ -1457,7 +1484,16 @@ async function dinahostingUI(state) {
       if (environment.renewalError) throw new Error(environment.renewalError);
       environment.onRenew?.();
     },
-    unifiedSource: () => ({ unlocked: () => environment.unlocked }),
+    unifiedSource: () => ({
+      unlocked: () => environment.unlocked,
+      names: () => environment.vaultNames ?? [],
+      removeSaved: async (names) => {
+        if (!environment.unlocked) return null;
+        environment.cleaned = [...names];
+        environment.vaultNames = environment.vaultNames.filter((name) => !names.includes(name));
+        return names.length;
+      },
+    }),
     unifiedSecret: (name) => {
       environment.passwordName = name;
       return 'fixture-generation-key-16';
@@ -1483,7 +1519,9 @@ async function dinahostingUI(state) {
         environment.calls.push(call);
         environment.onPost?.(call);
       }
-      const snapshot = structuredClone(environment.state);
+      const snapshot = structuredClone(
+        options?.body && environment.postResult ? environment.postResult : environment.state,
+      );
       if (!options?.body) await environment.onState?.();
       return { ok: true, json: async () => snapshot };
     },
@@ -1500,6 +1538,43 @@ async function dinahostingUI(state) {
   await ui.refreshDinahosting();
   return { ui, environment };
 }
+
+test('UI Dinahosting: retira claves al terminar su limpieza y permite retomar una limpieza observada', async (t) => {
+  const { controller } = await publishedUpdate(t);
+  const state = { ...(await controller.snapshot()), csrf: 'fixture' };
+  const { ui, environment } = await dinahostingUI(state);
+  const obsolete = 'launcher.runtime.dinahosting.dev.Old12345.password';
+  const active = 'launcher.runtime.dinahosting.dev.New12345.password';
+  const finish = (id) => {
+    environment.state.job = { id, step: 'prune-runtime', status: 'passed' };
+    environment.state.runtimeCleanup = {
+      job: id,
+      verified: true,
+      keyGenerations: ['Old12345'],
+      removed: ['Old12345'],
+      remaining: [],
+      kept: 'New12345',
+    };
+  };
+  environment.vaultNames = [obsolete, active];
+  finish('other-client');
+  await ui.refreshDinahosting();
+  assert.equal(environment.cleaned, undefined);
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'cleanup-keys' } });
+  assert.deepEqual(environment.vaultNames, [active]);
+  assert.match(ui.renderDinahosting('process'), /Se retiró 1 clave obsoleta/);
+
+  environment.vaultNames = [obsolete, active];
+  environment.onPost = ({ body }) => {
+    assert.equal(body.step, 'prune-runtime');
+    finish('web-client');
+    environment.postResult = { job: 'web-client' };
+  };
+  await ui.dinahostingClick({ dataset: { dinahostingStep: 'prune-runtime' } });
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  assert.deepEqual(environment.cleaned, [obsolete]);
+  assert.deepEqual(environment.vaultNames, [active]);
+});
 
 test('UI Dinahosting: Git con cambios pausa sin operar y Saltar paso exige el mismo aviso', async (t) => {
   const { controller } = await controllerFixture(t, {

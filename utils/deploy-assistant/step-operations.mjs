@@ -63,7 +63,7 @@ const dinahosting = {
   'prune-runtime': [
     'Exigir publicación, configuración Passenger, reinicio, smoke y aceptación correctos sin omisiones; verificar que .htaccess sigue seleccionando la generación vigente.',
     'Enumerar nombres/metadatos de .local/runtime y conservar la carpeta vigente. Borrar los archivos de las otras generaciones y después sus carpetas, sin seguir enlaces ni leer sobres o claves.',
-    'Comprobar los restos, registrar cada ruta y mostrar carpetas pendientes si falla una eliminación. La limpieza no modifica el almacén unificado ni otras rutas de .local.',
+    'Verificar los restos e informar de las carpetas pendientes. El navegador o CLI retira del almacén unificado las claves del mismo entorno cuya generación consta como eliminada.',
   ],
   prepare: [
     'Comprobar Node ≥ 22.16, rama, SHA y entorno; validar perfil de instalación, URL HTTPS y carpeta SFTP absoluta del destino seleccionado.',

@@ -542,6 +542,40 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
   assert.doesNotMatch(ui.renderVault(), /No introducido todavía|new.reference|local.oauth/);
 });
 
+test('UI Secretos: marca entradas por destino sin referencias en las configuraciones guardadas', async () => {
+  const { ui, environment: e } = await runtimeVaultUI();
+  e.metadata.references = [
+    { name: 'local.dev.shared', usages: [{ destination: 'aws', environment: 'main' }] },
+    { name: 'aws.main.missing', usages: [{ destination: 'aws', environment: 'main' }] },
+  ];
+  await ui.openUnifiedVault();
+  const unused = ['aws.dev.old', 'dinahosting.dev.old', 'local.main.old'];
+  const unmarked = ['global.demo.signingKey', 'locality.old', 'local.dev.shared'];
+  e.vaults[0].unlocked = true;
+  for (const name of [...unused, ...unmarked]) e.vaults[0].put(name, 'fictional');
+  const label = 'No necesaria para el despliegue';
+  const row = (html, name) => html.split(`data-vault-entry="${name}"`)[1].split('</button>')[0];
+  const html = ui.renderVault();
+  for (const name of unused) assert.ok(row(html, name).includes(label), name);
+  for (const name of unmarked) assert.ok(!row(html, name).includes(label), name);
+  assert.match(row(html, 'aws.main.missing'), /No introducido todavía/);
+  await ui.vaultClick({ dataset: { vaultEntry: unused[0] } });
+  assert.ok(ui.renderVault().includes(`<span class="badge">${label}</span>`));
+
+  const refresh = () => ui.vaultClick({ dataset: { vaultAction: 'refresh-references' } });
+  e.metadata.references.push({
+    name: unused[0],
+    usages: [{ destination: 'aws', environment: 'dev' }],
+  });
+  await refresh();
+  assert.ok(!row(ui.renderVault(), unused[0]).includes(label));
+  assert.ok(!ui.renderVault().includes(`<span class="badge">${label}</span>`));
+  e.metadata.referenceWarnings = ['Dinahosting · dev: falta consultar una capa.'];
+  await refresh();
+  assert.ok(!ui.renderVault().includes(label));
+  assert.match(ui.renderVault(), /Dinahosting · dev: falta consultar una capa/);
+});
+
 test('explorador: mantiene sesiones independientes, confirma conflictos y conserva cambios al cancelar el cierre', async () => {
   const { ui, environment: e } = await runtimeVaultUI();
   e.active = true;

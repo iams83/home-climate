@@ -620,7 +620,15 @@ test('asistente HTTP: Host, Origin y token, acciones cerradas, límite de JSON y
   assert.equal((await resize({ cols: '120', rows: '24', command: 'arbitrary' })).status, 400);
   assert.equal((await resize({ cols: '301', rows: '24' })).status, 400);
   assert.equal((await resize({ cols: 120, rows: 24 })).status, 400);
-  for (const path of ['/local.js', '/app.js', '/vault.js', '/vault-model.mjs', '/styles.css', '/'])
+  for (const path of [
+    '/local.js',
+    '/app.js',
+    '/vault.js',
+    '/vault-model.mjs',
+    '/runtime-key-cleanup.mjs',
+    '/styles.css',
+    '/',
+  ])
     assert.equal((await fetch(url + path)).status, 200);
   assert.equal((await fetch(url + '/.local/secrets.enc.json')).status, 404);
   assert.equal((await fetch(url + '/server.mjs')).status, 404);

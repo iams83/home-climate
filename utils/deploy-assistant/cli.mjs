@@ -351,7 +351,10 @@ export async function runCli(
         );
       client.event('accepted', { destination, step, job: result.job });
       if (v.wait) {
-        await client.watch(destination, { job: result.job });
+        await client.watch(destination, {
+          job: result.job,
+          cleanupRuntimeKeys: step === 'prune-runtime',
+        });
         return 0;
       }
     } else if (command === 'branch') {

@@ -5,6 +5,7 @@ export type UnifiedSource = {
   value(name: string): string;
   put(name: string, value: string): void;
   remove(name: string): void;
+  removeSaved(names: string[]): Promise<number | null>;
   save(): Promise<void>;
   password(): string;
   open(): Promise<void>;

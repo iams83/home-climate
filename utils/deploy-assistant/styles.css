@@ -960,12 +960,15 @@ body[data-tone='secrets'] {
   flex-direction: column;
   gap: 2px;
 }
-.vault-entry.missing .vault-entry-label small {
-  color: #e2b56d;
+.vault-entry-label small {
+  color: #a8b5c5;
   font:
     11px 'Segoe UI',
     system-ui,
     sans-serif;
+}
+.vault-entry.missing .vault-entry-label small {
+  color: #e2b56d;
 }
 .vault-value {
   white-space: pre-wrap;
