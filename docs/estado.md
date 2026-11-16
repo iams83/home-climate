@@ -67,6 +67,17 @@ El mismo día se aprovisionó `web-template-dev-platform` reutilizando la conexi
 
 La evidencia anterior de Local/Dinahosting no acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
+### Verificación del checkout `8075d82`
+
+Una copia aislada del commit repitió `npm run check` y `npm run aws:synth` en `dev` y `main` con los resultados de la tabla. Las consultas públicas de `/api/hello` y `/api/health` del 16 de noviembre devolvieron HTTP 200, todos los recursos en `OK` y la revisión anterior `d23bc49` en ambos entornos. [Health de main](https://web-template.lavandadev.net/api/health), [health de dev](https://web-template-dev.lavandadev.net/api/health).
+
+- El validador IAM de las extensiones admite un ARN DynamoDB de otro proyecto cuyo nombre empieza por el mismo prefijo. También admite el comodín sobre ese prefijo. Queda ajustar la comprobación de propiedad del recurso y cubrir estos casos en síntesis.
+- La configuración AWS acepta el mismo hostname para `dev` de un proyecto y `main` de otro con el nombre terminado en `-dev`. Queda evitar la colisión en la zona DNS compartida.
+- El verificador del artefacto AWS acepta la ausencia de un chunk dinámico y conserva la misma huella si cambia el contenido del JavaScript de entrada. Queda verificar el inventario y el contenido del frontend que se publica.
+- En SQLite, una escritura con revisión 1 de un registro borrado puede sobrescribir otro registro creado después con la misma clave y revisión 1. Queda definir la garantía de revisión para productos que reutilizan claves.
+- En Node, un socket HTTP actualizado mantiene pendiente el evento `close` hasta cerrar el socket. El servidor de la plantilla inicia el cierre de sus transportes desde ese evento. Queda verificar y corregir el cierre con clientes activos.
+- El adaptador HTTP de Lambda acumula el cuerpo SSE hasta que termina el stream. Se reprodujo con un evento emitido y la respuesta pendiente hasta cerrar el stream. Queda precisar el soporte de SSE por destino en la API de extensión.
+
 ## Pendientes prioritarios
 
 Queda aceptar el checkout con historial y la construcción desde el bundle verificado en un pipeline AWS real de un fork. Las instalaciones existentes requieren actualizar primero el stack `platform`.
