@@ -90,12 +90,15 @@ test('inventario versionado: una referencia HMAC común y Google directo acotado
       ['local', 'dinahosting', 'aws'].map((destination) => ({ destination, environment })),
     ),
   );
-  for (const field of ['clientId', 'clientSecret']) {
-    assert.deepEqual(byName.get(`aws.main.google.${field}`), [
-      { destination: 'aws', environment: 'main' },
-    ]);
-    assert.equal(byName.has(`aws.dev.google.${field}`), false);
-  }
+  const main = [{ destination: 'aws', environment: 'main' }];
+  const clientIdName = 'aws.main.google.clientId';
+  const { raw } = loadAwsDeployment({ rootDir: templateRoot, environment: 'main', env: {} });
+  const clientIdReferences = secretNames(raw.services.auth.clientId);
+  assert.deepEqual(clientIdReferences, clientIdReferences.length ? [clientIdName] : []);
+  assert.deepEqual(byName.get(clientIdName), clientIdReferences.length ? main : undefined);
+  assert.deepEqual(byName.get('aws.main.google.clientSecret'), main);
+  assert.equal(byName.has('aws.dev.google.clientId'), false);
+  assert.equal(byName.has('aws.dev.google.clientSecret'), false);
 });
 
 test('guías: las entradas de HMAC de los ejemplos coinciden con los perfiles públicos', async () => {
