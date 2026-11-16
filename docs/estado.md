@@ -1,6 +1,6 @@
 # Estado y próximos pasos
 
-Revisado el **15 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
+Revisado el **16 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
 
 ## Implementado
 
@@ -19,17 +19,23 @@ Las pruebas de interfaz cubren el acceso directo a las vistas por destino desde 
 
 El gestor de secretos tiene pruebas con datos ficticios para el árbol por nombre lógico, la búsqueda, las referencias pendientes y el menú contextual con plegado y borrado confirmado, además de la vista de ficheros adicionales.
 
-Base genérica integrada y verificada con Node **24.22.1** y npm **11.19.1**, sin modo de desarrollo del núcleo, perfiles privados ni SQL externo. La demo de plantilla se comprueba independientemente del negocio de Argos.
+Base genérica verificada con Node **24.22.3** y npm **12.2.2**, sin modo de desarrollo del núcleo, perfiles privados ni SQL externo. La demo de plantilla se comprueba independientemente del negocio de Argos.
 
 | Comprobación                 | dev                                                                | main                                                               |
 | ---------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
 | Frontera, TypeScript y build | Correctos                                                          | Correctos                                                          |
-| Aplicación y launcher        | 391 pruebas: 390 correctas, SQL externo omitido                    | 430 pruebas: 429 correctas, SQL externo omitido                    |
+| Aplicación y launcher        | 435 pruebas: 434 correctas, SQL externo omitido                    | 435 pruebas: 434 correctas, SQL externo omitido                    |
 | Infraestructura              | 12 correctas                                                       | 12 correctas                                                       |
 | Empaquetado                  | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable |
 | Síntesis CDK                 | Cuatro stacks                                                      | Cuatro stacks                                                      |
 
-En dev, aplicación e infraestructura pasaron dentro de `check` y empaquetado mediante `test:release`; main completó `npm run check`. Se mantuvo una revisión explícita fija durante cada build/prueba. Ambas pruebas Lambda HTTP se ejecutaron y pasaron en la demo. Los enlaces locales de las guías también se comprueban.
+`npm run check` y `npm run aws:synth` pasaron en ambos entornos. Se mantuvo una revisión explícita fija durante cada build/prueba. Ambas pruebas Lambda HTTP se ejecutaron y pasaron en la demo. Los enlaces locales de las guías también se comprueban.
+
+El pipeline sintetizado configura el clon Git completo y permisos sobre la conexión seleccionada. La prueba de un fork con Git real verifica el paquete Lambda y su identidad. Rechaza un SHA distinto, rutas ajenas al paquete y assets de frontend enlazados que faltan del artefacto. Con Docker y ECR simulados se comprobó la construcción desde `release/aws`, la reutilización de una imagen con la misma huella y el rechazo de una huella distinta. Queda ejecutar el pipeline actualizado en AWS con un fork de prueba.
+
+Las regresiones WebSocket en loopback verifican el orden de los hooks, el cierre durante el alta y la continuidad de otra conexión tras un fallo. El transporte OIDC simulado verifica la rotación dentro de la misma instancia y el rechazo cuando el almacén falla. El callback HTTP devuelve 503 en ese caso y consume el estado una sola vez.
+
+Las pruebas HTTP verifican `404 API_NOT_FOUND` en métodos y rutas desconocidos, incluso con credenciales presentes, y el rechazo de colisiones de transportes con rutas fijas o parametrizadas. Las pruebas de health cubren la reutilización temporal y la recuperación de una comprobación vencida sin duplicar la operación pendiente. Las lecturas concurrentes de secretos comparten el trabajo en curso y el sobre local usa derivación asíncrona de clave.
 
 La cobertura incluye contrato de documentos y concurrencia simulada, sesiones, scopes, credenciales persistentes del producto, identidad de errores entre bundles, LAN HTTP/WS y CSRF, generaciones y tokens del CLI, recuperación SFTP/Passenger y comprobaciones previas AWS. SQLite/disco y sockets loopback se prueban en temporales. OIDC, DynamoDB, MySQL y consultas AWS usan transportes simulados; síntesis y pruebas no acreditan IAM efectivo, hosting ni hardware.
 
@@ -51,18 +57,24 @@ El siguiente intento llegó a crear recursos de application y falló al etiqueta
 
 El 15 de noviembre `Publish` terminó en `Succeeded` para la revisión `cd5f34ff1755e882ba5cb2fe340829753e536e40`. `application` quedó en `UPDATE_COMPLETE` con Lambda y CloudFront creados y conservó los stacks foundation y certificate. Un smoke independiente verificó la URL `https://web-template.lavandadev.net`, la identidad y revisión de frontend/API, health y assets. El perfil publicado tiene autenticación, documentos y ficheros en `none`.
 
-`main` publica Google directo y DynamoDB en la revisión `6320869abb464392509e1085b7aa58ec18e0e658` (ejecución `c679ce27-eef8-4173-87ec-4b758aa526ed` en `Succeeded`). `platform` quedó en `UPDATE_COMPLETE` con permisos limitados a `web-template-main-documents-v2`. La tabla se verificó `ACTIVE` con claves `pk/sk`. Pasó un smoke independiente y `/api/auth/login` devolvió HTTP 302 hacia Google con PKCE S256 y el callback `https://web-template.lavandadev.net/api/auth/callback`. Queda verificar el callback y la sesión con una cuenta real. La prueba de empaquetado Lambda usa configuración y catálogo ficticios independientes del perfil publicado.
+`main` publica Google directo y DynamoDB en la revisión `6320869abb464392509e1085b7aa58ec18e0e658` (ejecución `c679ce27-eef8-4173-87ec-4b758aa526ed` en `Succeeded`). `platform` quedó en `UPDATE_COMPLETE` con permisos limitados a `web-template-main-documents-v2`. La tabla se verificó `ACTIVE` con claves `pk/sk`. Pasó un smoke independiente y `/api/auth/login` devolvió HTTP 302 hacia Google con PKCE S256 y el callback `https://web-template.lavandadev.net/api/auth/callback`. La prueba de empaquetado Lambda usa configuración y catálogo ficticios independientes del perfil publicado.
 
-`main` habilitó S3 de ficheros en la revisión `71ddb0ab65908f5947469e9d9bc1e1c4e6315ab3` (ejecución `fb14dfc4-e1bb-4f75-89b4-d68458ab51be` en `Succeeded`). `foundation` creó `web-template-main-files-423733189921` en `eu-west-1`. Se verificaron acceso público bloqueado, política no pública, cifrado AES256 y versionado. El smoke independiente pasó, health devolvió `files: OK` y `/api/product/file` devolvió HTTP 401 sin sesión. El simulador IAM autorizó `GetObject`, `PutObject` y `DeleteObject` al rol de runtime sobre un objeto del bucket. Queda comprobar esas operaciones desde el navegador con una sesión real.
+`main` habilitó S3 de ficheros en la revisión `71ddb0ab65908f5947469e9d9bc1e1c4e6315ab3` (ejecución `fb14dfc4-e1bb-4f75-89b4-d68458ab51be` en `Succeeded`). `foundation` creó `web-template-main-files-423733189921` en `eu-west-1`. Se verificaron acceso público bloqueado, política no pública, cifrado AES256 y versionado. El smoke independiente pasó, health devolvió `files: OK` y `/api/product/file` devolvió HTTP 401 sin sesión. El simulador IAM autorizó `GetObject`, `PutObject` y `DeleteObject` al rol de runtime sobre un objeto del bucket.
 
-La instalación tenía aceptación previa de identidad, zona y toolkit CDK. Sigue pendiente el despliegue de dev. La evidencia anterior de Local/Dinahosting tampoco acredita el contrato actual de documentos ni la persistencia tras reiniciar.
+El 16 de noviembre `main` publicó la revisión `d23bc49ceb747bcb4347c35098df252d89f8d041` con las cinco etapas en `Succeeded` (ejecución `16a73091-cd56-4fd9-8b4e-fb32411a2dab`). CloudFormation creó las rutas WebSocket y actualizó CloudFront. El dominio público sirvió la revisión, `Cache-Control: no-cache` en raíz y ruta SPA, CSP, `nosniff` y `Referrer-Policy: same-origin`. El JavaScript de la revisión anterior conservó HTTP 200. API Gateway rechazó el handshake anónimo con HTTP 401. El usuario confirmó el eco desde el navegador tras entrar con Google, acreditando el callback y la sesión real. También confirmó que el texto guardado en el fichero privado de S3 reapareció al recargar. La suite `npm run check` pasó en ambos entornos y se sintetizaron los cuatro stacks de cada uno.
+
+El mismo día se aprovisionó `web-template-dev-platform` reutilizando la conexión GitHub disponible. La primera ejecución de `dev` (`c607d687-c685-4286-825a-43cd25298135`) publicó la misma revisión con las cinco etapas en `Succeeded`. Se crearon foundation, certificado y aplicación. En `https://web-template-dev.lavandadev.net` se verificaron la revisión, las cabeceras de seguridad y caché, la redirección a Cognito con el callback de dev y el HTTP 401 sin sesión para WebSocket y ficheros. Queda pendiente la aceptación autenticada de Cognito en `dev`.
+
+La evidencia anterior de Local/Dinahosting no acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
 ## Pendientes prioritarios
+
+Queda aceptar el checkout con historial y la construcción desde el bundle verificado en un pipeline AWS real de un fork. Las instalaciones existentes requieren actualizar primero el stack `platform`.
 
 1. Aceptar las instalaciones con el [checklist por destino](deployment/README.md): sesiones, permisos, persistencia tras reinicio y copias/restauración.
 2. Verificar MySQL/MariaDB y DynamoDB reales: concurrencia, consultas, transacciones, idempotencia, TTL y permisos sobre el esquema vigente.
 3. Operar retención física, caducados y copias/restauración conforme a [desarrollo local](desarrollo-local.md#mysql-y-mariadb-desde-local).
-4. Cerrar AWS: validar WebSocket autenticado, revalidación de HTML, retención de assets y cabeceras CloudFront en la URL publicada. Completar coordinación del pipeline en el launcher, generaciones de secretos y retirada.
+4. Cerrar AWS: completar coordinación del pipeline en el launcher, generaciones de secretos y retirada.
 5. Aceptar la interfaz del launcher en una instalación real: accesibilidad, responsive, almacén y conflictos.
 
 Los cambios del núcleo se revisan, verifican y registran según [forks](forks.md#actualizar-web-template). Cada producto conserva sus fallos y aceptación en `product/docs/estado.md`.

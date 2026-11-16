@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { assertBuildArtifact, assertSourceRevision } from './aws-artifact.mjs';
 const mode = process.argv[2],
   project = process.env.PROJECT_NAME,
   environment = process.env.WEB_TEMPLATE_ENVIRONMENT,
@@ -14,6 +15,13 @@ if (
 )
   throw new Error('Entorno de build incompleto');
 const registry = `${account}.dkr.ecr.${region}.amazonaws.com`;
+const revision = process.env.CODEBUILD_RESOLVED_SOURCE_VERSION;
+let bundleSha256;
+if (mode === 'backend') {
+  assertSourceRevision(process.cwd(), revision);
+  bundleSha256 = await assertBuildArtifact(process.cwd(), { project, environment, revision });
+} else if (mode !== 'tools') throw new Error('Build desconocido');
+
 function aws(args) {
   return execFileSync('aws', [...args, '--region', region], {
     encoding: 'utf8',
@@ -77,12 +85,19 @@ if (mode === 'tools') {
     ]);
     docker(['push', image]);
   }
-} else if (mode === 'backend') {
-  const revision = process.env.CODEBUILD_RESOLVED_SOURCE_VERSION;
-  if (!/^[a-f0-9]{40}$/.test(revision ?? '')) throw new Error('Falta revisión Git verificable');
+} else {
   const repo = `${project}-${environment}-backend`,
     image = `${registry}/${repo}:${revision}`;
-  if (!exists(repo, revision)) {
+  const label = 'template.lambda.bundle';
+  if (exists(repo, revision)) {
+    docker(['pull', '--platform', 'linux/amd64', image]);
+    const actual = execFileSync(
+      'docker',
+      ['inspect', '--format', `{{index .Config.Labels "${label}"}}`, image],
+      { encoding: 'utf8' },
+    ).trim();
+    if (actual !== bundleSha256) throw new Error('La imagen ECR no coincide con el paquete Lambda');
+  } else {
     docker([
       'buildx',
       'build',
@@ -90,20 +105,18 @@ if (mode === 'tools') {
       'linux/amd64',
       '--provenance=false',
       '--load',
-      '--build-arg',
-      `APP_REVISION=${revision}`,
-      '--build-arg',
-      `WEB_TEMPLATE_ENVIRONMENT=${environment}`,
+      '--label',
+      `${label}=${bundleSha256}`,
       '-f',
       'docker/lambda.Dockerfile',
       '-t',
       image,
-      '.',
+      'release/aws',
     ]);
     docker(['push', image]);
   }
   await writeFile(
     'build-metadata.json',
-    JSON.stringify({ project, environment, revision, image }, null, 2),
+    JSON.stringify({ project, environment, revision, image, bundleSha256 }, null, 2),
   );
-} else throw new Error('Build desconocido');
+}

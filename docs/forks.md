@@ -92,7 +92,11 @@ El contexto de arranque entrega documentos, ficheros, lector de secretos por ali
 
 La fábrica puede devolver `transports: ProductTransport[]`, importando el tipo desde la API pública de backend. Cada transporte declara `path: '/nombre'`, `authorize(identity)`, `fetch(request, identity)` y opcionalmente `websocket: { onConnect?, onMessage?, onDisconnect? }`. La plantilla lo limita a `<apiBase>/product/nombre`; solo permite WebSocket en `<apiBase>/product/nombre/ws`. Las rutas técnicas conservan sus controles. El producto debe documentar el protocolo propio y registrar su cierre con `onDispose`.
 
+Cada transporte reserva su prefijo HTTP y sus rutas descendientes. Si una ruta declarada en `routes.register` puede quedar bajo ese prefijo, incluso mediante un parámetro, la aplicación rechaza el arranque con `PRODUCT_TRANSPORT_ROUTE_CONFLICT`.
+
 El transporte recibe el principal validado de la sesión. HTTP conserva Origin/CSRF en escrituras y WebSocket exige Origin exacto en el handshake con sesión; el navegador envía la cookie HttpOnly. El núcleo Node revalida los SSE y WebSocket abiertos cada 15 segundos y los WebSocket también en cada mensaje. AWS requiere DynamoDB y una sesión web para WebSocket. Revalida y cierra una sesión revocada al recibir el siguiente mensaje. El manejador WS recibe la identidad y el emisor `sender.send(connectionId, data)`. Autoriza los recursos en `authorize`, limita las colas de mensajes y libera conexiones al salir. El cierre de Node cancela sus streams y sockets.
+
+En Node, `onMessage` espera a que `onConnect` termine y se conserva un único mensaje pendiente por conexión. Si el alta falla, el servidor cierra esa conexión con código 1011. Al cerrar, `onDisconnect` se ejecuta una sola vez después de que termine el alta, también si fue parcial. Los fallos de ambos hooks producen diagnósticos genéricos.
 
 `secretAlias` es opcional. Al declararlo, habilita además credenciales máquina `Authorization: Bearer …` desde clientes sin cabecera Origin, usando una referencia de `product.secrets`. `identity.machine` distingue ese acceso; el producto decide sus permisos. Las lecturas concurrentes del secreto comparten trabajo y su caché dura como máximo un segundo; un fallo del proveedor después de caducar no reutiliza el valor anterior.
 

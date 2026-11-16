@@ -46,6 +46,7 @@ const noGoogle = {
 };
 
 test('health: recursos públicos bajo raíz/montaje, sin sesión, login ni escrituras de prueba', async (t) => {
+  t.mock.method(Date, 'now', () => 5000);
   for (const base of ['', '/demo']) {
     const services = doubles();
     const calls = [];
@@ -75,10 +76,7 @@ test('health: recursos públicos bajo raíz/montaje, sin sesión, login ni escri
       assert.equal(response.headers.get('set-cookie'), null);
       assert.equal(response.headers.get('X-Health-Diagnostics'), null);
     }
-    assert.deepEqual(calls, [
-      { partition: 'health', sort: 'database' },
-      { partition: 'health', sort: 'database' },
-    ]);
+    assert.deepEqual(calls, [{ partition: 'health', sort: 'database' }]);
     const spec = await (await application.app.request(`${base}/api/openapi.json`)).json();
     assert.ok(spec.paths[`${base}/api/health`].get.responses['503']);
     assert.equal((await application.app.request(`${base}/api/health/database`)).status, 404);
@@ -127,8 +125,10 @@ test('health: fallos independientes y simultáneos se publican completos y se di
   assert.doesNotMatch(diagnostic, /fictional-private/);
 });
 
-test('health: comparte comprobaciones concurrentes, limita esperas y permite recuperar sin caché obsoleta', async () => {
+test('health: limita comprobaciones sucesivas y mantiene una sola operación de proveedor tras el timeout', async (t) => {
   const services = doubles();
+  let now = 5000;
+  t.mock.method(Date, 'now', () => now);
   let resolveFiles,
     calls = 0;
   services.files.check = () => {
@@ -145,8 +145,14 @@ test('health: comparte comprobaciones concurrentes, limita esperas y permite rec
   assert.equal(result.health.resources.files, 'ERROR');
   assert.equal(result.health.resources.database, 'OK');
   assert.equal(calls, 1);
+  assert.equal(await check(), result);
+  now += 1000;
+  assert.equal((await check()).health.resources.files, 'ERROR');
+  assert.equal(calls, 1);
   resolveFiles();
+  await new Promise(setImmediate);
   services.files.check = async () => {};
+  now += 1000;
   assert.equal((await check()).health.ok, true);
 });
 
@@ -174,7 +180,12 @@ test('health adaptadores: comprueba permisos de disco, sobre y nombres necesario
     },
   };
   await new S3Files('fixture-bucket', client).check();
-  await new AwsSecrets('fixture-vault', client).check(['fixture.key']);
+  const awsSecrets = new AwsSecrets('fixture-vault', client);
+  const [, value] = await Promise.all([
+    awsSecrets.check(['fixture.key']),
+    awsSecrets.get('fixture.key'),
+  ]);
+  assert.equal(value, 'fictional-value');
   assert.deepEqual(
     calls.map(([name]) => name),
     ['HeadBucketCommand', 'GetSecretValueCommand'],
@@ -185,6 +196,8 @@ test('health adaptadores: comprueba permisos de disco, sobre y nombres necesario
 });
 
 test('health: MariaDB denegada conserva los otros estados y permite reintentar', async (t) => {
+  let now = 5000;
+  t.mock.method(Date, 'now', () => now);
   const home = await temporaryHome(t);
   const lines = [],
     queries = [];
@@ -239,6 +252,7 @@ test('health: MariaDB denegada conserva los otros estados y permite reintentar',
   assert.doesNotMatch(diagnostic, /fictional/);
   assert.deepEqual(lines, ['[health/check] HEALTH_DATABASE_UNAVAILABLE ER_DBACCESS_DENIED_ERROR']);
   denied = false;
+  now += 1000;
   assert.equal((await application.app.request('/demo/api/health')).status, 200);
   assert.ok(queries.some((sql) => sql.startsWith('CREATE TABLE IF NOT EXISTS')));
   assert.ok(queries.some((sql) => sql.startsWith('SELECT value_json')));

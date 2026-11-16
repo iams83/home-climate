@@ -8,6 +8,43 @@ import { configurationFixture } from './config-fixture.mjs';
 import { doubles } from './helpers.mjs';
 import { PlatformClient } from '../packages/extension-api/dist/frontend.js';
 import { ProductHttpError } from '../packages/extension-api/dist/backend.js';
+import { z } from 'zod';
+
+test('rechaza transportes que interceptarían rutas fijas o parametrizadas', async (t) => {
+  const config = loadConfig({
+    rootDir: await configurationFixture(t),
+    environment: 'dev',
+    env: {},
+  });
+  config.demo.enabled = false;
+  for (const path of ['/events', '/events/status', '/{section}/status']) {
+    let disposed = false;
+    await assert.rejects(
+      createApplication({
+        config,
+        services: doubles(),
+        product: ({ routes, onDispose }) => {
+          onDispose(() => {
+            disposed = true;
+          });
+          routes.register(
+            {
+              method: 'get',
+              path,
+              access: 'public',
+              description: 'Fixture',
+              output: z.boolean(),
+            },
+            () => true,
+          );
+          return { transports: [{ path: '/events', authorize() {}, fetch: () => new Response() }] };
+        },
+      }),
+      /PRODUCT_TRANSPORT_ROUTE_CONFLICT/,
+    );
+    assert.equal(disposed, true);
+  }
+});
 
 test('product-owned application credentials preserve scope checks, explicit rejection and session CSRF', async (t) => {
   const config = loadConfig({

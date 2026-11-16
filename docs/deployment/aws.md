@@ -49,7 +49,7 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 
 - [ ] Si la conexión se creó nueva, autorizar GitHub/repo en CodeConnections y esperar `AVAILABLE`. Ver [conexión oficial GitHub](https://docs.aws.amazon.com/codepipeline/latest/userguide/connections-github.html). Reintentar el pipeline si Source falló mientras estaba pendiente.
 - [ ] Esperar **Source → Tools → Foundation → Application → Publish**. Tools prepara/verifica ECR; Foundation crea recursos/certificado/catálogo; Application ejecuta check y construye imagen/frontend; Publish despliega y sincroniza, espera invalidación y smoke.
-- [ ] Comprobar que imagen, `build-metadata.json`, HTML y health llevan el SHA completo de la ejecución. CodeBuild fija `APP_REVISION="$CODEBUILD_RESOLVED_SOURCE_VERSION"`; no necesita `.git`. No usar `development`, `latest` ni imágenes de síntesis para publicar.
+- [ ] Comprobar que el pipeline obtiene un checkout Git con `HEAD` igual al SHA de la ejecución y que imagen, `build-metadata.json`, HTML y health llevan esa revisión. En un fork, el historial debe contener `acceptedRevision`. Actualizar `platform` en instalaciones existentes para activar el checkout con historial y sus permisos.
 - [ ] Confirmar DNS/HTTPS, `/api/health`, `/api/docs`, `/api/openapi.json` y frontend. Exigir la revisión desde local:
 
   ```powershell

@@ -289,7 +289,8 @@ export function productTransports(
               if (value !== undefined)
                 headers.set(name, Array.isArray(value) ? value.join('; ') : value);
             const request = new Request(url, { headers });
-            if (!entry?.transport.websocket || url.pathname !== entry.prefix + '/ws')
+            const websocket = entry?.transport.websocket;
+            if (!websocket || url.pathname !== entry.prefix + '/ws')
               throw new HttpError(404, 'API_NOT_FOUND');
             const identity = {
               ...(await authenticate(request, entry.transport, true)),
@@ -305,6 +306,16 @@ export function productTransports(
               wsConnections.set(connectionId, { client, connection, transport: entry.transport });
 
               client.on('error', () => client.terminate());
+              const connected = Promise.resolve()
+                .then(() => websocket.onConnect?.(connection))
+                .then(
+                  () => true,
+                  () => {
+                    console.error('PRODUCT_WEBSOCKET_CONNECT_FAILED');
+                    client.close(1011, 'Connection setup failed');
+                    return false;
+                  },
+                );
               let pending = false;
               client.on('message', (data, isBinary) => {
                 if (isBinary || pending) {
@@ -312,15 +323,13 @@ export function productTransports(
                   return;
                 }
                 pending = true;
-                client.pause();
                 void (async () => {
                   try {
+                    if (!(await connected) || client.readyState !== WebSocket.OPEN) return;
+                    client.pause();
                     await identity.revalidate!();
-                    await entry.transport.websocket!.onMessage?.(
-                      connection,
-                      data.toString(),
-                      localSender,
-                    );
+                    if (client.readyState === WebSocket.OPEN)
+                      await websocket.onMessage?.(connection, data.toString(), localSender);
                   } catch {
                     client.close(1008, 'Session expired');
                   } finally {
@@ -332,10 +341,10 @@ export function productTransports(
 
               client.once('close', () => {
                 wsConnections.delete(connectionId);
-                void entry.transport.websocket!.onDisconnect?.(connection);
+                void connected
+                  .then(() => websocket.onDisconnect?.(connection))
+                  .catch(() => console.error('PRODUCT_WEBSOCKET_DISCONNECT_FAILED'));
               });
-
-              void entry.transport.websocket!.onConnect?.(connection);
 
               const timer = setInterval(() => {
                 void authenticate(request, entry.transport, true).catch(() => client.terminate());

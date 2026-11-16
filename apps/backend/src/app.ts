@@ -3,6 +3,7 @@ import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
+import { matchedRoutes } from 'hono/route';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, sep, extname } from 'node:path';
@@ -147,6 +148,8 @@ export function createApp(
   });
   app.use(`${api}/*`, async (c, next) => {
     c.header('Cache-Control', 'no-store');
+    if (!matchedRoutes(c).some(({ path }) => path.startsWith(`${api}/`) && path !== `${api}/*`))
+      return c.json({ error: { code: 'API_NOT_FOUND' } }, 404);
     await next();
   });
   app.use(
@@ -164,7 +167,19 @@ export function createApp(
     ...(options.transports ?? []),
     ...(demoEcho ? [demoEcho.transport] : []),
   ]);
+  const transportPrefixes = new Set<string>();
+  const productPrefix = `${api}/product/`;
   for (const { prefix } of transportRuntime.entries) {
+    if (transportPrefixes.has(prefix)) throw new Error('PRODUCT_TRANSPORT_INVALID');
+    transportPrefixes.add(prefix);
+    const segment = prefix.slice(productPrefix.length);
+    if (
+      routes.some(({ path }) => {
+        const [first] = path.slice(productPrefix.length).split('/');
+        return first === segment || first?.startsWith('{');
+      })
+    )
+      throw new Error('PRODUCT_TRANSPORT_ROUTE_CONFLICT');
     const handle = async (c: Context) => transportRuntime.fetch(c.req.raw);
     app.all(prefix, handle);
     app.all(prefix + '/*', handle);
@@ -183,11 +198,8 @@ export function createApp(
     if (route?.spec.access === 'apiKey') throw new HttpError(401, 'API_KEY_REQUIRED');
     const usesSession =
       [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
-      routes.some(
-        (route) =>
-          ['session', 'sessionOrApiKey'].includes(route.spec.access) &&
-          route.matches(c.req.path, c.req.method),
-      );
+      route?.spec.access === 'session' ||
+      route?.spec.access === 'sessionOrApiKey';
     const id = getCookie(c, cookieName);
     if (provider && usesSession && id && /^[a-zA-Z0-9_-]{43}$/.test(id)) {
       const key = { partition: 'session', sort: hash(id) };
@@ -324,7 +336,8 @@ export function createApp(
               redirectUri,
             ),
           );
-        } catch {
+        } catch (error) {
+          if (error instanceof AuthProviderError) throw error;
           throw new HttpError(400, 'INVALID_OIDC_CALLBACK');
         }
         const previous = c.get('sessionKey');

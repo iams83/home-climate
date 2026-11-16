@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { configurationFixture } from './config-fixture.mjs';
 import { initializeProduct, publicFiles } from '../scripts/product.mjs';
+import { assertBuildArtifact, assertSourceRevision } from '../scripts/aws-artifact.mjs';
 import { publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
 import { doubles } from './helpers.mjs';
 test(
@@ -166,6 +167,32 @@ test(
       ...options,
       env: { ...env, WEB_TEMPLATE_ENVIRONMENT: environment, APP_REVISION: revision },
     });
+    assertSourceRevision(root, revision);
+    assert.throws(() => assertSourceRevision(root, '0'.repeat(40)), /HEAD no coincide/);
+    const expected = { project: 'fork-regression', environment, revision };
+    const digest = await assertBuildArtifact(root, expected);
+    assert.match(digest, /^[a-f0-9]{64}$/);
+    const bundle = resolve(root, 'release/aws/index.mjs');
+    const originalBundle = await readFile(bundle, 'utf8');
+    await writeFile(bundle, originalBundle + '\n// fixture change');
+    assert.notEqual(await assertBuildArtifact(root, expected), digest);
+    await writeFile(bundle, originalBundle);
+    const unexpected = resolve(root, 'release/aws/unexpected.txt');
+    await writeFile(unexpected, 'fixture');
+    await assert.rejects(assertBuildArtifact(root, expected), /ruta no permitida/);
+    await rm(unexpected);
+    const entry = resolve(root, 'release/node/apps/frontend/dist/index.html');
+    const originalEntry = await readFile(entry, 'utf8');
+    await writeFile(
+      entry,
+      originalEntry.replace(/(<script\b[^>]*\bsrc=")[^"]+/, '$1/assets/missing.js'),
+    );
+    await assert.rejects(assertBuildArtifact(root, expected), /Asset frontend ausente o inválido/);
+    await writeFile(entry, originalEntry);
+    await assert.rejects(
+      assertBuildArtifact(root, { ...expected, project: 'otro' }),
+      /Identidad del paquete Lambda/,
+    );
     execFileSync(process.execPath, ['--test', 'product/tests/app/identity.test.mjs'], options);
     const library = await import(pathToFileURL(resolve(root, 'packages/config/dist/index.js')));
     const { createApplication } = await import(

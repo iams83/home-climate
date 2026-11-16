@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes, scrypt, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { z } from 'zod';
@@ -6,6 +6,7 @@ import type { SecretStore } from './ports.js';
 import { secretNames } from '@web-template-project/config';
 import type { Config } from '@web-template-project/config';
 import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 export async function resolveSecret(value: string, store: SecretStore): Promise<string> {
   const names = secretNames(value);
@@ -94,30 +95,31 @@ export function encryptSecrets(values: SecretValues, password: string): string {
     ) + '\n'
   );
 }
+const deriveKey = promisify(scrypt);
+function readEnvelope(encoded: string, password: string) {
+  passwordCheck(password);
+  const e = envelopeSchema.parse(JSON.parse(encoded));
+  const salt = Buffer.from(e.salt, 'base64'),
+    iv = Buffer.from(e.iv, 'base64'),
+    tag = Buffer.from(e.tag, 'base64');
+  if (salt.length !== 16 || iv.length !== 12 || tag.length !== 16) throw new Error();
+  return { salt, iv, tag, ciphertext: Buffer.from(e.ciphertext, 'base64') };
+}
+function openEnvelope(envelope: ReturnType<typeof readEnvelope>, key: Buffer): SecretValues {
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, envelope.iv);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(envelope.tag);
+    const plaintext = Buffer.concat([decipher.update(envelope.ciphertext), decipher.final()]);
+    return valuesSchema.parse(JSON.parse(plaintext.toString('utf8')));
+  } finally {
+    key.fill(0);
+  }
+}
 export function decryptSecrets(encoded: string, password: string): SecretValues {
   try {
-    passwordCheck(password);
-    const e = envelopeSchema.parse(JSON.parse(encoded));
-    const salt = Buffer.from(e.salt, 'base64'),
-      iv = Buffer.from(e.iv, 'base64'),
-      tag = Buffer.from(e.tag, 'base64');
-    if (salt.length !== 16 || iv.length !== 12 || tag.length !== 16) throw new Error();
-    const key = scryptSync(password, salt, 32);
-    try {
-      const decipher = createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAAD(aad);
-      decipher.setAuthTag(tag);
-      return valuesSchema.parse(
-        JSON.parse(
-          Buffer.concat([
-            decipher.update(Buffer.from(e.ciphertext, 'base64')),
-            decipher.final(),
-          ]).toString('utf8'),
-        ),
-      );
-    } finally {
-      key.fill(0);
-    }
+    const envelope = readEnvelope(encoded, password);
+    return openEnvelope(envelope, scryptSync(password, envelope.salt, 32));
   } catch {
     throw new Error('No se pudo descifrar el sobre de secretos');
   }
@@ -129,15 +131,27 @@ function secret(values: SecretValues, name: string): string {
   return value;
 }
 export class FileSecrets implements SecretStore {
+  private reading?: Promise<SecretValues>;
   constructor(
     private path: string,
     private keyEnv: string,
     private env: NodeJS.ProcessEnv = process.env,
   ) {}
-  private async values() {
+  private async read() {
     const key = this.env[this.keyEnv];
     if (!key) throw new Error(`Falta variable de clave: ${this.keyEnv}`);
-    return decryptSecrets(await readFile(this.path, 'utf8'), key);
+    const encoded = await readFile(this.path, 'utf8');
+    try {
+      const envelope = readEnvelope(encoded, key);
+      return openEnvelope(envelope, (await deriveKey(key, envelope.salt, 32)) as Buffer);
+    } catch {
+      throw new Error('No se pudo descifrar el sobre de secretos');
+    }
+  }
+  private values() {
+    return (this.reading ??= this.read().finally(() => {
+      this.reading = undefined;
+    }));
   }
   async check(names: readonly string[] = []) {
     const values = await this.values();
@@ -148,16 +162,22 @@ export class FileSecrets implements SecretStore {
   }
 }
 export class AwsSecrets implements SecretStore {
+  private reading?: Promise<SecretValues>;
   constructor(
     private secretId: string,
     private client = new SecretsManagerClient({}),
   ) {}
-  private async values() {
+  private async read() {
     const result = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }), {
       abortSignal: AbortSignal.timeout(10000),
     });
     if (!result.SecretString) throw new Error('Se requiere SecretString JSON');
     return valuesSchema.parse(JSON.parse(result.SecretString));
+  }
+  private values() {
+    return (this.reading ??= this.read().finally(() => {
+      this.reading = undefined;
+    }));
   }
   async check(names: readonly string[] = []) {
     const values = await this.values();

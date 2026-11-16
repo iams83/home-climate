@@ -224,11 +224,32 @@ test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuen
       p = resources.find((r) => r.Type === 'AWS::CodePipeline::Pipeline').Properties;
     assert.equal(p.ExecutionMode, 'QUEUED');
     assert.equal(p.Stages[0].Actions[0].Configuration.BranchName, environment);
+    assert.equal(p.Stages[0].Actions[0].Configuration.OutputArtifactFormat, 'CODEBUILD_CLONE_REF');
     assert.deepEqual(
       p.Stages.map((s) => s.Name),
       ['Source', 'Tools', 'Foundation', 'Application', 'Publish'],
     );
     const builds = resources.filter((r) => r.Type === 'AWS::CodeBuild::Project');
+    const policies = resources.filter((r) => r.Type === 'AWS::IAM::Policy');
+    const connection = p.Stages[0].Actions[0].Configuration.ConnectionArn;
+    for (const kind of ['tools', 'foundation', 'app', 'publish']) {
+      const role = Object.entries(t.toJSON().Resources).find(
+        ([, resource]) => resource.Properties?.RoleName === `${c.names.stem}-${kind}-build`,
+      )[0];
+      const policy = policies.find((r) => r.Properties.Roles.some(({ Ref }) => Ref === role));
+      for (const action of ['codeconnections:UseConnection', 'codestar-connections:UseConnection'])
+        assert.ok(
+          policy.Properties.PolicyDocument.Statement.some(
+            (statement) =>
+              statement.Action === action &&
+              JSON.stringify(statement.Resource) === JSON.stringify(connection),
+          ),
+        );
+    }
+    for (const build of builds) {
+      const [checkSource] = JSON.parse(build.Properties.Source.BuildSpec).phases.build.commands;
+      assert.match(checkSource, /git rev-parse --verify HEAD.*CODEBUILD_RESOLVED_SOURCE_VERSION/);
+    }
     const appBuild = builds.find((r) => r.Properties.Name === `${c.names.stem}-app`);
     const commands = JSON.parse(appBuild.Properties.Source.BuildSpec).phases.build.commands;
     assert.ok(
@@ -237,6 +258,10 @@ test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuen
     assert.ok(
       commands.indexOf('npm ci --prefix utils/deploy-assistant') <
         commands.indexOf('npm run check'),
+    );
+    assert.ok(
+      commands.indexOf('npm run check') <
+        commands.indexOf('node scripts/pipeline-build.mjs backend'),
     );
     assert.equal(
       builds.filter((r) => r.Properties.Environment.Image === 'aws/codebuild/standard:7.0').length,

@@ -2,6 +2,8 @@
 
 `services.auth` elige el login de personas (`google`, `cognito` o `none`). El servicio independiente `services.apiKeys` permite habilitar al mismo tiempo credenciales de aplicaciones en Local, Dinahosting y AWS. Su proveedor predeterminado es `none`. Las claves se verifican en el backend; no son API keys de planes de uso de API Gateway.
 
+Con Google directo, cada intercambio de código lee el secreto del almacén que usa el runtime activo. Una instancia que conserva el discovery OIDC aplica también el secreto nuevo. En Local y Dinahosting, un cambio en el almacén central llega al runtime al publicar y activar su generación. Si el almacén activo falla durante el callback, la aplicación devuelve 503 y el usuario puede iniciar otro login.
+
 Configura referencias, nunca valores, en la capa del entorno correspondiente (en un fork, `product/config/environments/dev.yaml` o `main.yaml`):
 
 ```yaml

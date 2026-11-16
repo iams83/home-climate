@@ -25,7 +25,7 @@ export function buildEnvironment(root, env = process.env) {
 }
 
 export function buildRevision(root, env = process.env) {
-  // CodeBuild receives a source archive without .git. Explicit revisions also support tests.
+  // CodeBuild supplies the source commit explicitly. Tests also use explicit revisions.
   if (env.APP_REVISION?.trim()) return env.APP_REVISION.trim();
   try {
     const git = (args) =>

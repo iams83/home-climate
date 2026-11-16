@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
 import { infrastructureConfig } from '../infra/dist/config.js';
-import { assertFrontendIdentity } from './smoke.mjs';
+import { assertBuildArtifact, assertSourceRevision } from './aws-artifact.mjs';
 const root = resolve(import.meta.dirname, '..');
 const mode = process.argv[2] ?? 'synth';
 const c = infrastructureConfig({ rootDir: root });
@@ -90,13 +90,16 @@ if (mode === 'synth') {
     if (
       metadata.project !== c.project.name ||
       metadata.environment !== c.environment ||
-      !/^[a-f0-9]{40}$/.test(metadata.revision)
+      !/^[a-f0-9]{40}$/.test(metadata.revision) ||
+      metadata.image !==
+        `${c.aws.accountId}.dkr.ecr.${c.aws.region}.amazonaws.com/${c.names.backend}:${metadata.revision}` ||
+      (process.env.CODEBUILD_RESOLVED_SOURCE_VERSION !== undefined &&
+        process.env.CODEBUILD_RESOLVED_SOURCE_VERSION !== metadata.revision)
     )
-      throw new Error('Artefacto de otro proyecto/entorno o revisión inválida');
-    assertFrontendIdentity(
-      await readFile(resolve(artifactDir, 'release/node/apps/frontend/dist/index.html'), 'utf8'),
-      metadata,
-    );
+      throw new Error('Identidad del artefacto o imagen AWS inesperada');
+    assertSourceRevision(root, metadata.revision);
+    if ((await assertBuildArtifact(artifactDir, metadata)) !== metadata.bundleSha256)
+      throw new Error('El paquete Lambda no coincide con la huella de la imagen AWS');
     const persistent = await outputs('foundation'),
       certificate = await outputs('certificate');
     if (!persistent.ResourceCatalog || !certificate.CertificateArn)

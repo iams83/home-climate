@@ -20,7 +20,7 @@ import { doubles } from './helpers.mjs';
 import { initializeProduct, buildProduct } from '../scripts/product.mjs';
 import { execFileSync } from 'node:child_process';
 import { copyFile, symlink, writeFile } from 'node:fs/promises';
-async function fixture(t, product = false, base = '/mount') {
+async function fixture(t, product = false, base = '/mount', transports = []) {
   const root = await configurationFixture(t);
   if (product) {
     execFileSync('git', ['init'], { cwd: root, stdio: 'pipe' });
@@ -74,7 +74,7 @@ async function fixture(t, product = false, base = '/mount') {
   const services = doubles();
   const app = product
     ? await createApplication({ config, services })
-    : createApp(config, { services });
+    : createApp(config, { services, transports });
   const server = createServer(getRequestListener(app.app.fetch));
   app.attachTransports(server);
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -103,6 +103,108 @@ async function connect(t, url, headers) {
   await once(client, 'open');
   return client;
 }
+
+test(
+  'WebSocket espera onConnect y ordena la limpieza si el cliente cierra durante el alta',
+  { timeout: 10000 },
+  async (t) => {
+    const events = [];
+    let setup = Promise.withResolvers();
+    let disconnected = Promise.withResolvers();
+    const { headers, url } = await fixture(t, false, '', [
+      {
+        path: '/lifecycle',
+        authorize() {},
+        websocket: {
+          async onConnect() {
+            events.push('start');
+            await setup.promise;
+            events.push('ready');
+          },
+          async onMessage(connection, text, sender) {
+            events.push('message');
+            await sender.send(connection.connectionId, text);
+          },
+          onDisconnect() {
+            events.push('disconnect');
+            disconnected.resolve();
+          },
+        },
+      },
+    ]);
+    const endpoint = url.replace('/echo/ws', '/lifecycle/ws');
+    const client = await connect(t, endpoint, headers);
+    const echo = once(client, 'message');
+    client.send('waiting');
+    await new Promise((done) => setTimeout(done, 30));
+    assert.deepEqual(events, ['start']);
+    setup.resolve();
+    assert.equal((await echo)[0].toString(), 'waiting');
+    client.close();
+    await disconnected.promise;
+
+    setup = Promise.withResolvers();
+    disconnected = Promise.withResolvers();
+    const early = await connect(t, endpoint, headers);
+    const closed = once(early, 'close');
+    early.close();
+    await closed;
+    assert.deepEqual(events, ['start', 'ready', 'message', 'disconnect', 'start']);
+    setup.resolve();
+    await disconnected.promise;
+    assert.deepEqual(events, [
+      'start',
+      'ready',
+      'message',
+      'disconnect',
+      'start',
+      'ready',
+      'disconnect',
+    ]);
+  },
+);
+
+test(
+  'WebSocket contiene los fallos de los hooks y conserva las demás conexiones',
+  { timeout: 10000 },
+  async (t) => {
+    const setup = Promise.withResolvers();
+    const disconnected = Promise.withResolvers();
+    let first;
+    const { headers, url } = await fixture(t, false, '', [
+      {
+        path: '/lifecycle',
+        authorize() {},
+        websocket: {
+          async onConnect(connection) {
+            if (first) return;
+            first = connection.connectionId;
+            await setup.promise;
+            throw new Error('fixture: connect');
+          },
+          async onMessage(connection, text, sender) {
+            await sender.send(connection.connectionId, text);
+          },
+          onDisconnect(connection) {
+            if (connection.connectionId !== first) return;
+            disconnected.resolve();
+            throw new Error('fixture: disconnect');
+          },
+        },
+      },
+    ]);
+    const endpoint = url.replace('/echo/ws', '/lifecycle/ws');
+    const failing = await connect(t, endpoint, headers);
+    const other = await connect(t, endpoint, headers);
+    const closed = once(failing, 'close');
+    setup.resolve();
+    assert.equal((await closed)[0], 1011);
+    await disconnected.promise;
+    const echo = once(other, 'message');
+    other.send('still connected');
+    assert.equal((await echo)[0].toString(), 'still connected');
+  },
+);
 
 test(
   'API key WebSocket: echo, scopes, invalid key precedence and per-message/idle revocation',

@@ -151,6 +151,11 @@ export class PlatformStack extends Stack {
       path: rolePath,
       assumedBy: new iam.ServicePrincipal('codepipeline.amazonaws.com'),
     });
+    const useConnection = new iam.PolicyStatement({
+      actions: ['codeconnections:UseConnection'],
+      resources: [connectionArn],
+    });
+    pipelineRole.addToPolicy(useConnection);
     const pipe = new pipeline.Pipeline(this, 'Pipeline', {
       pipelineName: c.names.stem,
       role: pipelineRole,
@@ -171,6 +176,7 @@ export class PlatformStack extends Stack {
           branch: c.environment,
           output: source,
           triggerOnPush: true,
+          codeBuildCloneOutput: true,
         }),
       ],
     });
@@ -180,6 +186,7 @@ export class PlatformStack extends Stack {
         path: rolePath,
         assumedBy: new iam.ServicePrincipal('codebuild.amazonaws.com'),
       });
+      role.addToPolicy(useConnection);
       tools.grantPull(role);
       const group = new logs.LogGroup(this, `${kind}BuildLogs`, {
         logGroupName: `/aws/codebuild/${c.names.stem}-${kind}`,
@@ -217,7 +224,12 @@ export class PlatformStack extends Stack {
                   },
                 }
               : {}),
-            build: { commands },
+            build: {
+              commands: [
+                'checkout_revision="$(git rev-parse --verify HEAD)" && test "$checkout_revision" = "$CODEBUILD_RESOLVED_SOURCE_VERSION"',
+                ...commands,
+              ],
+            },
           },
           ...(kind === 'app'
             ? { artifacts: { files: ['release/**/*', 'build-metadata.json'] } }

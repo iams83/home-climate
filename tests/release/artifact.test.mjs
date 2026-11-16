@@ -14,6 +14,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { SqliteRepository } from '../../apps/backend/dist/sqlite-repository.js';
 import { encryptSecrets } from '../../apps/backend/dist/secrets.js';
 import { smoke } from '../../scripts/smoke.mjs';
+import { assertBuildArtifact } from '../../scripts/aws-artifact.mjs';
 import { publicConfigurationFiles } from '../../scripts/release-config.mjs';
 import {
   loadBuildConfig,
@@ -44,6 +45,13 @@ test('artefacto sin node_modules/privados; AWS solo API', async () => {
     }
   }
   assert.ok(!(await readdir(resolve(root, 'release/aws'))).includes('apps'));
+  const { name: project } = JSON.parse(await readFile(resolve(release, 'package.json'), 'utf8'));
+  const environment = (await readFile(resolve(release, 'ENVIRONMENT'), 'utf8')).trim();
+  const revision = (await readFile(resolve(release, 'REVISION'), 'utf8')).trim();
+  assert.match(
+    await assertBuildArtifact(root, { project, environment, revision }),
+    /^[a-f0-9]{64}$/,
+  );
 });
 test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 404 JSON', async () => {
   const environment = (await readFile(resolve(release, 'ENVIRONMENT'), 'utf8')).trim();

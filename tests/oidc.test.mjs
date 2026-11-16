@@ -64,7 +64,10 @@ for (const [kind, secretExpression] of [
       kind === 'google'
         ? { provider: 'google', clientId, clientSecret: secretExpression }
         : { provider: 'cognito', issuer, clientId };
-    let alteration = {},
+    let clientSecret = 'fixture-original',
+      secretUnavailable = false,
+      discoveryCalls = 0,
+      alteration = {},
       corrupt = false,
       tokenCalls = 0;
     const transaction = {
@@ -74,7 +77,8 @@ for (const [kind, secretExpression] of [
     };
     const fetch = async (url, options) => {
       const target = new URL(url);
-      if (target.pathname.includes('.well-known'))
+      if (target.pathname.includes('.well-known')) {
+        discoveryCalls++;
         return Response.json({
           issuer,
           authorization_endpoint: 'https://provider.example/authorize',
@@ -84,6 +88,7 @@ for (const [kind, secretExpression] of [
           id_token_signing_alg_values_supported: ['RS256'],
           token_endpoint_auth_methods_supported: ['client_secret_post', 'none'],
         });
+      }
       if (target.pathname === '/jwks') return Response.json({ keys: [jwk] });
       assert.equal(target.pathname, '/token');
       tokenCalls++;
@@ -91,8 +96,10 @@ for (const [kind, secretExpression] of [
       assert.equal(body.get('code_verifier'), transaction.verifier);
       assert.equal(body.get('redirect_uri'), 'http://localhost:3000/api/auth/callback');
       assert.equal(body.get('client_id'), clientId);
-      if (kind === 'google') assert.equal(body.get('client_secret'), 'client-private-secret');
-      else assert.equal(body.has('client_secret'), false);
+      if (kind === 'google') {
+        if (body.get('client_secret') !== clientSecret)
+          return Response.json({ error: 'invalid_client' }, { status: 401 });
+      } else assert.equal(body.has('client_secret'), false);
       const now = Math.floor(Date.now() / 1000);
       return Response.json({
         access_token: 'access-token',
@@ -117,7 +124,8 @@ for (const [kind, secretExpression] of [
       {
         async get(name) {
           assert.equal(name, 'google.clientSecret');
-          return 'client-private-secret';
+          if (secretUnavailable) throw new Error('fixture unavailable');
+          return clientSecret;
         },
       },
       fetch,
@@ -128,6 +136,7 @@ for (const [kind, secretExpression] of [
     assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256');
     assert.equal(authorization.searchParams.get('state'), transaction.state);
     assert.equal(authorization.searchParams.get('nonce'), transaction.nonce);
+    clientSecret = 'fixture-rotated';
     const callback = new URL(
       `http://localhost:3000/api/auth/callback?code=valid&state=${transaction.state}`,
     );
@@ -135,6 +144,20 @@ for (const [kind, secretExpression] of [
       issuer,
       subject: 'subject',
     });
+    assert.equal(discoveryCalls, 1);
+    assert.equal(tokenCalls, 1);
+    if (kind === 'google') {
+      secretUnavailable = true;
+      await assert.rejects(provider.callback(callback, transaction, ''), {
+        stage: 'AUTH_SECRET_UNAVAILABLE',
+      });
+      assert.equal(tokenCalls, 1);
+      secretUnavailable = false;
+      clientSecret = 'fixture-rotated-again';
+      assert.equal((await provider.callback(callback, transaction, '')).subject, 'subject');
+      assert.equal(discoveryCalls, 1);
+      assert.equal(tokenCalls, 2);
+    }
     for (const invalid of [
       { iss: 'https://other.example' },
       { aud: 'other-client' },

@@ -25,6 +25,27 @@ export function assertFrontendIdentity(html, expected) {
       throw new Error(`Identidad frontend inesperada: ${key}`);
 }
 
+export function frontendAssets(html, pageUrl) {
+  const baseTag = html.match(/<base\b[^>]*>/i)?.[0];
+  const assetBase = new URL(baseTag ? attributes(baseTag).href : pageUrl.href, pageUrl);
+  const assets = [
+    ...[...html.matchAll(/<script\b[^>]*>/gi)]
+      .map(([tag]) => attributes(tag).src)
+      .filter(Boolean)
+      .map((src) => [src, 'javascript']),
+    ...[...html.matchAll(/<link\b[^>]*>/gi)]
+      .map(([tag]) => attributes(tag))
+      .filter((attrs) => attrs.rel === 'stylesheet' && attrs.href)
+      .map((attrs) => [attrs.href, 'text/css']),
+  ];
+  if (!assets.some(([, type]) => type === 'javascript')) throw new Error('Frontend sin script');
+  return assets.map(([path, type]) => {
+    const url = new URL(path, assetBase);
+    if (url.origin !== pageUrl.origin) throw new Error('Asset fuera del origen de la web');
+    return { url, type };
+  });
+}
+
 export async function smoke(origin, expected = {}, fetcher = fetch) {
   const base = origin.replace(/\/$/, '');
   const request = async (url, status) => {
@@ -59,26 +80,10 @@ export async function smoke(origin, expected = {}, fetcher = fetch) {
   if (!page.headers.get('content-type')?.includes('text/html')) throw new Error('Frontend no HTML');
   const html = await page.text();
   assertFrontendIdentity(html, hello);
-  const pageUrl = new URL(base + '/');
-  const baseTag = html.match(/<base\b[^>]*>/i)?.[0];
-  const assetBase = new URL(baseTag ? attributes(baseTag).href : pageUrl.href, pageUrl);
-  const assets = [
-    ...[...html.matchAll(/<script\b[^>]*>/gi)]
-      .map(([tag]) => attributes(tag).src)
-      .filter(Boolean)
-      .map((src) => [src, 'javascript']),
-    ...[...html.matchAll(/<link\b[^>]*>/gi)]
-      .map(([tag]) => attributes(tag))
-      .filter((attrs) => attrs.rel === 'stylesheet' && attrs.href)
-      .map((attrs) => [attrs.href, 'text/css']),
-  ];
-  if (!assets.some(([, type]) => type === 'javascript')) throw new Error('Frontend sin script');
-  for (const [path, type] of assets) {
-    const target = new URL(path, assetBase);
-    if (target.origin !== pageUrl.origin) throw new Error('Asset fuera del origen de la web');
-    const response = await request(target.href, 200);
+  for (const { url, type } of frontendAssets(html, new URL(base + '/'))) {
+    const response = await request(url.href, 200);
     if (!response.headers.get('content-type')?.includes(type) || !(await response.text()).trim())
-      throw new Error(`Asset inválido: ${target.pathname}`);
+      throw new Error(`Asset inválido: ${url.pathname}`);
   }
 }
 

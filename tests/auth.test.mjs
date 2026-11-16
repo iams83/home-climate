@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { createApp } from '../apps/backend/dist/app.js';
+import { AuthProviderError } from '../apps/backend/dist/auth-errors.js';
 import { doubles } from './helpers.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,8 @@ function setup(services = doubles(), additionalOrigins = []) {
     },
     async callback(url) {
       if (url.searchParams.get('code') === 'invalid') throw new Error();
+      if (url.searchParams.get('code') === 'provider-unavailable')
+        throw new AuthProviderError('AUTH_SECRET_UNAVAILABLE', new Error('fixture unavailable'));
       return {
         issuer: 'https://provider.example',
         subject: url.searchParams.get('code') ?? 'alice',
@@ -61,6 +64,22 @@ async function login(app, user = 'alice') {
   ).json();
   return { cookie: sessionCookie, csrf: result.csrfToken };
 }
+test('callback OIDC: fallo del proveedor devuelve 503 y consume el estado una sola vez', async (t) => {
+  const application = setup();
+  t.after(() => application.close());
+  const start = await application.app.request('/api/auth/login');
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const callback = () =>
+    application.app.request(`/api/auth/callback?state=${state}&code=provider-unavailable`, {
+      headers: { cookie: cookie(start) },
+    });
+  const response = await callback();
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: { code: 'PROVIDER_UNAVAILABLE' } });
+  const replay = await callback();
+  assert.equal(replay.status, 400);
+  assert.deepEqual(await replay.json(), { error: { code: 'EXPIRED_OAUTH_STATE' } });
+});
 function headers(s) {
   return {
     cookie: s.cookie,
@@ -107,12 +126,29 @@ test('LAN session writes require an explicitly allowed origin and a valid CSRF t
   );
 });
 test('público, API 404 JSON y recursos protegidos', async () => {
-  const { app } = setup();
+  const services = doubles();
+  services.repository.get = async () => assert.fail('La ruta desconocida no consulta la sesión');
+  const { app } = setup(services);
   assert.equal((await app.request('/api/hello')).status, 200);
   assert.equal((await app.request('/api/product/note')).status, 401);
-  const r = await app.request('/api/no-such-route');
-  assert.equal(r.status, 404);
-  assert.ok(r.headers.get('content-type').includes('application/json'));
+  const cookie = `wts_${config.project.name}_dev=${'a'.repeat(43)}`;
+  for (const [path, method] of [
+    ['/api', 'GET'],
+    ['/api/no-such-route', 'GET'],
+    ['/api/no-such-route', 'POST'],
+    ['/api/hello', 'DELETE'],
+    ['/api/auth/session', 'POST'],
+    ['/api/auth/logout', 'GET'],
+  ]) {
+    const r = await app.request(path, { method, headers: { cookie, 'X-API-Key': 'fixture' } });
+    assert.equal(r.status, 404, `${method} ${path}`);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await r.json(), { error: { code: 'API_NOT_FOUND' } });
+  }
+  assert.equal(
+    (await app.request('/api/hello', { headers: { 'X-API-Key': 'fixture' } })).status,
+    403,
+  );
 });
 
 test('rutas públicas y Swagger no consultan sesión aunque llegue una cookie', async () => {

@@ -1,10 +1,4 @@
-FROM node:24.19.0-bookworm-slim@sha256:e5a8dee7bc1e6a215d224a7ef8206f7e77271bc3cabd5febf2beafac0674f174 AS build
-WORKDIR /build
-COPY . ./
-ARG APP_REVISION
-ARG WEB_TEMPLATE_ENVIRONMENT=dev
-RUN npm ci && APP_REVISION="$APP_REVISION" WEB_TEMPLATE_ENVIRONMENT="$WEB_TEMPLATE_ENVIRONMENT" npm run release
 FROM public.ecr.aws/lambda/nodejs:24@sha256:7cdb66735cb609e6d79c4b5b198399427fa50599e08711adb5ed444840098b6e
-COPY --from=build /build/release/aws/ ${LAMBDA_TASK_ROOT}/
+COPY . ${LAMBDA_TASK_ROOT}/
 ENV WEB_TEMPLATE_ROOT=/var/task WEB_TEMPLATE_DESTINATION=aws
 CMD ["index.handler"]
