@@ -86,6 +86,147 @@ async function serverFixture(t, options = {}) {
   };
 }
 
+test('AWS pipeline HTTP: prepara solo el SHA publicado y comprueba secretos antes de reintentar Publish', async (t) => {
+  const revision = 'a'.repeat(40);
+  const execution = '11111111-2222-3333-4444-555555555555';
+  const version = 'a'.repeat(32);
+  const arn =
+    'arn:aws:secretsmanager:eu-west-1:111122223333:secret:web-template-project-main-secrets-AbCd12';
+  const entry = 'aws.main.google.clientSecret';
+  let remote = {};
+  let retries = 0;
+  let publicChecks = 0;
+  const response = (value) => ({ stdout: JSON.stringify(value) });
+  const s = await serverFixture(t, {
+    awsSmoke: async (url, identity) => {
+      assert.equal(url, 'https://web-template-project.lavandadev.net');
+      assert.deepEqual(identity, { project: 'web-template-project', environment: 'main', revision });
+      publicChecks++;
+    },
+    awsSecretsClient: () => ({
+      destroy() {},
+      async send(command) {
+        if (command.constructor.name === 'DescribeSecretCommand')
+          return { ARN: arn, VersionIdsToStages: { [version]: ['AWSCURRENT'] } };
+        assert.equal(command.constructor.name, 'GetSecretValueCommand');
+        return { ARN: arn, VersionId: version, SecretString: JSON.stringify(remote) };
+      },
+    }),
+    awsExecute: async (file, args) => {
+      if (file === 'git') {
+        if (args[0] === 'remote')
+          return { stdout: 'https://github.com/fixture-owner/fixture-repository.git' };
+        if (args[0] === 'rev-parse') return { stdout: revision };
+        if (args[0] === 'branch') return { stdout: 'main' };
+        if (args[0] === 'status') return { stdout: '' };
+        if (args.includes('ls-remote')) return { stdout: `${revision}\trefs/heads/main\n` };
+      }
+      switch (args[1]) {
+        case 'get-caller-identity':
+          return response({
+            Account: '111122223333',
+            Arn: 'arn:aws:iam::111122223333:user/fixture',
+          });
+        case 'list-pipeline-executions':
+          return response([{ id: execution, revision, status: retries ? 'Succeeded' : 'Failed' }]);
+        case 'list-action-executions':
+          return response([
+            { stage: 'Source', status: 'Succeeded' },
+            { stage: 'Foundation', status: 'Succeeded' },
+            { stage: 'Application', status: 'Succeeded' },
+            { stage: 'Publish', status: retries ? 'Succeeded' : 'Failed' },
+          ]);
+        case 'describe-stacks':
+          return response(
+            JSON.stringify({
+              project: 'web-template-project',
+              environment: 'main',
+              destination: 'aws',
+              resources: {
+                secrets: { application: 'web-template-project-main-secrets' },
+                database: { table: 'fixture-table' },
+              },
+            }),
+          );
+        case 'retry-stage-execution':
+          assert.ok(args.includes(execution));
+          assert.ok(args.includes('FAILED_ACTIONS'));
+          retries++;
+          return response(execution);
+        default:
+          return assert.fail(`Operación inesperada: ${file} ${args[0]} ${args[1]}`);
+      }
+    },
+  });
+  await writeFile(
+    resolve(s.root, 'config/deployments/main/aws.yaml'),
+    `app:
+  publicUrl: https://web-template-project.lavandadev.net
+demo:
+  enabled: false
+services:
+  database:
+    provider: dynamodb
+    table: '\${resources.database.table}'
+  auth:
+    provider: google
+    clientId: fixture-public-client
+    clientSecret: '\${secret.aws.main.google.clientSecret}'
+`,
+  );
+  const post = (body, headers = {}) =>
+    fetch(s.origin + '/api/aws/pipeline', {
+      method: 'POST',
+      headers: {
+        Origin: s.origin,
+        'X-CSRF-Token': s.csrf,
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify({ context: 'main-context', ...body }),
+    });
+  assert.equal(
+    (await post({ step: 'runtime', operation: 'inspect' }, { Origin: 'http://example.invalid' }))
+      .status,
+    403,
+  );
+  const inspection = await post({ step: 'runtime', operation: 'inspect' });
+  const inspected = await inspection.json();
+  assert.equal(inspection.status, 200, inspected.error);
+  assert.deepEqual(inspected.names, [entry]);
+  assert.equal(inspected.revision, revision);
+  assert.equal(inspected.execution, execution);
+  assert.equal(
+    (
+      await post({
+        step: 'runtime',
+        operation: 'sync',
+        execution: 'wrong',
+        values: { [entry]: '-' },
+      })
+    ).status,
+    409,
+  );
+  const blocked = await post({ step: 'publish', operation: 'retry', execution });
+  assert.equal(blocked.status, 409);
+  assert.match((await blocked.json()).error, /Faltan secretos.*aws\.main\.google\.clientSecret/);
+  assert.equal(retries, 0);
+  remote = { [entry]: 'fictional-existing-value' };
+  const prepared = await (
+    await post({ step: 'runtime', operation: 'sync', execution, values: { [entry]: '-' } })
+  ).json();
+  assert.equal(prepared.version, version);
+  assert.doesNotMatch(JSON.stringify(prepared), /fictional-existing-value/);
+  const retried = await (await post({ step: 'publish', operation: 'retry', execution })).json();
+  assert.match(retried.waiting, /Reintento de Publish enviado/);
+  assert.equal(retries, 1);
+  const smoked = await post({ step: 'smoke', execution });
+  const smokeResult = await smoked.json();
+  assert.equal(smoked.status, 200, smokeResult.error);
+  assert.equal(smokeResult.execution, execution);
+  assert.equal(publicChecks, 1);
+});
+
 test('AWS preflight: configura main/dev sin catálogo real, secretos ni llamadas AWS', async (t) => {
   const s = await serverFixture(t, {
     awsExecute: () => assert.fail('La configuración no debe ejecutar AWS CLI'),

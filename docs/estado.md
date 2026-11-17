@@ -9,13 +9,17 @@ Revisado el **16 de noviembre de 2026**. [Arquitectura](arquitectura.md) define 
 - Producto aislado, demo generada mediante `fork:init`, transportes unificados de WebSocket (emulación Node en Local/Dinahosting y API Gateway WebSocket en AWS) y HTTP/SSE, con bundles Node/Passenger y Lambda. El protocolo y la coordinación de cada producto permanecen fuera del núcleo.
 - Deploy Assistant Local/Dinahosting con generaciones, procesos, planes y SFTP; [CLI por ID/cursor](../utils/deploy-assistant/CLI.md) y tokens temporales de 1/4/8 horas o 3/7 días. Los canales privados conservan los secretos fuera del contexto del agente.
 - Puente LAN Local gestionado por el servidor con `runtime.lanHost`; arranque con rollback, cierre conjunto y smoke sobre ambos orígenes. [Acceso LAN](desarrollo-local.md#acceso-desde-la-lan).
-- CDK/CodePipeline y comprobaciones previas AWS del launcher: configuración, herramientas, STS, Git/rama remota, DNS/bootstrap y pruebas/síntesis/diff. Creación/actualización de platform desde el ensamblado revisado, confirmación y seguimiento por ID con registro público persistente. Conexión Git, coordinación del pipeline, generaciones de secretos y retirada desde el launcher siguen pendientes; sus pasos no se presentan como ejecutados. [Operación AWS](aws.md).
+- AWS comprueba Git, identidad, DNS, bootstrap, pruebas y revisión de cambios. Platform requiere confirmación y registra su trabajo por ID. El launcher sigue el pipeline por SHA e ID, prepara las entradas necesarias en Secrets Manager y reintenta Publish tras verificar el diccionario. La autorización inicial de GitHub se hace en CodeConnections. Test y retirada tienen pasos pendientes. [Operación AWS](aws.md).
 
 El snapshot vigente contiene `deployment` y `configuration`; las referencias usan `${deployment.environment}` y `${secret.nombre}`. La API de extensión es mayor 2. Regenera runtime y paquete al actualizar estos contratos; no se convierten formatos retirados ni se leen, importan o modifican datos privados.
 
 ## Verificación
 
 Las pruebas de interfaz cubren el acceso directo a las vistas por destino desde el panel de despliegues.
+
+La secuencia **Ejecutar plan** de AWS tiene pruebas simuladas de comprobaciones en orden, pausa y continuación tras confirmar Git y plataforma, detención tras la operación en curso y bloqueo al fallar o alcanzar un paso pendiente. También cubren la preparación de secretos tras Foundation, el seguimiento por SHA e ID, el reintento de Publish condicionado a las claves vigentes y la aceptación manual tras el smoke. Las pruebas del diccionario verifican reejecución idempotente, conflictos, reutilización con `-` y una promoción concurrente de `AWSCURRENT`.
+
+El cambio de preparación de secretos pasó `npm run check` y `npm run aws:synth` en `dev` y `main`. Queda actualizar platform en la cuenta AWS para habilitar la comprobación previa de Publish y volver a verificar login y secretos en main.
 
 El gestor de secretos tiene pruebas con datos ficticios para el árbol por nombre lógico, la búsqueda, las referencias pendientes y el menú contextual con plegado y borrado confirmado, además de la vista de ficheros adicionales.
 
@@ -69,6 +73,8 @@ El 16 de noviembre `main` publicó la revisión `d23bc49ceb747bcb4347c35098df252
 
 El mismo día se aprovisionó `web-template-dev-platform` reutilizando la conexión GitHub disponible. La primera ejecución de `dev` (`c607d687-c685-4286-825a-43cd25298135`) publicó la misma revisión con las cinco etapas en `Succeeded`. Se crearon foundation, certificado y aplicación. En `https://web-template-dev.lavandadev.net` se verificaron la revisión, las cabeceras de seguridad y caché, la redirección a Cognito con el callback de dev y el HTTP 401 sin sesión para WebSocket y ficheros. Queda pendiente la aceptación autenticada de Cognito en `dev`.
 
+En `main`, la ejecución `559a443e-a5a8-4708-9dae-369f9e890368` dejó servida la revisión `4ff3ff2` y falló en `Publish / DeployAndSmoke`. Hello devolvió HTTP 200, health devolvió 503 con `secrets` y `auth` en `ERROR`, y el inicio de sesión devolvió 503. El simulador IAM permitió `GetSecretValue` al rol de runtime sobre `web-template-main-secrets`. Los metadatos mostraron que `AWSCURRENT` seguía siendo una versión del 15 de noviembre, anterior al cambio de nombres. Queda preparar `aws.main.google.clientSecret` y `global.demo.signingKey` por el canal privado y verificar health y login.
+
 La evidencia anterior de Local/Dinahosting no acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
 ### Verificación del checkout `8075d82`
@@ -89,7 +95,7 @@ Queda aceptar el checkout con historial y la construcción desde el bundle verif
 1. Aceptar las instalaciones con el [checklist por destino](deployment/README.md): sesiones, permisos, persistencia tras reinicio y copias/restauración.
 2. Verificar MySQL/MariaDB y DynamoDB reales: concurrencia, consultas, transacciones, idempotencia, TTL y permisos sobre el esquema vigente.
 3. Operar retención física, caducados y copias/restauración conforme a [desarrollo local](desarrollo-local.md#mysql-y-mariadb-desde-local).
-4. Cerrar AWS: completar coordinación del pipeline en el launcher, generaciones de secretos y retirada.
+4. Aceptar la preparación de secretos y el reintento en CodePipeline real, y completar Test y retirada desde el launcher.
 5. Aceptar la interfaz del launcher en una instalación real: accesibilidad, responsive, almacén y conflictos.
 
 Los cambios del núcleo se revisan, verifican y registran según [forks](forks.md#actualizar-web-template). Cada producto conserva sus fallos y aceptación en `product/docs/estado.md`.

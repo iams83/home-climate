@@ -23,6 +23,14 @@ export function infrastructureConfig(options: LoadOptions = {}) {
   return { ...c, aws, names };
 }
 export type InfraConfig = ReturnType<typeof infrastructureConfig>;
+export function awsRuntimeConfiguration(c: InfraConfig) {
+  return {
+    deployment: { environment: c.environment, destination: 'aws' },
+    configuration: Object.fromEntries(
+      Object.entries(c.raw).filter(([key]) => !['infrastructure', 'deployment'].includes(key)),
+    ),
+  };
+}
 export function roleArn(c: InfraConfig, layer: string, type: 'deploy' | 'execution') {
   return `arn:aws:iam::${c.aws.accountId}:role/${c.project.name}/${c.environment}/deployment/${c.names.stem}-${layer}-${type}`;
 }

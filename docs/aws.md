@@ -4,9 +4,11 @@ La infraestructura está definida en CDK TypeScript y se valida mediante síntes
 
 Para ejecutar preparación, primera publicación y actualizaciones en orden, sigue el [checklist AWS](deployment/aws.md). CodeBuild aporta el SHA de Source como revisión explícita; el build lo guarda en el HTML y paquetes, y Lambda lo contrasta con su `APP_REVISION` al arrancar.
 
-En el [asistente](../utils/deploy-assistant/README.md), AWS comparte el editor YAML y el almacén unificado de secretos locales. Su configuración selecciona dev/main desde Git. YAML privado y catálogo son ficheros locales; sin catálogo real, la mezcla es tentativa, con recursos ilustrativos solo en memoria. El perfil CLI/SSO se utiliza para las consultas de identidad, DNS y bootstrap; la publicación a Secrets Manager sigue pendiente. Los roles se configuran dentro del perfil CLI. Cuenta, región, zona y repositorio permanecen en YAML.
+En el [asistente](../utils/deploy-assistant/README.md), AWS selecciona dev/main desde Git. El perfil CLI/SSO se utiliza para las comprobaciones, el seguimiento de CodePipeline y la [preparación de secretos](#runtime-y-fuente-de-secretos). El editor permite seleccionar YAML privado y catálogo locales para la revisión. El runtime de CodePipeline usa el YAML versionado del SHA y el catálogo real de Foundation.
 
-Aprovisionamiento y Actualización empiezan por **Comprobar Git y rama remota**. Si hay cambios locales, permite continuar tras confirmar el estado revisado, como Local/Dinahosting. La consulta remota exige origin correcto y HEAD publicado en la rama del entorno. El historial distingue comprobaciones realizadas de pasos omitidos. Identidad consulta STS; DNS/bootstrap consulta Route 53, CloudFormation y el parámetro público de versión CDK. **Crear la plataforma** y **Revisar y actualizar la plataforma** despliegan solo platform tras confirmar la revisión; la coordinación posterior del pipeline sigue pendiente. CodePipeline publica commits de la rama remota; los cambios locales deben llegar a ella para desplegarse.
+Aprovisionamiento y Actualización empiezan por **Comprobar Git y rama remota**. Si hay cambios locales, permite continuar tras confirmar el estado revisado. **Crear la plataforma** y **Revisar y actualizar la plataforma** despliegan platform tras confirmar la revisión. El resto del recorrido sigue una ejecución de CodePipeline por SHA e ID, valida su catálogo, permite preparar los secretos y vuelve a comprobar la publicación. CodePipeline publica commits de la rama remota.
+
+**Ejecutar plan** encadena las comprobaciones pendientes en **AWS → Proceso**. Pausa para confirmar cambios de Git, el despliegue de platform, la preparación de secretos y la aceptación funcional. Si CodePipeline sigue trabajando, pulsa **Continuar plan** para consultar esa ejecución. **Detener secuencia** deja terminar la operación en curso.
 
 Para operar lo implementado, sigue [preparación del fork y de la cuenta](#preparación-del-fork-y-de-la-cuenta), [comandos](#comandos) y [recuperación](#permisos-recuperación-y-retirada). El [diseño del launcher](#diseño-del-proceso-aws-del-launcher), al final de esta guía, recoge el trabajo pendiente.
 
@@ -81,7 +83,7 @@ Publish sube primero los archivos del frontend y después `index.html` con `Cach
 
 CloudFront aplica al frontend una `ResponseHeadersPolicy` con CSP, `X-Content-Type-Options: nosniff` y `Referrer-Policy: same-origin`. La CSP admite los estilos de Lit y limita las conexiones WebSocket al dominio del entorno. Hono emite las cabeceras de las respuestas API.
 
-El catálogo se transmite como output JSON `ResourceCatalog` de foundation y llega a Lambda en `WEB_TEMPLATE_RESOURCES`, ligado a proyecto/entorno/destino. CDK entrega también `WEB_TEMPLATE_RUNTIME_CONFIGURATION`: composición de despliegue con referencias, sin infraestructura ni acceso de publicación. La compilación y la imagen excluyen montaje y YAML privado. No introduzcas valores secretos en la configuración que sintetiza CDK; Secrets Manager los resuelve en ejecución. La publicación de subconjuntos desde el launcher a AWS sigue pendiente. Cada capa se sintetiza por separado para no exigir a la plataforma un catálogo aún inexistente.
+El catálogo se transmite como output JSON `ResourceCatalog` de foundation y llega a Lambda en `WEB_TEMPLATE_RESOURCES`, ligado a proyecto/entorno/destino. CDK entrega también `WEB_TEMPLATE_RUNTIME_CONFIGURATION` con referencias de despliegue. Secrets Manager resuelve los valores en ejecución. Cada capa se sintetiza por separado para que platform pueda crearse antes que el catálogo.
 
 ## Imágenes y actualización
 
@@ -131,7 +133,7 @@ Tras publicar, comprueba en navegador login, nota, fichero y HMAC; verifica pers
 
 ## Diseño del proceso AWS del launcher
 
-**Implementación incremental.** El launcher ofrece **Aprovisionamiento**, **Actualización**, **Test** y **Desmantelamiento**. Ejecuta validación de configuración, herramientas locales, identidad STS, Git/rama remota, DNS/bootstrap y revisión de pruebas/síntesis/diff; el resto del recorrido aparece como pendiente con ejecución deshabilitada. CDK y CodePipeline están implementados por separado. Saltar permite explorar los siguientes pasos, pero no acredita operaciones ni crea recursos.
+El launcher ofrece **Aprovisionamiento** y **Actualización** con comprobaciones previas, actualización de plataforma, seguimiento de CodePipeline y aceptación manual. Los planes de **Test** y **Desmantelamiento** muestran los pasos que todavía faltan. La autorización inicial de GitHub se realiza en CodeConnections.
 
 El aprovisionamiento creará todos los recursos propios del proyecto/entorno, incluidos los CodePipeline independientes de dev/main. Cuenta, zona DNS y toolkit CDK son dependencias compartidas existentes; si falta el toolkit, se indicará su preparación como administración de cuenta. Se podrá preparar uno o ambos entornos con planes independientes; se recomienda aceptar dev antes de publicar main, aunque se puede elegir main directamente. Después, los commits a las ramas remotas dev/main publicarán automáticamente, también con el launcher cerrado.
 
@@ -210,15 +212,19 @@ La interfaz consulta **CloudFormation** y muestra su estado. Solo acredita éxit
 | 10. Build        | Application construye imagen linux/amd64 y frontend con el mismo SHA, sin secretos                          |
 | 11. Publicación  | Comprobar generación compatible; Publish despliega, sincroniza e invalida CloudFront                        |
 | 12. Smoke        | Verificar URL/HTTPS, proyecto, entorno, SHA, assets y comportamiento API                                    |
-| 13. Aceptación   | Cognito, nota, fichero, HMAC, persistencia, recuperación y aislamiento reales                               |
+| 13. Aceptación   | Login del proveedor configurado y comprobación manual de nota, fichero, HMAC y persistencia según el perfil |
 
 Runtime y Build pueden solaparse tras Foundation; ambos deben terminar antes de Publish. No se duplicarán ejecuciones ni se adoptará otra revisión silenciosamente. En AWS, una rama local distinta de main no demuestra que su commit esté en la rama remota dev.
 
-El alcance pendiente es coordinar la conexión Git, seguimiento del pipeline, catálogo, generaciones de secretos, publicación, test y retirada por proyecto/entorno. La creación/actualización de platform ya está integrada. Zona DNS, cuenta y toolkit siguen siendo compartidos. Publicar código ordinario debe seguir usando CodePipeline desde dev/main, sin depender de mantener abierto el launcher.
+Los commits ordinarios continúan en CodePipeline desde dev/main aunque el launcher esté cerrado. Los pasos de Test y retirada del destino siguen ampliándose por separado.
 
 ### Runtime y fuente de secretos
 
-Preparar subconjuntos desde el almacén unificado, sin entregar la clave maestra ni incorporar valores a build, argumentos o artefactos. Cada publicación debe identificar una versión concreta de Secrets Manager y comprobarla antes de Publish; actualmente el proveedor lee AWSCURRENT. Falta implementar creación idempotente, selección, promoción y recuperación de esas generaciones.
+**Preparar los secretos del runtime** usa el `ResourceCatalog` real de Foundation y las referencias versionadas del SHA. Desbloquea y guarda el almacén unificado si el runtime usa entradas. El paso añade claves que faltan y conserva el resto del diccionario. Si una clave existente tiene otro valor, detiene el lote y muestra su nombre. Iguala el valor en el unificado o pon `-` para usar la entrada de AWS. `-` exige un valor válido en AWS. Si todas las entradas ya coinciden, se reutiliza la versión vigente.
+
+El launcher usa el perfil CLI/SSO seleccionado. Para preparar valores necesita `secretsmanager:DescribeSecret`, `GetSecretValue`, `PutSecretValue` y `UpdateSecretVersionStage` sobre el secreto del propio despliegue. Los valores se mantienen en memoria durante la operación. Las respuestas y la consola muestran nombres e IDs de versión. Se prepara una versión aparte y se promueve solo si `AWSCURRENT` sigue correspondiendo a la versión comparada.
+
+**Publish** comprueba las referencias y la versión `AWSCURRENT` antes de modificar Lambda o el frontend. Para instalaciones existentes, actualiza el stack `platform` para conceder al rol de Publish lectura del secreto propio. Si Publish falla, **Reintentar Publish** vuelve a comprobar las entradas y solicita repetir la acción fallida en la última ejecución del SHA revisado. El perfil debe poder consultar `ListPipelineExecutions`, `ListActionExecutions` y `DescribeStacks`, y necesita `codepipeline:RetryStageExecution` para el reintento. Lambda utiliza `AWSCURRENT` en sus lecturas de runtime.
 
 ### Desmantelamiento
 

@@ -250,6 +250,21 @@ test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuen
               JSON.stringify(statement.Resource) === JSON.stringify(connection),
           ),
         );
+      const reads = policy.Properties.PolicyDocument.Statement.filter((statement) =>
+        [statement.Action].flat().includes('secretsmanager:GetSecretValue'),
+      );
+      assert.deepEqual(
+        reads,
+        kind === 'publish'
+          ? [
+              {
+                Action: ['secretsmanager:DescribeSecret', 'secretsmanager:GetSecretValue'],
+                Effect: 'Allow',
+                Resource: `arn:aws:secretsmanager:${c.aws.region}:${c.aws.accountId}:secret:${c.names.secret}-??????`,
+              },
+            ]
+          : [],
+      );
     }
     for (const build of builds) {
       const [checkSource] = JSON.parse(build.Properties.Source.BuildSpec).phases.build.commands;

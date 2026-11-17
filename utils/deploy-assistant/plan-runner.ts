@@ -10,7 +10,7 @@ type Snapshot = {
 export function createPlanRunner(options: {
   snapshot: () => Snapshot | undefined;
   refresh: () => Promise<void>;
-  execute: (step: PlanStep) => Promise<boolean>;
+  execute: (step: PlanStep) => Promise<boolean | { pause: string }>;
   pauseReason: (step: PlanStep) => string | undefined;
   select: (step: PlanStep) => void;
   changed: () => void;
@@ -46,10 +46,12 @@ export function createPlanRunner(options: {
     try {
       while (!stopped) {
         await options.refresh();
+        if (stopped) break;
         let state = snapshot();
         while (state.job?.status === 'running' && !stopped) {
           await sleep();
           await options.refresh();
+          if (stopped) break;
           state = snapshot();
         }
         if (resume && state.job?.status === 'failed')
@@ -81,7 +83,14 @@ export function createPlanRunner(options: {
         }
         message = `Ejecutando: ${step.title}`;
         options.changed();
-        if (!(await options.execute(step)))
+        const execution = await options.execute(step);
+        if (stopped) break;
+        if (typeof execution === 'object') {
+          status = 'waiting';
+          message = execution.pause;
+          break;
+        }
+        if (!execution)
           throw new Error(options.snapshot()?.error || `No se pudo ejecutar: ${step.title}`);
         while (!stopped) {
           state = snapshot();
@@ -107,7 +116,12 @@ export function createPlanRunner(options: {
     }
   }
   return {
-    state: () => ({ status, message, running: status === 'running' }),
+    state: () => ({
+      status,
+      message,
+      running: status === 'running',
+      stopping: status === 'running' && stopped,
+    }),
     start: () => run(),
     resume: () => run(true),
     stop: () => {

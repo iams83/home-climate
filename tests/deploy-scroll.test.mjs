@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { createPlanRunner, isPlanRunning } from './plan-runner.mjs';
 
 const source = await readFile(new URL('../utils/deploy-assistant/app.ts', import.meta.url), 'utf8');
 const { outputText } = ts.transpileModule(source, {
@@ -47,6 +48,8 @@ function fixture(section = 'deployments') {
   };
   const dependency = new Proxy(
     {
+      createPlanRunner,
+      isPlanRunning,
       setupLocal: (options) => (callbacks.local = options.redraw),
       setupDinahosting: (options) => (callbacks.dinahosting = options.redraw),
       setupVault: (options) => (callbacks.vault = options.redraw),
@@ -65,7 +68,12 @@ function fixture(section = 'deployments') {
     require: () => dependency,
     document: {
       body: { dataset: {} },
-      querySelector: (selector) => (selector === '#app' ? app : panels.get(selector) || null),
+      querySelector: (selector) =>
+        selector === '#app'
+          ? app
+          : selector === '#modal'
+            ? { addEventListener() {} }
+            : panels.get(selector) || null,
       addEventListener: (name, fn) => (listeners[name] = fn),
     },
     window: { addEventListener() {} },

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { createPlanRunner, isPlanRunning } from './plan-runner.mjs';
 
 test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pendientes sin simulaciones', async () => {
   const source = await readFile(
@@ -23,6 +24,10 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   let platformJob = null,
     platformComplete = false;
   const platformRequests = [];
+  const pipelineRequests = [];
+  let publishRetried = false;
+  const pipelineExecution = 'aaaaaaaa-2222-3333-4444-555555555555';
+  const runtimeName = 'global.demo.signingKey';
   let reviewId = '11111111-2222-3333-4444-555555555555',
     platformFailure = '';
   let gitConsent = '',
@@ -39,6 +44,7 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   const modal = {
     innerHTML: '',
     open: false,
+    addEventListener() {},
     showModal() {
       this.open = true;
     },
@@ -48,6 +54,14 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   };
   const dependency = new Proxy(
     {
+      createPlanRunner,
+      isPlanRunning,
+      unifiedSource: () => ({
+        unlocked: () => true,
+        dirty: () => false,
+        names: () => [runtimeName],
+        value: () => '-',
+      }),
       localContext: () => context,
       dinahostingContext: () => context,
       deploymentContext: () => context,
@@ -132,6 +146,26 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
             job: platformJob,
             context: context.context,
             environment: context.environment,
+          }),
+        };
+      }
+      if (url === '/api/aws/pipeline') {
+        const body = JSON.parse(options.body);
+        pipelineRequests.push(body);
+        if (body.operation === 'retry') publishRetried = true;
+        return {
+          ok: true,
+          json: async () => ({
+            context: context.context,
+            environment: context.environment,
+            execution: pipelineExecution,
+            ...(body.operation === 'inspect' && { names: [runtimeName] }),
+            ...(body.step === 'publish' &&
+              !publishRetried && {
+                retry: true,
+                waiting: 'Publish falló en la ejecución revisada.',
+              }),
+            ...(body.operation === 'retry' && { waiting: 'Reintento enviado.' }),
           }),
         };
       }
@@ -487,6 +521,98 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   await click({ action: 'confirm-aws-git' });
   assert.equal(checks.length, beforeStale, 'Una confirmación de otro contexto no se envía');
   assert.equal(requests.length, 0);
+
+  await click({ action: 'reset' });
+  platformJob = null;
+  platformComplete = false;
+  platformFailure = '';
+  context.context = 'plan-clean';
+  context.dirty = false;
+  const beforePlan = checks.length;
+  const beforePlatform = platformRequests.length;
+  assert.match(app.innerHTML, /data-action="run-aws-plan"[^>]*>.*Ejecutar plan/);
+  await click({ action: 'run-aws-plan' });
+  assert.deepEqual(
+    checks.slice(beforePlan).map(({ step }) => step),
+    ['repository', 'configuration', 'dependencies', 'identity', 'bootstrap', 'review'],
+  );
+  assert.equal(platformRequests.length, beforePlatform);
+  assert.match(modal.innerHTML, /Confirmar despliegue/);
+  platformComplete = true;
+  await click({ action: 'confirm-platform' });
+  await new Promise(setImmediate);
+  assert.equal(platformRequests.length, beforePlatform + 1);
+  assert.match(app.innerHTML, /Ejecuta Preparar los secretos del runtime/);
+  assert.deepEqual(
+    pipelineRequests.map(({ step }) => step),
+    ['connection', 'foundation', 'catalog'],
+  );
+  assert.equal(pipelineRequests.at(-1).execution, pipelineExecution);
+  await click({ action: 'run' });
+  assert.deepEqual(
+    pipelineRequests.slice(3).map(({ step, operation }) => [step, operation]),
+    [
+      ['runtime', 'inspect'],
+      ['runtime', 'sync'],
+      ['build', undefined],
+      ['publish', undefined],
+    ],
+  );
+  assert.deepEqual(pipelineRequests[4].values, { [runtimeName]: '-' });
+  assert.match(app.innerHTML, /Reintentar Publish/);
+  await click({ action: 'retry-aws-publish' });
+  assert.equal(pipelineRequests.at(-1).operation, 'retry');
+  assert.equal(pipelineRequests.at(-1).execution, pipelineExecution);
+  await click({ action: 'run-aws-plan' });
+  assert.equal(pipelineRequests.at(-1).step, 'smoke');
+  assert.match(app.innerHTML, /confirma la aceptación funcional/);
+  await click({ action: 'run' });
+  assert.match(modal.innerHTML, /He comprobado el flujo funcional/);
+  await click({ action: 'confirm-aws-acceptance' });
+  assert.match(app.innerHTML, /Plan completado/);
+
+  await click({ action: 'reset' });
+  platformJob = null;
+  context.context = 'plan-dirty';
+  context.dirty = true;
+  gitReview = 'e'.repeat(64);
+  const beforeConsent = checks.length;
+  await click({ action: 'run-aws-plan' });
+  assert.deepEqual(
+    checks.slice(beforeConsent).map(({ step }) => step),
+    ['repository'],
+  );
+  assert.match(app.innerHTML, /Confirma si quieres continuar con cambios locales en Git/);
+  await click({ action: 'confirm-aws-git' });
+  assert.equal(checks[beforeConsent + 1].review, gitReview);
+  assert.equal(checks.at(-1).step, 'review');
+  assert.equal(platformRequests.length, beforePlatform + 1);
+  await click({ close: '' });
+
+  await click({ action: 'reset' });
+  context.dirty = false;
+  context.context = 'plan-stop';
+  const beforeStop = checks.length;
+  holdCheck = true;
+  const stopping = click({ action: 'run-aws-plan' });
+  await new Promise(setImmediate);
+  await click({ action: 'stop-aws-plan' });
+  releaseCheck();
+  await stopping;
+  assert.deepEqual(
+    checks.slice(beforeStop).map(({ step }) => step),
+    ['repository'],
+  );
+  assert.match(app.innerHTML, /Secuencia detenida/);
+  holdCheck = false;
+  failCheck = true;
+  const beforeFailure = checks.length;
+  await click({ action: 'run-aws-plan' });
+  assert.deepEqual(
+    checks.slice(beforeFailure).map(({ step }) => step),
+    ['configuration'],
+  );
+  assert.match(app.innerHTML, /role="alert">Configuración inválida: fixture &lt;error&gt;/);
 });
 
 test('UI AWS: permite seleccionar el perfil CLI sin pedir credenciales', async () => {

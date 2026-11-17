@@ -20,7 +20,7 @@ import {
   type StackProps,
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
-import { type InfraConfig, runtimeBoundaryArn } from './config.js';
+import { type InfraConfig, awsRuntimeConfiguration, runtimeBoundaryArn } from './config.js';
 import { productInfrastructure, productContext } from './product.js';
 import { runtimePermissions } from './permissions.js';
 export class ApplicationStack extends Stack {
@@ -76,14 +76,7 @@ export class ApplicationStack extends Stack {
         WEB_TEMPLATE_ENVIRONMENT: c.environment,
         WEB_TEMPLATE_DESTINATION: 'aws',
         WEB_TEMPLATE_RESOURCES: JSON.stringify(options.catalog),
-        WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify({
-          deployment: { environment: c.environment, destination: 'aws' },
-          configuration: Object.fromEntries(
-            Object.entries(c.raw).filter(
-              ([key]) => !['infrastructure', 'deployment'].includes(key),
-            ),
-          ),
-        }),
+        WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(awsRuntimeConfiguration(c)),
         APP_REVISION: options.imageTag,
       },
     });

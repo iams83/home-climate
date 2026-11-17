@@ -6,7 +6,7 @@ Los recursos con `provider: none` se omiten de foundation, catálogo y permisos;
 
 El destino usa Lambda Docker **linux/amd64**, frontend S3 privado/CloudFront, Secrets Manager y API `/api` bajo el mismo dominio. DynamoDB, el bucket S3 de ficheros y Cognito se crean si se habilitan en el perfil. Cada rama dev/main tiene plataforma, pipeline, imágenes y datos propios; cuenta/región, zona DNS y toolkit CDK se comparten. La evidencia de cada publicación está en [estado](../estado.md).
 
-Este checklist describe los comandos existentes. El [proceso diseñado para el launcher](../aws.md#diseño-del-proceso-aws-del-launcher), en implementación incremental, coordinará el aprovisionamiento de todos los recursos propios, incluidos ambos CodePipeline, y conservará la publicación automática desde dev/main. Añadirá [Desmantelamiento](../aws.md#desmantelamiento) por entorno, con inventario y elección entre conservar o eliminar datos; no hay todavía un comando de retirada del proyecto. Preparar los dos entornos no implica publicarlos simultáneamente. Se recomienda aceptar dev primero; para trabajar directamente en main, selecciona ese entorno y su rama remota. El launcher ya ejecuta validación de configuración, herramientas locales, identidad STS, Git/rama remota, DNS/bootstrap y revisión de pruebas/síntesis/diff con el perfil CLI/SSO seleccionado. También [crea o actualiza platform](../aws.md#crear-o-actualizar-la-plataforma) desde el ensamblado revisado tras confirmación y conserva su trabajo para consultarlo por ID. La coordinación posterior del pipeline y los secretos sigue pendiente.
+El launcher valida Git, perfil CLI/SSO, DNS y bootstrap, y [crea o actualiza platform](../aws.md#crear-o-actualizar-la-plataforma) desde el ensamblado revisado tras confirmación. Sigue la ejecución de CodePipeline por SHA e ID y permite [preparar los secretos](../aws.md#runtime-y-fuente-de-secretos) después de Foundation. Prepara primero dev o selecciona main y su rama remota para trabajar directamente en producción. El [desmantelamiento](../aws.md#desmantelamiento) sigue pendiente.
 
 ## Preparación — una vez por proyecto/cuenta
 
@@ -49,7 +49,7 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 
 - [ ] Si la conexión se creó nueva, autorizar GitHub/repo en CodeConnections y esperar `AVAILABLE`. Ver [conexión oficial GitHub](https://docs.aws.amazon.com/codepipeline/latest/userguide/connections-github.html). Reintentar el pipeline si Source falló mientras estaba pendiente.
 - [ ] Esperar **Source → Tools → Foundation → Application → Publish**. Tools prepara/verifica ECR; Foundation crea recursos/certificado/catálogo; Application ejecuta check y construye imagen/frontend; Publish despliega y sincroniza, espera invalidación y smoke.
-- [ ] Cuando Foundation cree el recurso de Secrets Manager, preparar en privado el [diccionario de la aplicación](../aws.md#api-e-identidad), incluida `global.demo.signingKey` si se usa la demo.
+- [ ] Cuando termine Foundation, ejecutar **Preparar los secretos del runtime** o preparar el [diccionario de la aplicación](../aws.md#runtime-y-fuente-de-secretos) en la consola privada de Secrets Manager. Incluir `global.demo.signingKey` si se usa la demo.
 - [ ] Comprobar que el pipeline obtiene un checkout Git con `HEAD` igual al SHA de la ejecución y que imagen, `build-metadata.json`, HTML y health llevan esa revisión. En un fork, el historial debe contener `acceptedRevision`. Actualizar `platform` en instalaciones existentes para activar el checkout con historial y sus permisos.
 - [ ] Confirmar DNS/HTTPS, `/api/health`, `/api/docs`, `/api/openapi.json` y frontend. Exigir la revisión desde local:
 
@@ -63,6 +63,7 @@ Este checklist describe los comandos existentes. El [proceso diseñado para el l
 ## Cada actualización y recuperación
 
 - [ ] Si cambia una referencia, preparar el nombre vigente en el diccionario de Secrets Manager antes de publicar la revisión que lo consume.
+- [ ] Actualizar primero `platform` en instalaciones que aún carecen de la comprobación de secretos previa a Publish. Si Publish falla por una entrada ausente, prepararla y reintentar Publish para la ejecución del mismo SHA.
 - [ ] Guardar y subir un commit a la rama dev/main elegida; seguir su pipeline hasta Publish y smoke. No hay despliegues PR ni previews. El SHA procede de Source, no de tu variable local.
 - [ ] Si cambia la plataforma, sus permisos IAM o la versión de herramientas seleccionada, actualizar `aws:platform` expresamente para cada entorno afectado según [permisos y recuperación](../aws.md#permisos-recuperación-y-retirada). Al modificar el Dockerfile de herramientas, incrementar `toolsVersion` si la imagen ya se publicó con ese tag inmutable.
 - [ ] Verificar revisión y flujo privado tras publicar. Si la publicación se interrumpe entre backend/frontend, completar o recuperar ambas partes antes de aceptarla.

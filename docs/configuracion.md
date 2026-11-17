@@ -56,7 +56,7 @@ Para Secrets Manager, el editor y CDK rechazan un `services.secrets.secretId` aj
 
 El empaquetado copia exclusivamente `base.yaml`, los dos entornos y los tres destinos de plantilla, y los seis equivalentes del producto inicializado. Omite montajes, YAML privados, catálogos y cualquier entrada adicional; rechaza enlaces en las rutas permitidas. La imagen Lambda usa el paquete público ya verificado como contexto Docker. Las entradas del producto se compilan y transportan explícitamente en `_product`, con el modo/API registrado en `APPLICATION`. Mantén las capas públicas sin valores secretos.
 
-CDK entrega a Lambda la configuración compuesta con referencias mediante `WEB_TEMPLATE_RUNTIME_CONFIGURATION`, junto al catálogo `WEB_TEMPLATE_RESOURCES`. La imagen no incluye montaje ni valores secretos. Un YAML privado seleccionado al ejecutar CDK participa en esa composición: sus valores de configuración llegan al entorno de Lambda, por lo que debe contener referencias, nunca contraseñas en plano. Secrets Manager resuelve los valores en ejecución. La publicación de subconjuntos desde el launcher a AWS sigue pendiente.
+CDK entrega a Lambda la configuración compuesta con referencias mediante `WEB_TEMPLATE_RUNTIME_CONFIGURATION`, junto al catálogo `WEB_TEMPLATE_RESOURCES`. La imagen omite montaje y valores secretos. Un YAML privado seleccionado al ejecutar CDK participa en esa composición y debe contener referencias. CodePipeline usa las capas versionadas. El launcher puede preparar sus entradas en [Secrets Manager](aws.md#runtime-y-fuente-de-secretos), que resuelve los valores en ejecución.
 
 Ubicación y consumidores:
 

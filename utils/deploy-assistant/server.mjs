@@ -18,6 +18,7 @@ import { createLocalSecretStore, secretFileReference } from './local-secrets.mjs
 import { createRuntimeConfiguration } from './runtime-configuration.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
 import { runtimeSnapshot, collectSecretReferences } from './configuration-library.mjs';
+import { checkAwsPipeline } from './aws-pipeline.mjs';
 import { stringify } from 'yaml';
 import { validateEnvelope } from './local-secrets.mjs';
 import { bundleConfigurationPreview } from './browser-assets.mjs';
@@ -395,11 +396,13 @@ export function createAssistantServer(options = {}) {
             path,
           )
             ? 150 * 1024
-            : path.startsWith('/api/configuration/')
-              ? 900 * 1024
-              : path === '/api/deployment/profile'
-                ? 24 * 1024
-                : 4096,
+            : path === '/api/aws/pipeline'
+              ? 400 * 1024
+              : path.startsWith('/api/configuration/')
+                ? 900 * 1024
+                : path === '/api/deployment/profile'
+                  ? 24 * 1024
+                  : 4096,
         );
         if (path === '/api/deployment/tokens') {
           const allowed = {
@@ -454,6 +457,51 @@ export function createAssistantServer(options = {}) {
           throw new LocalError('Espera a que termine la operación AWS.');
         if (runtimeConfiguration.activity().busy)
           throw new LocalError('Espera a que termine el guardado de configuración.');
+        if (path === '/api/aws/pipeline') {
+          const { values, ...fieldsToValidate } = body;
+          fields(fieldsToValidate, ['context', 'step', 'operation', 'execution']);
+          const valid =
+            body.step === 'runtime'
+              ? (body.operation === 'inspect' && values === undefined) ||
+                (body.operation === 'sync' &&
+                  values &&
+                  typeof values === 'object' &&
+                  !Array.isArray(values))
+              : values === undefined &&
+                (body.operation === undefined ||
+                  (body.step === 'publish' && body.operation === 'retry'));
+          if (!valid) throw new LocalError('Operación de pipeline inválida.', 400);
+          const state = await git.check(body.context);
+          if (awsReview || platform.activity().busy || runtimeConfiguration.activity().busy)
+            throw new LocalError(
+              'Espera a que termine la operación AWS o el guardado de configuración.',
+            );
+          const owner = new AbortController();
+          awsReview = owner;
+          try {
+            const result = await checkAwsPipeline({
+              root,
+              state,
+              body,
+              effective: runtimeConfiguration.effective,
+              profile: () => runtimeConfiguration.profile('aws', state.environment),
+              env: options.env,
+              execute: options.awsExecute,
+              secretsClient: options.awsSecretsClient,
+              checkPublic: options.awsSmoke,
+              gitApproval: awsGitApproval(state),
+              guard: () => {
+                if (owner.signal.aborted)
+                  throw new LocalError('La comprobación de CodePipeline se ha cancelado.');
+                return git.check(body.context);
+              },
+            });
+            json(200, { ...result, context: state.context, environment: state.environment });
+          } finally {
+            awsReview = undefined;
+          }
+          return;
+        }
         if (path === '/api/aws/check') {
           fields(body, ['context', 'step', 'confirmation', 'review', 'skip']);
           if (

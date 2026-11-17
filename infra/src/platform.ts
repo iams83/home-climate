@@ -315,6 +315,14 @@ export class PlatformStack extends Stack {
     // Publicación solo en el bucket web propio; los datos privados no se sincronizan.
     publication.role.addToPolicy(
       new iam.PolicyStatement({
+        actions: ['secretsmanager:DescribeSecret', 'secretsmanager:GetSecretValue'],
+        resources: [
+          `arn:aws:secretsmanager:${c.aws.region}:${c.aws.accountId}:secret:${c.names.secret}-??????`,
+        ],
+      }),
+    );
+    publication.role.addToPolicy(
+      new iam.PolicyStatement({
         actions: ['s3:ListBucket'],
         resources: [`arn:aws:s3:::${c.names.web}`],
       }),

@@ -18,6 +18,8 @@ import {
   renderStepOperations,
 } from './local.js';
 import { detachTerminal } from './terminal.js';
+import { createPlanRunner, isPlanRunning } from './plan-runner.js';
+import { unifiedSource } from './secret-source.js';
 import {
   setupDeployment,
   deploymentClick,
@@ -49,7 +51,7 @@ type Destination = 'local' | 'dinahosting' | 'aws';
 type View = 'process' | 'config' | 'history';
 type Process = 'test' | 'install' | 'update' | 'remove';
 type Step = {
-  id?: string;
+  id: string;
   implemented?: boolean;
   title: string;
   description: string;
@@ -125,6 +127,17 @@ const awsSummaries = new Map<string, Record<string, string>>();
 const awsIdentities = new Map<string, Record<string, string>>();
 const awsSources = new Map<string, Record<string, string | boolean>>();
 const awsPrerequisites = new Map<string, Record<string, string>>();
+const awsPipelineExecutions = new Map<string, string>();
+const awsPipelineSteps = new Set([
+  'connection',
+  'foundation',
+  'catalog',
+  'runtime',
+  'build',
+  'publish',
+  'smoke',
+]);
+let awsPipelinePending: { key: string; index: number; message: string; retry?: string } | undefined;
 type AwsReview = {
   id: string;
   project: string;
@@ -169,9 +182,11 @@ const awsPlatformAttempts = new Map<
   string,
   { review: string; status: 'rejected' | 'unknown'; message: string }
 >();
-let platformConfirmation: { key: string; review: string } | undefined;
+let platformConfirmation: { key: string; review: string; resumePlan: boolean } | undefined;
+let awsAcceptance: { key: string; index: number; execution: string } | undefined;
 let platformTimer: ReturnType<typeof setTimeout> | undefined;
-let awsGitConfirmation: { key: string; index: number; review: string; skip: boolean } | undefined;
+let awsGitConfirmation:
+  { key: string; index: number; review: string; skip: boolean; resumePlan: boolean } | undefined;
 const completed = new Map<string, Set<number>>();
 const skipped = new Map<string, Set<number>>();
 
@@ -259,13 +274,14 @@ function steps(): Step[] {
     'Comprobar la publicación',
     'Contrastar HTTPS, proyecto, entorno, SHA publicado y assets del frontend y backend en la URL real.',
     'Smoke de la revisión publicada',
+    state.process === 'install' || state.process === 'update',
   );
   const accept = item(
     'accept',
     'Aceptar el flujo funcional',
     'Comprobar manualmente los servicios habilitados, persistencia y recuperación. Los servicios desactivados quedan fuera de esta aceptación.',
     'Verificación funcional con servicios reales',
-    false,
+    state.process === 'install' || state.process === 'update',
     true,
   );
   const base = [configuration, dependencies, identity];
@@ -344,10 +360,9 @@ function steps(): Step[] {
     ),
     item(
       'connection',
-      'Autorizar la conexión GitHub',
-      'Guiar la autorización externa de CodeConnections y esperar el estado AVAILABLE para el repositorio configurado.',
-      'AWS Console · CodeConnections',
-      false,
+      'Comprobar la conexión GitHub',
+      'Verificar que la ejecución del SHA revisado completó Source. Si falta autorización, complétala en CodeConnections y vuelve a consultar.',
+      'CodePipeline · Source',
       true,
     ),
     item(
@@ -355,30 +370,35 @@ function steps(): Step[] {
       'Seguir el pipeline hasta Foundation',
       'Identificar la ejecución por SHA y seguir Source, Tools y Foundation hasta obtener recursos y certificado reales.',
       'CodePipeline · Source → Tools → Foundation',
+      true,
     ),
     item(
       'catalog',
       'Recoger el catálogo automáticamente',
       'Obtener ResourceCatalog del stack foundation, comprobar pertenencia y asociarlo al entorno. El usuario no necesita copiarlo manualmente.',
       'CloudFormation · ResourceCatalog',
+      true,
     ),
     item(
       'runtime',
       'Preparar los secretos del runtime',
-      'Preparar una generación compatible de Secrets Manager, con referencias y versión fijadas, antes de autorizar Publish.',
-      'Secrets Manager · generación y versión',
+      'Añadir al secreto AWS las entradas necesarias para este SHA. Usa «-» en el almacén unificado para reutilizar el valor de AWS.',
+      'Secrets Manager · combinar y verificar la versión',
+      true,
     ),
     item(
       'build',
       'Seguir la construcción de la aplicación',
       'Comprobar que la imagen Lambda, el frontend y build-metadata.json corresponden al mismo SHA.',
       'CodePipeline · Application',
+      true,
     ),
     item(
       'publish',
       'Seguir la publicación',
       'Verificar la generación, desplegar application, sincronizar el frontend y esperar la invalidación de CloudFront.',
       'CodePipeline · Publish',
+      true,
     ),
     smoke,
     accept,
@@ -395,6 +415,7 @@ function addLog(text: string, kind = '') {
   logs.push({ time: new Date().toLocaleTimeString('es-ES'), text, kind });
 }
 function navigate(destination: Destination, view: View = 'config') {
+  leaveAwsPlan();
   executionId++;
   state.running = false;
   state.destination = destination;
@@ -405,6 +426,7 @@ function navigate(destination: Destination, view: View = 'config') {
   if (destination === 'dinahosting') void refreshDinahosting();
 }
 function showDeploymentView(view: View) {
+  if (state.destination === 'aws' && view !== 'process') leaveAwsPlan();
   if (state.destination === 'aws' && view === 'process' && state.view === 'config') {
     completed.clear();
     skipped.clear();
@@ -414,6 +436,8 @@ function showDeploymentView(view: View) {
     awsPrerequisites.clear();
     awsReviews.clear();
     awsPlatformAttempts.clear();
+    awsPipelineExecutions.clear();
+    awsPipelinePending = undefined;
     awsError = '';
     state.step = 0;
   }
@@ -430,7 +454,7 @@ function renderSidebar() {
   });
   return `<aside class="sidebar"><div class="sidebar-heading">DESPLIEGUES<button data-action="about" aria-label="Información del asistente">${icon('more')}</button></div>
     <nav class="destination-list" aria-label="Destinos de despliegue"><ul role="list">${destinations.join('')}</ul></nav>
-    <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Configuración, herramientas, identidad STS, Git, DNS, bootstrap y revisión de cambios reales. Despliegue de plataforma disponible; seguimiento del pipeline en desarrollo.' : 'Local y Dinahosting ejecutan pasos reales. AWS incorpora comprobaciones previas.'}</div></aside>`;
+    <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Revisa y despliega la plataforma, prepara los secretos y sigue CodePipeline por revisión.' : 'Selecciona un destino para configurar sus perfiles y ejecutar el plan de despliegue.'}</div></aside>`;
 }
 function renderHeading() {
   const context = deploymentContext(),
@@ -454,11 +478,20 @@ function renderProcess() {
   const review = awsReviews.get(runKey());
   const platform = awsPlatforms.get(runKey());
   const platformAttempt = awsPlatformAttempts.get(runKey());
+  const sequence = awsPlan.state();
+  const busy = state.running || isPlanRunning();
+  const pipelinePending =
+    awsPipelinePending?.key === runKey() && awsPipelinePending.index === state.step
+      ? awsPipelinePending
+      : undefined;
   return `<div class="overview"><div class="overview-cell"><div class="meta-label">Rama y entorno</div><div class="meta-value">${escapeHtml(context?.branch || '…')} → ${escapeHtml(context?.environment || '…')}</div></div><div class="overview-cell"><div class="meta-label">Cuenta y región configuradas</div><div class="meta-value">${summary ? escapeHtml(summary.account + ' · ' + summary.region) : 'Pendientes de validar'}</div></div><div class="overview-cell"><div class="meta-label">Identidad AWS</div><div class="meta-value">${identity ? escapeHtml(identity.account + ' · perfil ' + identity.profile) : 'Pendiente de comprobar con STS'}</div></div></div>
-    <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${plan.length} pasos</span></h2><div class="segmented" aria-label="Proceso">${(['install', 'update', 'test', 'remove'] as Process[]).map((p) => `<button data-process="${p}" aria-pressed="${state.process === p}" class="${state.process === p ? 'active' : ''}" ${state.running ? 'disabled' : ''}>${processLabels[p]}</button>`).join('')}</div></div>
+    <div class="process-toolbar"><h2 class="section-title">Plan de ejecución <span class="badge">${plan.length} pasos</span></h2><div class="segmented" aria-label="Proceso">${(['install', 'update', 'test', 'remove'] as Process[]).map((p) => `<button data-process="${p}" aria-pressed="${state.process === p}" class="${state.process === p ? 'active' : ''}" ${busy ? 'disabled' : ''}>${processLabels[p]}</button>`).join('')}</div><button type="button" class="button primary" data-action="${sequence.running ? 'stop-aws-plan' : 'run-aws-plan'}" ${!sequence.running && (busy || !context?.environment || hasUnsavedConfiguration()) ? 'disabled' : ''}>${icon(sequence.running ? 'stop' : 'play')}${sequence.running ? 'Detener secuencia' : sequence.status === 'waiting' ? 'Continuar plan' : 'Ejecutar plan'}</button></div>
+    ${sequence.message ? `<p class="notice ${sequence.status === 'failed' ? 'production' : ''}" role="${sequence.status === 'failed' ? 'alert' : 'status'}">${escapeHtml(sequence.message)}</p>` : ''}
     <div class="plan-grid"><section class="panel"><div class="panel-heading"><span>${processLabels[state.process]}</span><span>IMPLEMENTACIÓN POR PASOS</span></div><div class="step-list">${plan.map((s, i) => `<button class="step ${state.step === i ? 'selected' : ''} ${omitted().has(i) ? 'skipped' : completedSteps.has(i) ? 'done' : ''}" data-step="${i}" aria-current="${state.step === i ? 'step' : 'false'}"><span class="step-number">${omitted().has(i) ? icon('chevron') : completedSteps.has(i) ? icon('check') : String(i + 1).padStart(2, '0')}</span><span class="step-text"><strong>${escapeHtml(s.title)}</strong><small>${omitted().has(i) ? 'Omitido por el usuario' : completedSteps.has(i) ? 'Comprobado' : s.implemented ? (s.id === 'platform' ? 'Disponible · modifica AWS' : 'Disponible · comprobación real') : 'Pendiente de implementación'}</small></span>${icon(state.step === i ? 'chevron' : s.manual ? 'external' : 'terminal')}</button>`).join('')}</div><div class="plan-foot"><p><span>Pasos comprobados u omitidos</span><span>${completedSteps.size} / ${plan.length}</span></p><progress class="progress-track" value="${completedSteps.size}" max="${plan.length}" aria-label="Pasos comprobados u omitidos"></progress><p>Las omisiones no acreditan la operación.</p></div></section>
     <section class="panel"><div class="panel-heading"><span>Detalle del paso</span><span class="badge ${pending ? 'warn' : 'accent'}">${pending ? 'PENDIENTE' : 'DISPONIBLE'}</span></div><div class="detail-body"><div class="step-kicker">PASO ${String(state.step + 1).padStart(2, '0')} / ${String(plan.length).padStart(2, '0')}</div><h2>${escapeHtml(current.title)}</h2><p class="detail-description">${escapeHtml(current.description)}</p>${renderStepOperations(current.operations, escapeHtml, pending ? 'Operación prevista, pendiente de implementación.' : undefined)}
-    <div class="command-block"><div class="command-label"><span>Operación</span><span>${pending ? 'PENDIENTE DE IMPLEMENTACIÓN' : current.id === 'platform' ? 'MODIFICA AWS' : 'COMPROBACIÓN REAL'}</span></div><code>${escapeHtml(current.command)}</code></div>
+    <div class="command-block"><div class="command-label"><span>Operación</span><span>${pending ? 'PENDIENTE DE IMPLEMENTACIÓN' : ['platform', 'runtime'].includes(current.id) ? 'MODIFICA AWS' : 'COMPROBACIÓN REAL'}</span></div><code>${escapeHtml(current.command)}</code></div>
+    ${pipelinePending && pipelinePending.message !== sequence.message ? `<p class="notice" role="status">${escapeHtml(pipelinePending.message)}</p>` : ''}
+    ${pipelinePending?.retry ? `<div class="detail-actions"><button type="button" class="button quiet" data-action="retry-aws-publish" ${busy ? 'disabled' : ''}>Reintentar Publish</button><code>${escapeHtml(pipelinePending.retry)}</code></div>` : ''}
     ${
       current.id === 'configuration' && summary
         ? `<dl>${Object.entries(summary)
@@ -483,7 +516,7 @@ function renderProcess() {
           }`
         : ''
     }
-    ${awsError && !(current.id === 'platform' && platformAttempt) ? `<div class="notice production" role="alert">${escapeHtml(awsError)}</div>` : ''}
+    ${awsError && awsError !== sequence.message && !(current.id === 'platform' && platformAttempt) ? `<div class="notice production" role="alert">${escapeHtml(awsError)}</div>` : ''}
     ${
       current.id === 'repository'
         ? `<p class="notice">Comprueba origin y la rama ${escapeHtml(context?.environment || '')} con Git. Si hay cambios locales, confirma la continuación. El SHA remoto debe coincidir con HEAD. El acceso Git es independiente de la conexión GitHub de AWS.</p>${
@@ -535,11 +568,11 @@ function renderProcess() {
         : ''
     }
     <div class="notice">${pending ? 'Este paso todavía no se ejecuta. Puedes consultar el recorrido o saltarlo para explorar los siguientes; saltar no crea recursos ni confirma resultados.' : earlierPending ? 'Completa u omite los pasos anteriores para continuar.' : checked ? 'Operación terminada correctamente.' : current.id === 'platform' ? 'Requiere una revisión vigente y confirmación de los cambios.' : 'Ejecuta la comprobación para obtener un resultado real.'}</div>
-    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${state.running ? 'disabled' : ''}>Ir al siguiente paso</button>` : ''}<button class="button primary" data-action="run" ${state.running || earlierPending || pending ? 'disabled' : ''}>${state.running ? (current.id === 'platform' ? 'Desplegando…' : 'Comprobando…') : pending ? 'Pendiente de implementación' : current.id === 'platform' ? 'Revisar y desplegar plataforma' : checked ? 'Repetir comprobación' : 'Ejecutar comprobación'}</button><button class="button quiet" data-action="skip" ${state.running || omitted().has(state.step) ? 'disabled' : ''}>Saltar paso</button><button class="button quiet" data-view="config">Configuración</button></div><div class="workflow-note">Configuración, herramientas, identidad STS, Git, DNS, bootstrap y revisión de cambios tienen comprobaciones reales. El despliegue de plataforma modifica AWS tras confirmar la revisión. El seguimiento del pipeline y los secretos sigue pendiente.</div></div></section></div>`;
+    <div class="detail-actions">${completedSteps.has(state.step) && state.step < plan.length - 1 ? `<button class="button primary" data-step="${state.step + 1}" ${busy ? 'disabled' : ''}>Ir al siguiente paso</button>` : ''}<button class="button primary" data-action="run" ${busy || earlierPending || pending ? 'disabled' : ''}>${state.running ? (current.id === 'platform' ? 'Desplegando…' : 'Comprobando…') : pending ? 'Pendiente de implementación' : current.id === 'platform' ? 'Revisar y desplegar plataforma' : current.id === 'runtime' ? 'Preparar los secretos del runtime' : current.id === 'accept' ? 'Revisar y confirmar la aceptación' : checked ? 'Repetir comprobación' : 'Ejecutar comprobación'}</button><button class="button quiet" data-action="skip" ${busy || omitted().has(state.step) ? 'disabled' : ''}>Saltar paso</button><button class="button quiet" data-view="config">Configuración</button></div></div></section></div>`;
 }
 function renderConfig() {
   return (
-    '<p class="notice">Cuenta, región, DNS y repositorio se definen en YAML. Proceso comprueba configuración, herramientas, identidad STS, Git, zona DNS y bootstrap CDK. Selecciona el perfil CLI/SSO en Selección y acceso. Crear o actualizar la plataforma está disponible tras revisar y confirmar los cambios; los pasos posteriores del pipeline siguen pendientes.</p>' +
+    '<p class="notice">Cuenta, región, DNS y repositorio se definen en YAML. Selecciona el perfil CLI/SSO en Selección y acceso. En Proceso puedes revisar y desplegar la plataforma, preparar los secretos y seguir CodePipeline por revisión.</p>' +
     renderRuntimeConfiguration('aws') +
     renderDeploymentConfiguration('aws')
   );
@@ -739,6 +772,9 @@ function showDialog(
   modal.showModal();
 }
 function invalidateAwsFrom(index: number) {
+  awsPipelinePending = undefined;
+  if (index <= steps().findIndex((step) => step.id === 'connection'))
+    awsPipelineExecutions.delete(runKey());
   for (const value of [...done()]) if (value >= index) done().delete(value);
   for (const value of [...omitted()]) if (value >= index) omitted().delete(value);
   if (index <= steps().findIndex((step) => step.id === 'configuration'))
@@ -753,7 +789,11 @@ function invalidateAwsFrom(index: number) {
   }
   awsError = '';
 }
-function confirmAwsGit(result: { code?: string; review?: string; error?: string }, skip = false) {
+function confirmAwsGit(
+  result: { code?: string; review?: string; error?: string },
+  skip = false,
+  resumePlan = false,
+) {
   if (
     steps()[state.step]?.id !== 'repository' ||
     result.code !== 'GIT_CONFIRMATION_REQUIRED' ||
@@ -761,7 +801,13 @@ function confirmAwsGit(result: { code?: string; review?: string; error?: string 
     !/^[a-f0-9]{64}$/.test(result.review)
   )
     return false;
-  awsGitConfirmation = { key: runKey(), index: state.step, review: result.review, skip };
+  awsGitConfirmation = {
+    key: runKey(),
+    index: state.step,
+    review: result.review,
+    skip,
+    resumePlan,
+  };
   showDialog(
     'Continuar con cambios en Git',
     `<p>${escapeHtml(result.error || 'Git tiene cambios. La versión que se va a desplegar podría no ser trazable. ¿Quieres continuar?')}</p><p>CodePipeline publicará el commit de la rama remota, sin incluir los cambios locales.</p>`,
@@ -769,7 +815,11 @@ function confirmAwsGit(result: { code?: string; review?: string; error?: string 
   );
   return true;
 }
-async function runAwsStep(gitProof: Record<string, string> = {}) {
+async function runAwsStep(
+  gitProof: Record<string, string> = {},
+  resumePlan = false,
+  retry?: string,
+) {
   if (state.destination !== 'aws' || state.running) return;
   const plan = steps(),
     current = plan[state.step];
@@ -784,10 +834,26 @@ async function runAwsStep(gitProof: Record<string, string> = {}) {
   }
   const index = state.step;
   if (plan.some((_, i) => i < index && !done().has(i))) return;
+  if (current.id === 'accept') {
+    const execution = awsPipelineExecutions.get(runKey());
+    const smokeIndex = plan.findIndex(({ id }) => id === 'smoke');
+    if (!execution || !done().has(smokeIndex) || omitted().has(smokeIndex)) {
+      toast('Completa el smoke público de esta ejecución antes de confirmar la aceptación.');
+      return;
+    }
+    awsAcceptance = { key: runKey(), index, execution };
+    showDialog(
+      current.title,
+      `<p>${escapeHtml(current.description)}</p><p>Confirma solo después de hacer estas comprobaciones en la aplicación publicada. Ejecución: <code>${escapeHtml(execution)}</code>.</p>`,
+      '<button class="button quiet" data-close>Cancelar</button><button class="button primary" data-action="confirm-aws-acceptance">He comprobado el flujo funcional</button>',
+    );
+    return;
+  }
   if (current.id === 'platform') {
     const key = runKey();
     const job = await refreshAwsPlatform();
-    if (key !== runKey() || state.destination !== 'aws') return;
+    if (key !== runKey() || state.destination !== 'aws' || (resumePlan && awsPlan.state().stopping))
+      return;
     if (job && ['running', 'unknown'].includes(job.status)) return;
     const review = awsReviews.get(runKey());
     if (!review) {
@@ -804,7 +870,7 @@ async function runAwsStep(gitProof: Record<string, string> = {}) {
       );
       return;
     }
-    platformConfirmation = { key: runKey(), review: review.id };
+    platformConfirmation = { key: runKey(), review: review.id, resumePlan };
     showDialog(
       'Desplegar la plataforma AWS',
       `<p>Cuenta <strong>${escapeHtml(review.account)}</strong> · ${escapeHtml(review.region)} · ${escapeHtml(review.environment)} · perfil ${escapeHtml(review.profile)}.</p><p>Proyecto: <code>${escapeHtml(review.project)}</code><br />Revisión: <code>${escapeHtml(review.workspaceRevision || review.revision)}</code></p>${review.workspaceRevision ? '<p>Se han aceptado cambios locales. CodePipeline publicará el commit remoto, sin incluirlos.</p>' : ''}<p>Se creará o actualizará solo la plataforma revisada, incluidos sus roles y pipeline. Puede iniciar una publicación. Los recursos compartidos de DNS y bootstrap no se modifican.</p>`,
@@ -822,19 +888,77 @@ async function runAwsStep(gitProof: Record<string, string> = {}) {
     const context = deploymentContext();
     if (id !== executionId || key !== runKey() || !context?.context || !context.csrf)
       throw new Error('Cambió el contexto. Revisa el plan antes de continuar.');
-    const response = await fetch('/api/aws/check', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
-      body: JSON.stringify({ context: context.context, step: current.id, ...gitProof }),
-    });
-    const result = await response.json();
+    if (resumePlan && awsPlan.state().stopping) return;
+    const pipeline = awsPipelineSteps.has(current.id);
+    const request = async (data: Record<string, unknown> = {}) => {
+      const response = await fetch(pipeline ? '/api/aws/pipeline' : '/api/aws/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
+        body: JSON.stringify({ context: context.context, step: current.id, ...data }),
+      });
+      return { response, result: await response.json() };
+    };
+    let { response, result } = await request(
+      pipeline
+        ? {
+            execution: retry || awsPipelineExecutions.get(key),
+            ...(current.id === 'runtime'
+              ? { operation: 'inspect' }
+              : retry
+                ? { operation: 'retry' }
+                : {}),
+          }
+        : gitProof,
+    );
+    if (current.id === 'runtime' && response.ok && !result.waiting) {
+      if (
+        id !== executionId ||
+        key !== runKey() ||
+        result.context !== context.context ||
+        result.environment !== context.environment
+      )
+        return;
+      const names: string[] = result.names;
+      const values: Record<string, string> = Object.create(null);
+      if (names.length) {
+        const vault = unifiedSource();
+        if (!vault.unlocked() || vault.dirty())
+          throw new Error(
+            'Desbloquea el almacén unificado y guarda los cambios antes de preparar los secretos AWS.',
+          );
+        const available = new Set(vault.names());
+        const missing = names.filter((name) => !available.has(name));
+        if (missing.length)
+          throw new Error(
+            `Completa las entradas del almacén unificado: ${missing.join(', ')}. Usa «-» cuando el valor ya esté en AWS.`,
+          );
+        for (const name of names) values[name] = vault.value(name);
+      }
+      ({ response, result } = await request({
+        operation: 'sync',
+        execution: result.execution,
+        values,
+      }));
+    }
     if (id !== executionId || key !== runKey()) return;
     if (!response.ok) {
-      if (confirmAwsGit(result)) return;
+      if (resumePlan && awsPlan.state().stopping) return;
+      if (confirmAwsGit(result, false, resumePlan)) return;
       throw new Error(result.error || 'La comprobación AWS ha fallado.');
     }
     if (result.context !== context.context || result.environment !== context.environment)
       throw new Error('Cambió el contexto de la comprobación. Vuelve a ejecutarla.');
+    if (pipeline && result.execution) awsPipelineExecutions.set(key, result.execution);
+    if (result.waiting) {
+      awsPipelinePending = {
+        key,
+        index,
+        message: result.waiting,
+        ...(result.retry ? { retry: result.execution } : {}),
+      };
+      addLog(result.waiting, 'warn');
+      return;
+    }
     if (result.summary) awsSummaries.set(key, result.summary);
     if (result.identity) awsIdentities.set(key, result.identity);
     if (result.source) awsSources.set(key, result.source);
@@ -861,6 +985,87 @@ async function runAwsStep(gitProof: Record<string, string> = {}) {
       state.running = false;
       render();
     }
+  }
+}
+const awsPlan = createPlanRunner({
+  snapshot: () => {
+    const key = runKey();
+    const platform = awsPlatforms.get(key);
+    const review = awsReviews.get(key)?.id;
+    const matchesReview =
+      review && (platform?.id === review || platform?.verifiedReview === review);
+    return {
+      key: `${state.section}:${state.view}:${key}`,
+      steps: steps().map(({ id, title }, index) => ({
+        id,
+        title,
+        completed: done().has(index) && { skipped: omitted().has(index) },
+      })),
+      job:
+        matchesReview && platform
+          ? {
+              step: 'platform',
+              status: platform.status === 'unknown' ? 'failed' : platform.status,
+              error: platform.message,
+            }
+          : undefined,
+      error: awsError || undefined,
+    };
+  },
+  refresh: async () => {
+    await refreshDeployment();
+  },
+  select: (step) => {
+    state.step = steps().findIndex(({ id }) => id === step.id);
+  },
+  pauseReason: (step) => {
+    if (!steps()[state.step]?.implemented)
+      return `«${step.title}» está pendiente de implementación.`;
+    if (step.id === 'runtime')
+      return 'Ejecuta Preparar los secretos del runtime para confirmar la copia a Secrets Manager.';
+    if (step.id === 'accept')
+      return 'Comprueba los servicios habilitados y confirma la aceptación funcional.';
+    if (step.id === 'platform' && !awsReviews.has(runKey()))
+      return 'Ejecuta Revisar pruebas, síntesis y cambios antes de desplegar la plataforma.';
+  },
+  execute: async (step) => {
+    const index = state.step;
+    await runAwsStep({}, true);
+    if (done().has(index)) return true;
+    if (awsPipelinePending?.key === runKey() && awsPipelinePending.index === index)
+      return { pause: awsPipelinePending.message };
+    if (step.id === 'repository' && awsGitConfirmation?.key === runKey() && modal.open)
+      return { pause: 'Confirma si quieres continuar con cambios locales en Git.' };
+    if (step.id === 'platform' && !awsError)
+      return {
+        pause:
+          platformConfirmation?.key === runKey() && modal.open
+            ? 'Revisa y confirma el despliegue de la plataforma.'
+            : 'Consulta el estado de la plataforma antes de continuar.',
+      };
+    return false;
+  },
+  changed: () => {
+    if (state.section === 'deployments' && state.destination === 'aws' && state.view === 'process')
+      render();
+  },
+});
+function dismissAwsConfirmation() {
+  if (!awsGitConfirmation && !platformConfirmation && !awsAcceptance) return;
+  awsGitConfirmation = undefined;
+  platformConfirmation = undefined;
+  awsAcceptance = undefined;
+  awsPlan.reset();
+  render();
+}
+function leaveAwsPlan() {
+  if (awsPlan.state().running) awsPlan.stop();
+  else awsPlan.reset();
+  if (awsGitConfirmation || platformConfirmation || awsAcceptance) {
+    awsGitConfirmation = undefined;
+    platformConfirmation = undefined;
+    awsAcceptance = undefined;
+    modal.close();
   }
 }
 async function refreshAwsPlatform(): Promise<AwsPlatformJob | null | undefined> {
@@ -983,6 +1188,7 @@ async function deployAwsPlatform() {
     awsPlatforms.set(key, result.job);
     awsPlatformAttempts.delete(key);
     await refreshAwsPlatform();
+    return confirmation.resumePlan;
   } catch (cause) {
     if (key === runKey()) {
       state.running = false;
@@ -1067,6 +1273,7 @@ async function skipScenarioStep(gitProof: Record<string, string> = {}) {
   if (state.step < plan.length - 1) state.step++;
   render();
 }
+modal.addEventListener('cancel', dismissAwsConfirmation);
 document.addEventListener('click', async (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
   if (!button || button.disabled) return;
@@ -1080,6 +1287,7 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (button.dataset.action === 'secrets-manager') {
+    leaveAwsPlan();
     state.section = 'secrets';
     location.hash = 'secrets';
     render();
@@ -1114,6 +1322,8 @@ document.addEventListener('click', async (event) => {
     return navigate(destination as Destination, view);
   }
   if (d.process) {
+    if (state.running || isPlanRunning()) return;
+    leaveAwsPlan();
     executionId++;
     state.running = false;
     if (!['install', 'update', 'test', 'remove'].includes(d.process)) return;
@@ -1124,7 +1334,7 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (d.step) {
-    if (state.running) return;
+    if (state.running || isPlanRunning()) return;
     awsError = '';
     state.step = Number(d.step);
     render();
@@ -1132,6 +1342,7 @@ document.addEventListener('click', async (event) => {
   }
   if (d.close !== undefined) {
     modal.close();
+    dismissAwsConfirmation();
     return;
   }
   switch (d.action) {
@@ -1143,20 +1354,77 @@ document.addEventListener('click', async (event) => {
         break;
       const proof = { confirmation: 'confirmed', review: confirmation.review };
       if (confirmation.skip) await skipScenarioStep(proof);
-      else await runAwsStep(proof);
+      else {
+        await runAwsStep(proof, confirmation.resumePlan);
+        if (confirmation.resumePlan && done().has(confirmation.index)) await awsPlan.resume();
+      }
       break;
     }
     case 'confirm-platform':
-      await deployAwsPlatform();
+      if (await deployAwsPlatform()) void awsPlan.resume();
       break;
+    case 'confirm-aws-acceptance': {
+      const acceptance = awsAcceptance;
+      awsAcceptance = undefined;
+      modal.close();
+      if (
+        !acceptance ||
+        acceptance.key !== runKey() ||
+        acceptance.index !== state.step ||
+        awsPipelineExecutions.get(runKey()) !== acceptance.execution
+      )
+        break;
+      done().add(acceptance.index);
+      omitted().delete(acceptance.index);
+      history.unshift({
+        target: 'AWS / ' + target().id,
+        step: 'Aceptación funcional confirmada por el usuario',
+        time: new Date().toLocaleTimeString('es-ES'),
+        real: true,
+      });
+      addLog('Aceptación funcional confirmada por el usuario.', 'success');
+      await awsPlan.resume();
+      render();
+      break;
+    }
     case 'platform-state':
       await refreshAwsPlatform();
       break;
     case 'run':
-      await runAwsStep();
+      if (!isPlanRunning()) {
+        const index = state.step;
+        const prepareSecrets = steps()[index]?.id === 'runtime';
+        await runAwsStep();
+        if (prepareSecrets && done().has(index)) await awsPlan.resume();
+      }
+      break;
+    case 'retry-aws-publish':
+      if (
+        !isPlanRunning() &&
+        !state.running &&
+        steps()[state.step]?.id === 'publish' &&
+        awsPipelinePending?.key === runKey() &&
+        awsPipelinePending.index === state.step &&
+        awsPipelinePending.retry
+      )
+        await runAwsStep({}, false, awsPipelinePending.retry);
       break;
     case 'skip':
-      await skipScenarioStep();
+      if (!isPlanRunning()) await skipScenarioStep();
+      break;
+    case 'run-aws-plan':
+      if (
+        state.destination === 'aws' &&
+        state.view === 'process' &&
+        !state.running &&
+        !hasUnsavedConfiguration()
+      ) {
+        awsError = '';
+        await awsPlan.start();
+      }
+      break;
+    case 'stop-aws-plan':
+      awsPlan.stop();
       break;
     case 'terminal-toggle':
       state.terminalOpen = !state.terminalOpen;
@@ -1175,6 +1443,7 @@ document.addEventListener('click', async (event) => {
       );
       break;
     case 'reset':
+      leaveAwsPlan();
       executionId++;
       state.running = false;
       completed.clear();
@@ -1188,6 +1457,8 @@ document.addEventListener('click', async (event) => {
       awsPrerequisites.clear();
       awsReviews.clear();
       awsPlatformAttempts.clear();
+      awsPipelineExecutions.clear();
+      awsPipelinePending = undefined;
       awsError = '';
       addLog('Comprobaciones reiniciadas.', 'accent');
       render();
@@ -1198,6 +1469,7 @@ document.addEventListener('click', async (event) => {
 window.addEventListener('hashchange', () => {
   const section = location.hash === '#secrets' ? 'secrets' : 'deployments';
   if (state.section === section) return;
+  leaveAwsPlan();
   state.section = section;
   render();
 });
@@ -1232,12 +1504,14 @@ setupDeployment({
   escape: escapeHtml,
   canSwitch: () =>
     !state.running &&
+    !isPlanRunning() &&
     !localContext().busy &&
     !localContext().running &&
     !dinahostingContext().busy &&
     !hasUnsavedRuntimeSecrets() &&
     !hasUnsavedConfiguration(),
   changed: () => {
+    leaveAwsPlan();
     completed.clear();
     skipped.clear();
     awsSummaries.clear();
@@ -1246,6 +1520,8 @@ setupDeployment({
     awsPrerequisites.clear();
     awsReviews.clear();
     awsPlatformAttempts.clear();
+    awsPipelineExecutions.clear();
+    awsPipelinePending = undefined;
     awsError = '';
     executionId++;
     state.running = false;

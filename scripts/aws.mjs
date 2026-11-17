@@ -2,8 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
-import { infrastructureConfig } from '../infra/dist/config.js';
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import * as configApi from '@web-template-project/config';
+import { infrastructureConfig, awsRuntimeConfiguration } from '../infra/dist/config.js';
 import { assertBuildArtifact, assertSourceRevision } from './aws-artifact.mjs';
+import { awsRuntimeRequirements, verifyAwsRuntimeSecrets } from './aws-runtime-secrets.mjs';
 const root = resolve(import.meta.dirname, '..');
 const mode = process.argv[2] ?? 'synth';
 const c = infrastructureConfig({ rootDir: root });
@@ -104,6 +107,32 @@ if (mode === 'synth') {
       certificate = await outputs('certificate');
     if (!persistent.ResourceCatalog || !certificate.CertificateArn)
       throw new Error('Faltan recursos de las capas previas');
+    const catalog = JSON.parse(persistent.ResourceCatalog);
+    const runtime = configApi.loadConfig({
+      rootDir: root,
+      environment: c.environment,
+      destination: 'aws',
+      catalog,
+      env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: JSON.stringify(awsRuntimeConfiguration(c)) },
+    });
+    const secrets = new SecretsManagerClient({
+      region: c.aws.region,
+      ignoreConfiguredEndpointUrls: true,
+    });
+    try {
+      const requirements = awsRuntimeRequirements(
+        runtime,
+        configApi,
+        c.aws.accountId,
+        c.aws.region,
+      );
+      const version = await verifyAwsRuntimeSecrets(secrets, requirements);
+      console.log(
+        `Secretos del runtime verificados para ${metadata.revision}: versión ${version}.`,
+      );
+    } finally {
+      secrets.destroy();
+    }
     deploy('application', {
       WEB_TEMPLATE_RESOURCES: persistent.ResourceCatalog,
       WEB_TEMPLATE_CERTIFICATE_ARN: certificate.CertificateArn,
