@@ -46,12 +46,14 @@ Foundation crea los recursos de datos e identidad según sus proveedores: `files
 Secuencia de pipeline, para las ramas homónimas `dev` y `main`:
 
 1. **Source** entrega a CodeBuild una referencia para clonar el repositorio con su historial. Los cuatro proyectos CodeBuild verifican que `HEAD` coincide con el SHA de la ejecución y tienen permiso para usar la conexión seleccionada.
-2. **Tools** usa CodeBuild administrado para crear/verificar la imagen de herramientas del entorno. Así no necesita una imagen que aún no existe.
+2. **Tools** usa CodeBuild administrado. El comando `node scripts/pipeline-build.mjs tools` prepara las dependencias desde el lockfile, compila el cargador de configuración y valida que AWS esté habilitado. Después crea o verifica la imagen de herramientas del entorno en ECR.
 3. **Foundation** usa esa imagen ECR para desplegar recursos persistentes y certificado, publicando el catálogo de recursos de identidad/datos.
 4. **Application** usa herramientas ECR, instala desde los lockfiles de raíz y launcher (`npm ci` y `npm ci --prefix utils/deploy-assistant`) y ejecuta `npm run check`. En un fork, la comprobación de frontera compara el checkout con `acceptedRevision`. Docker usa `release/aws`, el mismo paquete que comprobó la suite de empaquetado.
 5. **Publish** despliega Lambda, API Gateway y CloudFront con los identificadores reales, publica el frontend, espera la invalidación y ejecuta el smoke público.
 
 CodePipeline V2 en modo QUEUED serializa ejecuciones por entorno. Las plataformas dev/main y sus imágenes son distintas. No hay builds de PR ni previews. Reejecutar la plataforma no se añade a cada cambio de aplicación: actualiza manualmente la plataforma cuando cambien sus recursos, herramientas seleccionadas o permisos.
+
+Si la corrección de una etapa está en un commit nuevo, sigue la ejecución que arranca con ese SHA. Reintentar una etapa reanuda la ejecución original con su revisión de origen. [Ejecuciones de CodePipeline](https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html).
 
 ## Comandos
 

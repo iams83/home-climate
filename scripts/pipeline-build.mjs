@@ -1,10 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { assertBuildArtifact, assertSourceRevision } from './aws-artifact.mjs';
-import { loadEnabledDestinations } from '../packages/config/dist/index.js';
-if (!loadEnabledDestinations().includes('aws'))
-  throw new Error('DESTINATION_DISABLED: AWS deshabilitado.');
+import { findNpmCli } from './npm-cli.mjs';
 const mode = process.argv[2],
   project = process.env.PROJECT_NAME,
   environment = process.env.WEB_TEMPLATE_ENVIRONMENT,
@@ -20,10 +17,24 @@ if (
 const registry = `${account}.dkr.ecr.${region}.amazonaws.com`;
 const revision = process.env.CODEBUILD_RESOLVED_SOURCE_VERSION;
 let bundleSha256;
-if (mode === 'backend') {
+if (mode === 'tools') {
+  // Tools starts in a clean checkout. Prepare the config loader before importing it.
+  const npm = await findNpmCli(process.env);
+  if (!npm) throw new Error('No se encuentra npm para preparar Tools.');
+  execFileSync(process.execPath, [npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], {
+    stdio: 'inherit',
+  });
+  execFileSync(process.execPath, [npm, 'run', 'build', '-w', '@web-template-project/config'], {
+    stdio: 'inherit',
+  });
+  const { loadEnabledDestinations } = await import('../packages/config/dist/index.js');
+  if (!loadEnabledDestinations().includes('aws'))
+    throw new Error('DESTINATION_DISABLED: AWS deshabilitado.');
+} else if (mode === 'backend') {
+  const { assertBuildArtifact, assertSourceRevision } = await import('./aws-artifact.mjs');
   assertSourceRevision(process.cwd(), revision);
   bundleSha256 = await assertBuildArtifact(process.cwd(), { project, environment, revision });
-} else if (mode !== 'tools') throw new Error('Build desconocido');
+} else throw new Error('Build desconocido');
 
 function aws(args) {
   return execFileSync('aws', [...args, '--region', region], {

@@ -11,7 +11,8 @@ import { runtimePermissions, executionPermissions } from '../../infra/dist/permi
 import { loadConfig } from '../../packages/config/dist/index.js';
 import { configurationLayers } from '../config-fixture.mjs';
 import { resolve } from 'node:path';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { copyFile, mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { roleArn } from '../../infra/dist/config.js';
 import { tmpdir } from 'node:os';
@@ -275,6 +276,12 @@ test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuen
         ),
       );
     }
+    const toolsBuild = builds.find((r) => r.Properties.Name === `${c.names.stem}-tools`);
+    const toolsCommands = JSON.parse(toolsBuild.Properties.Source.BuildSpec).phases.build.commands;
+    assert.deepEqual(toolsCommands.slice(1), [
+      'n 24.19.0',
+      'node scripts/pipeline-build.mjs tools',
+    ]);
     const appBuild = builds.find((r) => r.Properties.Name === `${c.names.stem}-app`);
     const appSpec = JSON.parse(appBuild.Properties.Source.BuildSpec);
     const commands = appSpec.phases.build.commands;
@@ -313,6 +320,52 @@ test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuen
     t.hasResourceProperties('AWS::ECR::Repository', { RepositoryName: c.names.tools });
     assert.ok(!JSON.stringify(t.toJSON()).includes('AdministratorAccess'));
   }
+});
+
+test('Tools prepara su cargador desde un checkout limpio y bloquea AWS deshabilitado antes de ECR', async (t) => {
+  const checkout = await configurationFixture(t);
+  const base = resolve(checkout, 'config/base.yaml');
+  await writeFile(base, (await readFile(base, 'utf8')) + 'destinations:\n  aws: {enable: false}\n');
+  await mkdir(resolve(checkout, 'scripts'));
+  for (const file of ['pipeline-build.mjs', 'npm-cli.mjs'])
+    await copyFile(resolve(root, 'scripts', file), resolve(checkout, 'scripts', file));
+  const npm = resolve(checkout, 'npm-fixture.mjs');
+  const configUrl = pathToFileURL(resolve(root, 'packages/config/dist/index.js')).href;
+  await writeFile(
+    npm,
+    `import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+const args = process.argv.slice(2);
+await appendFile('npm-commands.jsonl', JSON.stringify(args) + '\\n');
+if (args[0] === 'run') {
+  await mkdir('packages/config/dist', { recursive: true });
+  await writeFile('packages/config/dist/index.js', ${JSON.stringify(`export { loadEnabledDestinations } from '${configUrl}';\n`)});
+}`,
+  );
+  await assert.rejects(readFile(resolve(checkout, 'packages/config/dist/index.js')), {
+    code: 'ENOENT',
+  });
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, ['scripts/pipeline-build.mjs', 'tools'], {
+        cwd: checkout,
+        stdio: 'pipe',
+        env: {
+          SystemRoot: process.env.SystemRoot,
+          PATH: '',
+          npm_execpath: npm,
+          PROJECT_NAME: 'web-template-project',
+          WEB_TEMPLATE_ENVIRONMENT: 'main',
+          AWS_ACCOUNT_ID: '000000000000',
+          AWS_REGION: 'eu-west-1',
+        },
+      }),
+    /DESTINATION_DISABLED/,
+  );
+  const calls = await readFile(resolve(checkout, 'npm-commands.jsonl'), 'utf8');
+  assert.deepEqual(calls.trim().split('\n').map(JSON.parse), [
+    ['ci', '--ignore-scripts', '--no-audit', '--no-fund'],
+    ['run', 'build', '-w', '@web-template-project/config'],
+  ]);
 });
 test('certificado us-east-1 valida solo el dominio propio', () => {
   const { c, app, props } = setup();

@@ -1,6 +1,6 @@
 # Estado y próximos pasos
 
-Revisado el **17 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
+Revisado el **18 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
 
 ## Implementado
 
@@ -15,6 +15,8 @@ Revisado el **17 de noviembre de 2026**. [Arquitectura](arquitectura.md) define 
 El snapshot vigente contiene `deployment` y `configuration`; las referencias usan `${deployment.environment}` y `${secret.nombre}`. La API de extensión es mayor 2. Regenera runtime y paquete al actualizar estos contratos; no se convierten formatos retirados ni se leen, importan o modifican datos privados.
 
 ## Verificación
+
+Tools prepara por sí mismo el cargador de configuración que necesita antes de consultar ECR. Una ejecución local desde un checkout temporal sin `node_modules` ni `dist` instaló desde el lockfile, compiló y se detuvo con `DESTINATION_DISABLED` al usar una base de prueba con AWS deshabilitado. Pasaron las 14 pruebas de infraestructura y la síntesis de dev y main. Queda comprobar la etapa Tools con la revisión corregida en CodeBuild.
 
 El runner de las suites limita la concurrencia a cuatro archivos. Las pruebas
 que compilan forks temporales comparten recursos con las demás; el límite evita

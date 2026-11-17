@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile, access, realpath } from 'node:fs/promises';
-import { resolve, dirname, delimiter } from 'node:path';
+import { readFile, access } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { randomUUID, createHash } from 'node:crypto';
 import {
@@ -11,6 +11,7 @@ import {
   dirtyGitWarning,
 } from './git-clean-check.mjs';
 import { smoke } from '../../scripts/smoke.mjs';
+import { findNpmCli } from '../../scripts/npm-cli.mjs';
 import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
 import { stepOperations } from './step-operations.mjs';
 import { createTerminalJournal, terminalDimensions, runPtyCommand } from './terminal-runtime.mjs';
@@ -47,22 +48,8 @@ export function publicEnvironment(source = process.env) {
   };
 }
 export async function npmCli(env) {
-  const bases = [dirname(process.execPath), ...(env.PATH || env.Path || '').split(delimiter)];
-  const candidates = bases.flatMap((base) => [
-    resolve(base, 'node_modules/npm/bin/npm-cli.js'),
-    resolve(base, '../lib/node_modules/npm/bin/npm-cli.js'),
-  ]);
-  for (const base of bases) {
-    try {
-      const executable = await realpath(
-        resolve(base, process.platform === 'win32' ? 'npm.cmd' : 'npm'),
-      );
-      candidates.push(resolve(dirname(executable), 'npm-cli.js'));
-    } catch {
-      /* try the next known npm layout */
-    }
-  }
-  for (const path of candidates) if (await exists(path)) return path;
+  const cli = await findNpmCli(env);
+  if (cli) return cli;
   throw new LocalError('No se encuentra npm. Instala Node con npm y reinicia el asistente.');
 }
 export async function gitCheckout(root, env) {
