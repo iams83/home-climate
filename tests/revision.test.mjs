@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { configurationLayers } from './config-fixture.mjs';
+import { configurationFixture } from './config-fixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
@@ -101,10 +101,9 @@ test('artefacto sin Git: revisión persistida, precedencia y rechazo de una vari
   assert.throws(() => loadRevision(root, {}), /vacía/);
 });
 
-test('health y hello publican la misma revisión capturada al crear la aplicación', async () => {
+test('health y hello publican la misma revisión capturada al crear la aplicación', async (t) => {
   const config = loadConfig({
-    rootDir: resolve(import.meta.dirname, '..'),
-    layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
+    rootDir: await configurationFixture(t),
     environment: 'dev',
     env: {},
   });

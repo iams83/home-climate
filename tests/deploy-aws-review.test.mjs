@@ -109,7 +109,7 @@ test('AWS revisión: suites y síntesis sin credenciales, diff por región sin e
         if (args.includes('check')) {
           assert.equal(settings.env.APP_REVISION, revision);
           assert.equal(settings.env.WEB_TEMPLATE_ENVIRONMENT, 'main');
-          assert.equal(settings.env.WEB_TEMPLATE_DESTINATION, 'local');
+          assert.equal(settings.env.WEB_TEMPLATE_DESTINATION, 'aws');
           assert.equal(settings.env.WEB_TEMPLATE_PRIVATE_CONFIG, undefined);
           assert.equal(settings.env.AWS_PROFILE, undefined);
         } else if (args[0].endsWith('entry.js')) {

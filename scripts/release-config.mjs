@@ -2,15 +2,20 @@ import { copyFile, lstat, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 // Only versioned runtime layers belong in an artifact. Never enumerate extra inputs.
-export const publicConfigurationFiles = [
+export const configurationFilesFor = (destinations) => [
   'base.yaml',
   ...['dev', 'main'].map((environment) => `environments/${environment}.yaml`),
-  ...['local', 'dinahosting', 'aws'].map((destination) => `destinations/${destination}.yaml`),
+  ...destinations.map((destination) => `destinations/${destination}.yaml`),
 ];
+export const publicConfigurationFiles = configurationFilesFor(['local', 'dinahosting', 'aws']);
 
-export async function copyPublicConfiguration(sourceRoot, outputRoot) {
+export async function copyPublicConfiguration(
+  sourceRoot,
+  outputRoot,
+  files = publicConfigurationFiles,
+) {
   const inputs = [];
-  for (const file of publicConfigurationFiles) {
+  for (const file of files) {
     const parts = ['config', ...file.split('/')];
     let present = true;
     for (let index = 0; index < parts.length; index++) {

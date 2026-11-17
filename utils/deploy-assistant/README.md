@@ -29,6 +29,8 @@ El almacén maestro es `.local/local/secrets.enc.json`, compartido entre ramas/d
 
 En **Despliegues**, abre **Configuración**, **Proceso** o **Historial** directamente bajo **Local**, **Dinahosting** o **AWS** en el panel izquierdo.
 
+El panel muestra los [destinos habilitados](../../docs/configuracion.md#destinos-habilitados) en la base versionada. Edita esa base para habilitar o deshabilitar un destino. El gestor de secretos sigue disponible y muestra las referencias de los perfiles habilitados. Si el asistente aún controla un servidor Local tras deshabilitarlo, puedes detenerlo desde el panel de despliegues.
+
 Recorrido mínimo:
 
 1. **Secretos:** crear/desbloquear el maestro e introducir y guardar las referencias pendientes.

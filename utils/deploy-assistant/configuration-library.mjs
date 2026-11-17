@@ -10,6 +10,7 @@ const library = await import(
 );
 export const {
   loadProductMetadata,
+  loadEnabledDestinations,
   loadConfig,
   loadLayers,
   mergeLayers,

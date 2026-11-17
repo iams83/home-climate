@@ -48,6 +48,11 @@ import {
 } from './vault.js';
 
 type Destination = 'local' | 'dinahosting' | 'aws';
+const allDestinations: Destination[] = ['local', 'dinahosting', 'aws'];
+const availableDestinations = () => {
+  const context = deploymentContext();
+  return context ? (context.enabledDestinations ?? allDestinations) : [];
+};
 type View = 'process' | 'config' | 'history';
 type Process = 'test' | 'install' | 'update' | 'remove';
 type Step = {
@@ -445,7 +450,8 @@ function showDeploymentView(view: View) {
   render();
 }
 function renderSidebar() {
-  const destinations = (['local', 'dinahosting', 'aws'] as const).map((destination) => {
+  const enabled = availableDestinations();
+  const destinations = enabled.map((destination) => {
     const views = (['config', 'process', 'history'] as const).map((view) => {
       const active = destination === state.destination && view === state.view;
       return `<li><button class="nav-item${active ? ' active' : ''}" data-destination="${destination}" data-view="${view}" ${active ? 'aria-current="page"' : ''}>${icon({ process: 'play', config: 'settings', history: 'clock' }[view])}<span>${viewLabels[view]}</span></button></li>`;
@@ -454,7 +460,7 @@ function renderSidebar() {
   });
   return `<aside class="sidebar"><div class="sidebar-heading">DESPLIEGUES<button data-action="about" aria-label="Información del asistente">${icon('more')}</button></div>
     <nav class="destination-list" aria-label="Destinos de despliegue"><ul role="list">${destinations.join('')}</ul></nav>
-    <div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Revisa y despliega la plataforma, prepara los secretos y sigue CodePipeline por revisión.' : 'Selecciona un destino para configurar sus perfiles y ejecutar el plan de despliegue.'}</div></aside>`;
+    ${enabled.length ? `<div class="sidebar-note"><strong>${icon('info')}${state.destination === 'aws' ? 'Configuración AWS' : 'Asistente de despliegue'}</strong>${state.destination === 'aws' ? 'Revisa y despliega la plataforma, prepara los secretos y sigue CodePipeline por revisión.' : 'Selecciona un destino para configurar sus perfiles y ejecutar el plan de despliegue.'}</div>` : ''}</aside>`;
 }
 function renderHeading() {
   const context = deploymentContext(),
@@ -625,6 +631,11 @@ function renderActivity() {
   return `<nav class="activity" aria-label="Secciones del asistente"><button title="Despliegues" aria-label="Despliegues" aria-current="${state.section === 'deployments' ? 'page' : 'false'}" data-action="deployments" class="${state.section === 'deployments' ? 'active' : ''}">${icon('deploy')}</button><button title="Gestor de secretos" aria-label="Gestor de secretos" aria-current="${state.section === 'secrets' ? 'page' : 'false'}" data-action="secrets-manager" class="${state.section === 'secrets' ? 'active' : ''}">${icon('key')}</button></nav>`;
 }
 function render() {
+  const enabled = availableDestinations();
+  if (enabled[0] && !enabled.includes(state.destination)) {
+    state.destination = enabled[0];
+    state.view = 'config';
+  }
   const view =
     state.section === 'secrets' ? 'secrets' : `${state.destination}:${state.view}:${state.process}`;
   // innerHTML replaces the scrolling containers on every status/log update.
@@ -655,6 +666,15 @@ function render() {
     restoreScroll();
     return;
   }
+  const deployment = deploymentContext();
+  const stopLocal =
+    deployment && !enabled.includes('local') && localContext().running
+      ? `<button class="button quiet" data-local-control="stop" data-disabled-local-stop ${localContext().busy ? 'disabled' : ''}>${icon('monitor')}Detener servidor local</button>`
+      : '';
+  if (!enabled.length) {
+    app.innerHTML = `<div class="workbench">${renderActivity()}${renderSidebar()}<main class="main"><div class="editor"><div class="notice" role="status">${deployment ? 'No hay destinos de despliegue habilitados.' : 'Consultando destinos de despliegue…'}</div>${stopLocal}</div></main><footer class="statusbar">${deployment ? `<button data-deployment-action="branch">${icon('branch')}${escapeHtml(deployment.branch)}</button>` : ''}</footer></div>`;
+    return;
+  }
   const previousOutput = document.querySelector<HTMLElement>('.terminal-output');
   const followOutput =
     !previousOutput ||
@@ -669,7 +689,7 @@ function render() {
   document.body.dataset.tone = tone(deploymentContext()?.branch || context.branch);
   app.innerHTML = `<div class="workbench">
     ${renderActivity()}${renderSidebar()}
-    <main class="main"><div class="editor">${local ? renderLocal(state.view) : remote ? renderDinahosting(state.view) : renderHeading() + { process: renderProcess, config: renderConfig, history: renderHistory }[state.view]()}</div>${renderTerminal()}</main>
+    <main class="main"><div class="editor">${stopLocal}${local ? renderLocal(state.view) : remote ? renderDinahosting(state.view) : renderHeading() + { process: renderProcess, config: renderConfig, history: renderHistory }[state.view]()}</div>${renderTerminal()}</main>
     <footer class="statusbar"><span>${icon('deploy')}</span>${real ? `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(context.branch)} → ${context.branch === 'main' ? 'main' : 'dev'}</button>` : `<button data-deployment-action="branch" title="Cambiar rama Git">${icon('branch')}${escapeHtml(state.branch)} → ${escapeHtml(t.branch)}</button>`}<span ${local ? 'data-local-server-status' : ''}>${icon('check')}${local ? escapeHtml(localContext().status) : real && context.failed ? 'Operación fallida' : real ? (context.busy ? 'Operación en curso' : local && localContext().running ? 'En marcha' : 'Listo') : awsError ? 'Comprobación fallida' : state.running ? 'Comprobando…' : 'Comprobaciones locales'}</span><span class="hide-small">${labels[state.destination]}${remote ? ' · ' + escapeHtml(dinahostingContext().name) : local ? '' : ' · ' + escapeHtml(t.name)}</span><span class="status-right">${icon('lock')}${real ? 'Ejecución real' : 'AWS en desarrollo'}</span><span class="hide-small">TypeScript</span></footer></div>`;
   mountConfiguration();
   const output = document.querySelector<HTMLElement>('.terminal-output');
@@ -1297,7 +1317,8 @@ document.addEventListener('click', async (event) => {
   if (button.dataset.action === 'deployments') {
     state.section = 'deployments';
     location.hash = 'deployments';
-    navigate(state.destination);
+    if (availableDestinations().includes(state.destination)) navigate(state.destination);
+    else render();
     return;
   }
   if (await vaultClick(button)) return;
@@ -1309,14 +1330,18 @@ document.addEventListener('click', async (event) => {
     return;
   if (
     state.section === 'deployments' &&
-    state.destination === 'local' &&
+    (state.destination === 'local' || button.dataset.localControl === 'stop') &&
     (await localClick(button))
   )
     return;
   const d = button.dataset;
   if (d.view) {
     const destination = d.destination ?? state.destination;
-    if (!Object.hasOwn(labels, destination) || !Object.hasOwn(viewLabels, d.view)) return;
+    if (
+      !availableDestinations().includes(destination as Destination) ||
+      !Object.hasOwn(viewLabels, d.view)
+    )
+      return;
     const view = d.view as View;
     if (destination === state.destination) return showDeploymentView(view);
     return navigate(destination as Destination, view);

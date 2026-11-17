@@ -205,6 +205,7 @@ export class PlatformStack extends Stack {
           computeType: build.ComputeType.MEDIUM,
           environmentVariables: {
             WEB_TEMPLATE_ENVIRONMENT: { value: c.environment },
+            WEB_TEMPLATE_DESTINATION: { value: 'aws' },
             AWS_ACCOUNT_ID: { value: c.aws.accountId },
             PROJECT_NAME: { value: c.project.name },
             TOOLS_VERSION: { value: c.aws.toolsVersion },
@@ -232,7 +233,11 @@ export class PlatformStack extends Stack {
             },
           },
           ...(kind === 'app'
-            ? { artifacts: { files: ['release/**/*', 'build-metadata.json'] } }
+            ? {
+                artifacts: {
+                  files: ['release/aws/**/*', 'release/frontend/**/*', 'build-metadata.json'],
+                },
+              }
             : {}),
         }),
       });
@@ -245,7 +250,12 @@ export class PlatformStack extends Stack {
     };
     const seed = project(
       'tools',
-      ['n 24.19.0', 'node scripts/pipeline-build.mjs tools'],
+      [
+        'n 24.19.0',
+        'npm ci',
+        'npm run build -w @web-template-project/config',
+        'node scripts/pipeline-build.mjs tools',
+      ],
       true,
       true,
     );

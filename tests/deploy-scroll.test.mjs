@@ -10,13 +10,13 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 });
 
-function fixture(section = 'deployments') {
+function fixture(section = 'deployments', enabledDestinations) {
   const listeners = {};
   const callbacks = {};
   const panels = new Map();
   let html = '';
   let mounted = false;
-  const context = { branch: 'dev', environment: 'dev', status: 'fixture' };
+  const context = { branch: 'dev', environment: 'dev', status: 'fixture', enabledDestinations };
   const app = {
     get innerHTML() {
       return html;
@@ -87,6 +87,16 @@ function fixture(section = 'deployments') {
       listeners.click({ target: { closest: () => ({ dataset, disabled: false }) } }),
   };
 }
+
+test('UI: filtra destinos y muestra un estado vacío cuando todos están deshabilitados', () => {
+  const { app } = fixture('deployments', ['dinahosting']);
+  assert.match(app.innerHTML, /Dinahosting\/config/);
+  assert.doesNotMatch(app.innerHTML, /data-destination="(?:local|aws)"/);
+  const empty = fixture('deployments', []).app.innerHTML;
+  assert.match(empty, /No hay destinos de despliegue habilitados/);
+  assert.doesNotMatch(empty, /data-destination=/);
+  assert.match(empty, /data-action="secrets-manager"/);
+});
 
 test('UI: abre vistas por destino y conserva el scroll durante las actualizaciones', async () => {
   const { app, panels, callbacks, click } = fixture();

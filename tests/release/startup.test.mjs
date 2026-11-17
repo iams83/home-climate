@@ -5,9 +5,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { encryptSecrets } from '../../apps/backend/dist/secrets.js';
+import { loadEnabledDestinations } from '../../packages/config/dist/index.js';
 
 const release = resolve(import.meta.dirname, '../../release/node');
-const entry = join(release, 'start.cjs');
+const root = resolve(import.meta.dirname, '../..');
+const enabled = loadEnabledDestinations({ rootDir: root, env: {} });
+const entry = enabled.some((destination) => destination !== 'aws')
+  ? join(release, 'start.cjs')
+  : join(root, 'start.cjs');
 function run(cwd, variables = {}, passenger = false, startup = entry) {
   return spawnSync(
     process.execPath,
@@ -39,7 +44,7 @@ test('entrada: clave privada por fichero, entorno intacto y errores sin valores 
   await writeFile(join(dir, 'package.json'), '{"type":"module"}');
   await writeFile(
     join(dir, 'apps/backend/dist/server.js'),
-    `export function startServer(options) { if (options?.runtimeKey?.password !== 'fictional-private-value-16' || options.runtimeKey.keyEnv !== 'FIXTURE_KEY' || process.env.FIXTURE_KEY !== 'fictional-old-key') throw new Error('fictional-sensitive-error'); console.log('clave cargada sin modificar entorno'); }`,
+    `export async function startServer(options) { const key = await options.loadRuntimeKey(); if (key.password !== 'fictional-private-value-16' || key.keyEnv !== 'FIXTURE_KEY' || process.env.FIXTURE_KEY !== 'fictional-old-key') throw new Error('fictional-sensitive-error'); console.log('clave cargada sin modificar entorno'); }`,
   );
   const keyFile = join(dir, 'passenger-key.json');
   const variables = { WEB_TEMPLATE_SECRETS_KEY_FILE: keyFile, FIXTURE_KEY: 'fictional-old-key' };
@@ -72,7 +77,8 @@ test('entrada: clave privada por fichero, entorno intacto y errores sin valores 
   assert.match(missing.stderr, /clave privada del runtime/);
 });
 
-test('arranque bundle: distingue configuración, clave ausente y sobre incorrecto', async () => {
+test('arranque bundle: distingue configuración, clave ausente y sobre incorrecto', async (t) => {
+  if (!enabled.includes('dinahosting')) return t.skip('Dinahosting deshabilitado');
   const dir = await mkdtemp(join(tmpdir(), 'template-startup-'));
   const privateFile = join(dir, 'private.yaml');
   const variables = {
@@ -114,16 +120,16 @@ test('arranque bundle: distingue configuración, clave ausente y sobre incorrect
       '--input-type=module',
       '-e',
       `
-    import { Server } from 'node:net';
-    import { pathToFileURL } from 'node:url';
-    Server.prototype.listen = function() {
-      queueMicrotask(() => this.emit('error', Object.assign(new Error('fictional-sensitive-value'), { code: 'EADDRINUSE' })));
-      return this;
-    };
-    const { startServer } = await import(pathToFileURL(${JSON.stringify(join(release, 'apps/backend/dist/server.js'))}).href);
-    try { await startServer(); process.exit(2); }
-    catch(error) { process.exit(error.code === 'EADDRINUSE' ? 0 : 3); }
-  `,
+  import { Server } from 'node:net';
+  import { pathToFileURL } from 'node:url';
+  Server.prototype.listen = function() {
+    queueMicrotask(() => this.emit('error', Object.assign(new Error('fictional-sensitive-value'), { code: 'EADDRINUSE' })));
+    return this;
+  };
+  const { startServer } = await import(pathToFileURL(${JSON.stringify(join(release, 'apps/backend/dist/server.js'))}).href);
+  try { await startServer(); process.exit(2); }
+  catch(error) { process.exit(error.code === 'EADDRINUSE' ? 0 : 3); }
+`,
     ],
     {
       cwd: dir,

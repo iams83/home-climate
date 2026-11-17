@@ -1,6 +1,6 @@
 # Estado y próximos pasos
 
-Revisado el **16 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
+Revisado el **17 de noviembre de 2026**. [Arquitectura](arquitectura.md) define decisiones y [configuración](configuracion.md), el contrato de ejecución. Cada fork conserva su evidencia y aceptación en `product/docs/`; el historial pertenece a Git.
 
 ## Implementado
 
@@ -10,12 +10,15 @@ Revisado el **16 de noviembre de 2026**. [Arquitectura](arquitectura.md) define 
 - Deploy Assistant Local/Dinahosting con generaciones, procesos, planes y SFTP; [CLI por ID/cursor](../utils/deploy-assistant/CLI.md) y tokens temporales de 1/4/8 horas o 3/7 días. Los canales privados conservan los secretos fuera del contexto del agente.
 - Puente LAN Local gestionado por el servidor con `runtime.lanHost`; arranque con rollback, cierre conjunto y smoke sobre ambos orígenes. [Acceso LAN](desarrollo-local.md#acceso-desde-la-lan).
 - AWS comprueba Git, identidad, DNS, bootstrap, pruebas y revisión de cambios. Platform requiere confirmación y registra su trabajo por ID. El launcher sigue el pipeline por SHA e ID, prepara las entradas necesarias en Secrets Manager y reintenta Publish tras verificar el diccionario. La autorización inicial de GitHub se hace en CodeConnections. Test y retirada tienen pasos pendientes. [Operación AWS](aws.md).
+- La base versionada permite habilitar o deshabilitar Local, Dinahosting y AWS por proyecto. El asistente y el empaquetado aplican esa selección, y AWS publica su frontend desde `release/frontend`. [Destinos habilitados](configuracion.md#destinos-habilitados).
 
 El snapshot vigente contiene `deployment` y `configuration`; las referencias usan `${deployment.environment}` y `${secret.nombre}`. La API de extensión es mayor 2. Regenera runtime y paquete al actualizar estos contratos; no se convierten formatos retirados ni se leen, importan o modifican datos privados.
 
 ## Verificación
 
 Las pruebas de interfaz cubren el acceso directo a las vistas por destino desde el panel de despliegues.
+
+La cobertura de destinos habilitados incluye la precedencia del fork, el rechazo de operaciones directas en el asistente, el inventario común y el estado vacío. La prueba de empaquetado ejecutó cada destino como único habilitado y comprobó la retirada de artefactos obsoletos. La entrada CDK rechaza AWS deshabilitado en dev y main antes de generar un ensamblado. Queda verificar una publicación con el nuevo artefacto de frontend en AWS.
 
 La secuencia **Ejecutar plan** de AWS tiene pruebas simuladas de comprobaciones en orden, pausa y continuación tras confirmar Git y plataforma, detención tras la operación en curso y bloqueo al fallar o alcanzar un paso pendiente. También cubren la preparación de secretos tras Foundation, el seguimiento por SHA e ID, el reintento de Publish condicionado a las claves vigentes y la aceptación manual tras el smoke. Las pruebas del diccionario verifican reejecución idempotente, conflictos, reutilización con `-` y una promoción concurrente de `AWSCURRENT`.
 
@@ -32,8 +35,8 @@ Base genérica verificada con Node **24.22.3** y npm **12.2.2**, sin modo de des
 | Comprobación                 | dev                                                                | main                                                               |
 | ---------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
 | Frontera, TypeScript y build | Correctos                                                          | Correctos                                                          |
-| Aplicación y launcher        | 435 pruebas: 434 correctas, SQL externo omitido                    | 435 pruebas: 434 correctas, SQL externo omitido                    |
-| Infraestructura              | 12 correctas                                                       | 12 correctas                                                       |
+| Aplicación y launcher        | 447 pruebas: 446 correctas, SQL externo omitido                    | 447 pruebas: 446 correctas, SQL externo omitido                    |
+| Infraestructura              | 13 correctas                                                       | 13 correctas                                                       |
 | Empaquetado                  | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable | 9 pruebas: 8 correctas, rechazo de producto solo Node no aplicable |
 | Síntesis CDK                 | Cuatro stacks                                                      | Cuatro stacks                                                      |
 

@@ -1,7 +1,6 @@
 import test from 'node:test';
-import { configurationLayers } from './config-fixture.mjs';
+import { configurationFixture } from './config-fixture.mjs';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import { loadConfig } from '../packages/config/dist/index.js';
 import { createApp } from '../apps/backend/dist/app.js';
 import { AuthProviderError } from '../apps/backend/dist/auth-errors.js';
@@ -53,10 +52,9 @@ test('login: distingue cliente, secreto y discovery sin registrar valores origin
   }
 });
 
-test('login: errores de proveedor y persistencia conservan JSON genérico; logs solo de fase/código', async () => {
+test('login: errores de proveedor y persistencia conservan JSON genérico; logs solo de fase/código', async (t) => {
   const config = loadConfig({
-    rootDir: resolve(import.meta.dirname, '..'),
-    layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
+    rootDir: await configurationFixture(t),
     environment: 'dev',
     env: {},
   });
@@ -114,15 +112,14 @@ test('login: errores de proveedor y persistencia conservan JSON genérico; logs 
 });
 
 test('callback: distingue rechazo de cliente y código, respuesta inválida y ausencia de código', async (t) => {
-  const rootDir = resolve(import.meta.dirname, '..');
   const config = loadConfig({
-    rootDir,
-    layerContents: configurationLayers(rootDir),
+    rootDir: await configurationFixture(t),
     environment: 'dev',
     env: {},
   });
   const logs = [];
-  let tokenError, tokenCalls = 0;
+  let tokenError,
+    tokenCalls = 0;
   const provider = new OidcProvider(
     { provider: 'google', clientId: 'fictional-client', clientSecret: '${secret.fixture.google}' },
     { get: async () => 'fictional-sensitive-secret' },

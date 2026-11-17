@@ -201,6 +201,15 @@ export class AssistantClient {
       throw new CliError('Destino desconocido.', 2);
     return destination;
   }
+  requireEnabled(destination) {
+    if (
+      this.context?.enabledDestinations &&
+      !this.context.enabledDestinations.includes(destination)
+    )
+      throw new CliError(`Destino deshabilitado: ${destination}.`, 1, {
+        code: 'DESTINATION_DISABLED',
+      });
+  }
   runnable(destination) {
     this.destination(destination);
     if (destination === 'aws')
@@ -217,6 +226,7 @@ export class AssistantClient {
   async configuration(destination, operation = 'load', data = {}) {
     this.destination(destination);
     await this.connect();
+    if (destination !== 'local' || operation !== 'secrets') this.requireEnabled(destination);
     if (data.context !== undefined && data.context !== this.context.context)
       throw new CliError(
         'El contexto cambió desde la lectura. Recarga la configuración antes de guardar.',
@@ -302,6 +312,7 @@ export class AssistantClient {
   async applyProfile(destination, { renew = false } = {}) {
     this.destination(destination);
     await this.connect();
+    this.requireEnabled(destination);
     await this.unlock();
     const prefix = `deployment.${destination}.${this.context.environment}.`;
     const allowed = [
@@ -348,9 +359,9 @@ export class AssistantClient {
   }
   async prepareRuntime(destination) {
     this.runnable(destination);
-    await this.unlock();
     const template = await this.configuration(destination, 'runtime-template');
     const context = this.context.context;
+    await this.unlock();
     const values = new Map(),
       missing = [];
     for (const name of template.names) {
@@ -385,6 +396,7 @@ export class AssistantClient {
     }
   }
   async activateRuntime(snapshot) {
+    this.requireEnabled('local');
     const generation = snapshot.runtimeGeneration;
     if (!generation) throw new CliError('Genera primero el runtime local.');
     await this.unlock();

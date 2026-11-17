@@ -192,7 +192,7 @@ export async function checkAwsReview({
   const buildEnv = {
     ...publicEnvironment(env),
     WEB_TEMPLATE_ENVIRONMENT: state.environment,
-    WEB_TEMPLATE_DESTINATION: 'local',
+    WEB_TEMPLATE_DESTINATION: 'aws',
     APP_REVISION: source.workspaceRevision || source.revision,
     CI: 'true',
   };
@@ -290,7 +290,6 @@ export async function checkAwsReview({
   const values = profile();
   const synthEnv = {
     ...buildEnv,
-    WEB_TEMPLATE_DESTINATION: 'aws',
     CDK_OUTDIR: directory,
     WEB_TEMPLATE_CDK_LAYER: 'all',
     ...(values['config.privatefile']

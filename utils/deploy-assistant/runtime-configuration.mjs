@@ -3,6 +3,7 @@ import { parseDocument, stringify } from 'yaml';
 import {
   loadProductMetadata,
   loadConfig,
+  loadEnabledDestinations,
   loadLayers,
   mergeLayers,
   loadAwsDeployment,
@@ -239,6 +240,7 @@ export function createRuntimeConfiguration({
             destination,
             file.id,
             ['deployment', 'product-deployment', 'private'].includes(file.id),
+            ['base', 'product-base'].includes(file.id),
           );
       const values = profile(destination, state.environment);
       const privateFile = files.find((file) => file.id === 'private');
@@ -461,8 +463,9 @@ export function createRuntimeConfiguration({
   async function secretReferences(state) {
     const references = new Map(),
       warnings = [];
+    const destinations = loadEnabledDestinations({ rootDir: root, env: {} });
     for (const environment of ['dev', 'main']) {
-      for (const destination of ['local', 'dinahosting', 'aws']) {
+      for (const destination of destinations) {
         const scope = { destination, environment };
         let merged = {};
         let files;

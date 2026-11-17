@@ -6,6 +6,11 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
 const environmentSchema = z.enum(['dev', 'main']);
+const destinationSchema = z.enum(['local', 'dinahosting', 'aws']);
+const destinationSetting = z.object({ enable: z.boolean().optional() }).strict().optional();
+const destinationsSchema = z
+  .object({ local: destinationSetting, dinahosting: destinationSetting, aws: destinationSetting })
+  .strict();
 export function loadEnvironment(
   rootDir: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -230,7 +235,13 @@ export function assertEditableConfiguration(
   destination: string,
   layer: string,
   deploymentLayer = false,
+  baseLayer = false,
 ): void {
+  if (isMap(value) && Object.hasOwn(value, 'destinations')) {
+    if (!baseLayer)
+      throw new Error('Configuración inválida: destinations: solo se declara en las capas base.');
+    validateDestinations(value.destinations);
+  }
   if (isMap(value) && isMap(value.deployment))
     for (const field of ['id', 'environment', 'destination'])
       if (Object.hasOwn(value.deployment, field))
@@ -292,6 +303,49 @@ function yaml(path: string, optional = false): Map {
   } catch {
     throw new Error(`No se puede leer un mapa YAML válido: ${path}`);
   }
+}
+function readLayer(path: string, optional: boolean, contents?: LoadOptions['layerContents']): Map {
+  if (!contents || !Object.hasOwn(contents, path)) return yaml(path, optional);
+  const content = contents[path];
+  if (content === null && optional) return {};
+  if (typeof content !== 'string') throw new Error(`Falta capa obligatoria: ${path}`);
+  const value: unknown = parse(content, { maxAliasCount: 0 });
+  assertSafe(value);
+  if (!isMap(value)) throw new Error('Se requiere un mapa YAML');
+  return value;
+}
+function validateDestinations(value: unknown) {
+  const parsed = destinationsSchema.safeParse(value);
+  if (!parsed.success)
+    throw new Error(
+      'Configuración inválida: ' +
+        parsed.error.issues.map((issue) => ['destinations', ...issue.path].join('.')).join(', '),
+    );
+  return parsed.data;
+}
+export function loadEnabledDestinations(options: LoadOptions = {}) {
+  const env = options.env ?? process.env;
+  const root = resolve(options.rootDir ?? env.WEB_TEMPLATE_ROOT ?? process.cwd());
+  const definition = options.productDefinition ?? loadProductDefinition(root);
+  const read = (file: string) => {
+    const value = readLayer(resolve(root, file), true, options.layerContents);
+    return Object.hasOwn(value, 'destinations') ? validateDestinations(value.destinations) : {};
+  };
+  const base = read('config/base.yaml');
+  const product = definition ? read('product/config/base.yaml') : {};
+  return destinationSchema.options.filter(
+    (destination) =>
+      (product[destination]?.enable ?? base[destination]?.enable ?? true) &&
+      (!definition || definition.destinations.includes(destination)),
+  );
+}
+function destinationDisabled(destination?: string): Error {
+  const message = destination
+    ? `Destino deshabilitado o incompatible con el producto: ${destination}.`
+    : 'No hay destinos de despliegue habilitados.';
+  return Object.assign(new Error(`DESTINATION_DISABLED: ${message}`), {
+    code: 'DESTINATION_DISABLED',
+  });
 }
 export function secretNames(value: string): string[] {
   const names = Array.from(value.matchAll(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g), (m) => m[1]!);
@@ -514,13 +568,20 @@ function derivedAppValues(publicUrl: unknown, apiPath: unknown) {
 export function loadLayers(options: LoadOptions = {}) {
   const env = options.env ?? process.env;
   const rootDir = resolve(options.rootDir ?? env.WEB_TEMPLATE_ROOT ?? process.cwd());
+  const definition = options.productDefinition ?? loadProductDefinition(rootDir);
+  const destination = destinationSchema.parse(
+    options.destination ?? env.WEB_TEMPLATE_DESTINATION ?? 'local',
+  );
+  const enabled = loadEnabledDestinations({ ...options, rootDir, productDefinition: definition });
+  if (!enabled.includes(destination)) {
+    if (definition && !definition.destinations.includes(destination))
+      throw new Error('PRODUCT_DESTINATION_UNSUPPORTED');
+    throw destinationDisabled(destination);
+  }
   const environment =
     options.environment === undefined
       ? loadEnvironment(rootDir, env)
       : environmentSchema.parse(options.environment);
-  const destination = z
-    .enum(['local', 'dinahosting', 'aws'])
-    .parse(options.destination ?? env.WEB_TEMPLATE_DESTINATION ?? 'local');
   let privateDir = resolve(
     options.privateDir ??
       env.WEB_TEMPLATE_PRIVATE_DIR ??
@@ -535,18 +596,12 @@ export function loadLayers(options: LoadOptions = {}) {
   if (deploymentId !== undefined && !deploymentIdSchema.safeParse(deploymentId).success)
     throw new Error('Configuración inválida: deployment.id: identificador inválido');
   const privateFile = options.privateFile ?? env.WEB_TEMPLATE_PRIVATE_CONFIG;
-  const readLayer = (path: string, optional = false): Map => {
-    let value: unknown;
-    if (!options.layerContents || !Object.hasOwn(options.layerContents, path))
-      value = yaml(path, optional);
-    else {
-      const content = options.layerContents[path];
-      if (content === null && optional) return {};
-      if (typeof content !== 'string') throw new Error(`Falta capa obligatoria: ${path}`);
-      value = parse(content, { maxAliasCount: 0 });
-    }
-    assertSafe(value);
-    if (!isMap(value)) throw new Error('Se requiere un mapa YAML');
+  const editableLayer = (path: string, optional = false): Map => {
+    const value = readLayer(path, optional, options.layerContents);
+    const baseLayer = [
+      resolve(rootDir, 'config/base.yaml'),
+      resolve(rootDir, 'product/config/base.yaml'),
+    ].includes(path);
     assertEditableConfiguration(
       value,
       destination,
@@ -554,7 +609,9 @@ export function loadLayers(options: LoadOptions = {}) {
       path.startsWith(resolve(rootDir, 'config/deployments') + sep) ||
         path.startsWith(resolve(rootDir, 'product/config/deployments') + sep) ||
         Boolean(privateFile && path === resolve(privateFile)),
+      baseLayer,
     );
+    if (baseLayer) delete value.destinations;
     return value;
   };
   const runtimeFile = options.runtimeFile ?? env.WEB_TEMPLATE_RUNTIME_CONFIG;
@@ -569,7 +626,7 @@ export function loadLayers(options: LoadOptions = {}) {
         deployment: z
           .object({
             environment: environmentSchema,
-            destination: z.enum(['local', 'dinahosting', 'aws']),
+            destination: destinationSchema,
             id: deploymentIdSchema.optional(),
           })
           .strict(),
@@ -605,9 +662,9 @@ export function loadLayers(options: LoadOptions = {}) {
           : []),
       ] as [string, boolean][])
         if (options.includeMount !== false || !layerPath.includes(`${sep}deployments${sep}`))
-          raw = mergeLayers(raw, readLayer(layerPath, layerOptional));
+          raw = mergeLayers(raw, editableLayer(layerPath, layerOptional));
   if (privateFile && !runtimeFile && !runtimeJSON)
-    raw = mergeLayers(raw, readLayer(resolve(privateFile), Boolean(options.layerContents)));
+    raw = mergeLayers(raw, editableLayer(resolve(privateFile), Boolean(options.layerContents)));
   if (!isMap(raw)) throw new Error('Configuración inválida');
   if (isMap(raw.demo) && raw.demo.enabled === false) raw.demo.signingSecret = 'disabled';
   if (raw.deployment !== undefined && !isMap(raw.deployment))
@@ -711,7 +768,6 @@ export function loadLayers(options: LoadOptions = {}) {
         : {}),
   };
   if (isMap(context.config)) context.config.deployment = raw.deployment;
-  const definition = options.productDefinition ?? loadProductDefinition(rootDir);
   if (definition && isMap(raw.product) && raw.product.configVersion !== definition.configVersion)
     throw new Error('PRODUCT_CONFIG_INCOMPATIBLE');
   return {
@@ -742,8 +798,6 @@ export function loadConfig(options: LoadOptions = {}): Config {
   const definition = loaded.definition;
   if (definition) {
     c.demo.enabled = false;
-    if (!definition.destinations.includes(loaded.destination))
-      throw new Error('PRODUCT_DESTINATION_UNSUPPORTED');
     c.product = validateProduct(c.product, definition);
   } else if (c.product) throw new Error('PRODUCT_DEFINITION_REQUIRED');
   if (c.services.auth.provider === 'none') c.demo.enabled = false;
@@ -834,8 +888,14 @@ export function loadConfig(options: LoadOptions = {}): Config {
 
 /** Compile only public inputs from layers 1–3; mount/private files are deployment inputs. */
 export function loadBuildConfig(options: LoadOptions = {}) {
+  const destination =
+    options.destination ??
+    (options.env ?? process.env).WEB_TEMPLATE_DESTINATION ??
+    loadEnabledDestinations(options)[0];
+  if (destination === undefined) throw destinationDisabled();
   const layers = loadLayers({
     ...options,
+    destination,
     includeMount: false,
     privateFile: undefined,
     catalog: undefined,

@@ -2461,13 +2461,17 @@ test('Dinahosting: test no contiene subida y bloqueo de trabajo o checkout no ac
   await settle(controller);
 });
 test('Dinahosting HTTP: mismas defensas CSRF, body acotado y credenciales nunca recuperables', async (t) => {
-  const { controller } = await controllerFixture(t);
+  const { root, controller } = await controllerFixture(t);
   const local = {
     snapshot: async () => ({}),
     activity: () => ({ busy: false, running: false }),
     close: async () => {},
   };
-  const assistant = createAssistantServer({ controller: local, remoteController: controller });
+  const assistant = createAssistantServer({
+    root,
+    controller: local,
+    remoteController: controller,
+  });
   await new Promise((ok) => assistant.server.listen(0, '127.0.0.1', ok));
   t.after(() => assistant.close());
   const origin = `http://127.0.0.1:${assistant.server.address().port}`;
@@ -2628,13 +2632,17 @@ test('Dinahosting secretos: huella, credenciales, instalación seleccionada y ex
   await assert.rejects(controller.secrets({ target: settings.id }), /huella SSH/);
 });
 test('Dinahosting secretos HTTP: GET protegido, cuerpo limitado, destino fijado y contraseña excluida', async (t) => {
-  const { controller } = await controllerFixture(t);
+  const { root, controller } = await controllerFixture(t);
   const local = {
     snapshot: async () => ({}),
     close: async () => {},
     activity: () => ({ busy: false }),
   };
-  const assistant = createAssistantServer({ controller: local, remoteController: controller });
+  const assistant = createAssistantServer({
+    root,
+    controller: local,
+    remoteController: controller,
+  });
   await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
   t.after(() => assistant.close());
   const url = 'http://127.0.0.1:' + assistant.server.address().port;

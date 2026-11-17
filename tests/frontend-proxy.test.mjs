@@ -5,11 +5,18 @@ import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { resolve } from 'node:path';
 import { createServer as createViteServer, loadConfigFromFile } from 'vite';
-import { loadConfig, runtimeSnapshot } from '../packages/config/dist/index.js';
+import {
+  loadConfig,
+  loadEnabledDestinations,
+  runtimeSnapshot,
+} from '../packages/config/dist/index.js';
 import { configurationFixture } from './config-fixture.mjs';
 import { publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
 
 test('Vite: proxy API en raíz/subcarpeta y Origin canónico solo para el frontend local', async (t) => {
+  const sourceRoot = resolve(import.meta.dirname, '..');
+  if (!loadEnabledDestinations({ rootDir: sourceRoot, env: {} }).includes('local'))
+    return t.skip('Local deshabilitado');
   const root = await configurationFixture(t);
   const previousEnv = process.env;
   process.env = {
@@ -50,7 +57,7 @@ test('Vite: proxy API en raíz/subcarpeta y Origin canónico solo para el fronte
         },
       });
       config.product = loadConfig({
-        rootDir: resolve(import.meta.dirname, '..'),
+        rootDir: sourceRoot,
         environment: 'dev',
         env: {},
       }).product;

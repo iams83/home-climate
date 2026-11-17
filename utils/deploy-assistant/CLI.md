@@ -156,6 +156,10 @@ seguimiento no necesitan desbloqueo. No hay comando para revelar valores.
 ## Comandos
 
 Destino por defecto `local`; usa `--destination local|dinahosting|aws`.
+Los [destinos deshabilitados](../../docs/configuracion.md#destinos-habilitados)
+rechazan operaciones nuevas con `DESTINATION_DISABLED`. En Local y Dinahosting
+puedes consultar `status` y `jobs`. `stop` sigue disponible para el proceso
+Local que inició el asistente.
 `--url http://127.0.0.1:4317` selecciona puerto: solo se acepta HTTP loopback
 127.0.0.1 con puerto explícito, sin ruta, credenciales ni redirecciones. También
 se admite `DEPLOY_ASSISTANT_URL`; `--url` tiene prioridad. En Windows usa

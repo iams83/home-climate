@@ -559,8 +559,8 @@ test('local: sin OAuth no permite acreditar el flujo autenticado', async (t) => 
 });
 
 test('asistente HTTP: Host, Origin y token, acciones cerradas, límite de JSON y assets permitidos', async (t) => {
-  const { controller } = await fixture(t);
-  const assistant = createAssistantServer({ controller });
+  const { root, controller } = await fixture(t);
+  const assistant = createAssistantServer({ root, controller });
   await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
   t.after(() => assistant.close());
   const url = `http://127.0.0.1:${assistant.server.address().port}`;
@@ -888,8 +888,8 @@ test('local: forzar después de un build fallido no compila ni convierte la prep
 });
 
 test('asistente HTTP: forzar arranque conserva Origin/CSRF y rechaza opciones arbitrarias', async (t) => {
-  const { controller } = await fixture(t);
-  const assistant = createAssistantServer({ controller });
+  const { root, controller } = await fixture(t);
+  const assistant = createAssistantServer({ root, controller });
   await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
   t.after(() => assistant.close());
   const url = `http://127.0.0.1:${assistant.server.address().port}`;

@@ -5,7 +5,7 @@ import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-clo
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import * as configApi from '@web-template-project/config';
 import { infrastructureConfig, awsRuntimeConfiguration } from '../infra/dist/config.js';
-import { assertBuildArtifact, assertSourceRevision } from './aws-artifact.mjs';
+import { assertBuildArtifact, assertSourceRevision, awsFrontendPath } from './aws-artifact.mjs';
 import { awsRuntimeRequirements, verifyAwsRuntimeSecrets } from './aws-runtime-secrets.mjs';
 const root = resolve(import.meta.dirname, '..');
 const mode = process.argv[2] ?? 'synth';
@@ -101,7 +101,7 @@ if (mode === 'synth') {
     )
       throw new Error('Identidad del artefacto o imagen AWS inesperada');
     assertSourceRevision(root, metadata.revision);
-    if ((await assertBuildArtifact(artifactDir, metadata)) !== metadata.bundleSha256)
+    if ((await assertBuildArtifact(artifactDir, metadata, root)) !== metadata.bundleSha256)
       throw new Error('El paquete Lambda no coincide con la huella de la imagen AWS');
     const persistent = await outputs('foundation'),
       certificate = await outputs('certificate');
@@ -140,7 +140,7 @@ if (mode === 'synth') {
     });
     const published = await outputs('application');
     if (published.WebBucket !== c.names.web) throw new Error('Bucket de publicación inesperado');
-    const frontend = resolve(artifactDir, 'release/node/apps/frontend/dist');
+    const frontend = resolve(artifactDir, awsFrontendPath);
     const bucket = `s3://${published.WebBucket}`;
     execFileSync(
       'aws',

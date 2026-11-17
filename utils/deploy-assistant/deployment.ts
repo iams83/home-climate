@@ -9,6 +9,7 @@ type GitState = {
   file: string;
   root: string;
   configurationVersion?: number;
+  enabledDestinations?: Destination[];
   branches: string[];
   dirty: boolean;
   changes: { staged: number; unstaged: number; untracked: number };
@@ -32,9 +33,10 @@ export const deploymentContext = () => state;
 export const deploymentError = (destination: Destination) =>
   applicationErrors.get(prefix(destination)) || '';
 function scheduleApplications() {
-  needsApply = true;
-  for (const destination of ['local', 'dinahosting', 'aws'] as Destination[])
+  pendingApplications.clear();
+  for (const destination of state?.enabledDestinations ?? ['local', 'dinahosting', 'aws'])
     pendingApplications.add(destination);
+  needsApply = pendingApplications.size > 0;
 }
 export function deploymentProfile(destination: Destination, env = environment()) {
   const source = unifiedSource();
@@ -239,8 +241,10 @@ export async function refreshDeployment() {
     const next: GitState = await request('state');
     const switched = state && next.branch !== state.branch;
     const sessionChanged = state && next.root === state.root && next.csrf !== state.csrf;
+    const availabilityChanged =
+      state && next.enabledDestinations?.join(',') !== state.enabledDestinations?.join(',');
     state = next;
-    if (switched || sessionChanged) {
+    if (switched || sessionChanged || availabilityChanged) {
       scheduleApplications();
       changed(false);
     }

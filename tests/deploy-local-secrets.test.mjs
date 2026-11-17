@@ -90,10 +90,10 @@ test('secretos locales: límites, formatos inválidos, directorios y proveedor s
 });
 
 test('secretos locales HTTP: token también en lectura, origen, ruta fija y sin contraseña en API', async (t) => {
-  const { store, path } = await fixture(t);
+  const { root, store, path } = await fixture(t);
   const controller = { snapshot: async () => ({}), close: async () => {} };
   const remoteController = { activity: () => ({ busy: false }), close: async () => {} };
-  const app = createAssistantServer({ controller, remoteController, secretStore: store });
+  const app = createAssistantServer({ root, controller, remoteController, secretStore: store });
   await new Promise((done) => app.server.listen(0, '127.0.0.1', done));
   t.after(() => app.close());
   const url = `http://127.0.0.1:${app.server.address().port}`;

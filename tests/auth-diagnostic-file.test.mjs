@@ -16,8 +16,8 @@ test('diagnóstico privado: login espera el registro, solo guarda fase/código y
   const logs = [];
   const reporter = createAuthFailureReporter(home, (line) => logs.push(line));
   const config = loadConfig({
-    rootDir: resolve(import.meta.dirname, '..'),
-    layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
+    rootDir: home,
+    layerContents: configurationLayers(home),
     environment: 'dev',
     env: {},
   });
@@ -72,8 +72,8 @@ test('diagnóstico privado: un fallo inesperado de login también crea el regist
     await rm(home, { recursive: true, force: true });
   });
   const config = loadConfig({
-    rootDir: resolve(import.meta.dirname, '..'),
-    layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
+    rootDir: home,
+    layerContents: configurationLayers(home),
     environment: 'dev',
     env: {},
   });
@@ -126,8 +126,8 @@ test('diagnóstico privado: errores de escritura y de reporter conservan el 503 
     throw new Error('fictional-stderr-failure');
   })('[auth/login] AUTH_SECRET_UNAVAILABLE');
   const config = loadConfig({
-    rootDir: resolve(import.meta.dirname, '..'),
-    layerContents: configurationLayers(resolve(import.meta.dirname, '..')),
+    rootDir: home,
+    layerContents: configurationLayers(home),
     environment: 'dev',
     env: {},
   });

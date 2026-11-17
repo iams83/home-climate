@@ -8,19 +8,19 @@ import {
   loadAwsDeployment,
   publicConfig,
   secretNames,
-  loadProductDefinition,
+  loadEnabledDestinations,
 } from '../packages/config/dist/index.js';
 import { configurationFixture } from './config-fixture.mjs';
-import { publicConfigurationFiles } from '../scripts/release-config.mjs';
+import { configurationFilesFor } from '../scripts/release-config.mjs';
 import { createRuntimeConfiguration } from '../utils/deploy-assistant/runtime-configuration.mjs';
 const sourceRoot = resolve(import.meta.dirname, '..');
 const templateRoot = await configurationFixture({ after });
+await copyFile(resolve(sourceRoot, 'config/base.yaml'), resolve(templateRoot, 'config/base.yaml'));
+const templateDestinations = loadEnabledDestinations({ rootDir: templateRoot, env: {} });
 for (const file of [
-  ...publicConfigurationFiles,
+  ...configurationFilesFor(templateDestinations).filter((file) => file !== 'base.yaml'),
   ...['dev', 'main'].flatMap((environment) =>
-    ['local', 'dinahosting', 'aws'].map(
-      (destination) => `deployments/${environment}/${destination}.yaml`,
-    ),
+    templateDestinations.map((destination) => `deployments/${environment}/${destination}.yaml`),
   ),
 ])
   await copyFile(resolve(sourceRoot, 'config', file), resolve(templateRoot, 'config', file));
@@ -32,11 +32,7 @@ test('perfiles versionados: configuración válida y dominio AWS derivado del pr
   for (const environment of ['dev', 'main']) {
     const options = { rootDir, environment, env: {} };
     const { project } = loadBuildConfig(options);
-    const destinations = loadProductDefinition(rootDir)?.destinations ?? [
-      'local',
-      'dinahosting',
-      'aws',
-    ];
+    const destinations = loadEnabledDestinations(options);
     if (destinations.includes('aws')) {
       const aws = loadAwsDeployment(options);
       assert.equal(
@@ -87,9 +83,10 @@ test('inventario versionado: una referencia HMAC común y Google directo acotado
   assert.deepEqual(
     byName.get('global.demo.signingKey'),
     ['dev', 'main'].flatMap((environment) =>
-      ['local', 'dinahosting', 'aws'].map((destination) => ({ destination, environment })),
+      templateDestinations.map((destination) => ({ destination, environment })),
     ),
   );
+  if (!templateDestinations.includes('aws')) return;
   const main = [{ destination: 'aws', environment: 'main' }];
   const clientIdName = 'aws.main.google.clientId';
   const { raw } = loadAwsDeployment({ rootDir: templateRoot, environment: 'main', env: {} });
@@ -101,24 +98,27 @@ test('inventario versionado: una referencia HMAC común y Google directo acotado
   assert.equal(byName.has('aws.dev.google.clientSecret'), false);
 });
 
-test('guías: las entradas de HMAC de los ejemplos coinciden con los perfiles públicos', async () => {
+test('guías: las entradas de HMAC de los ejemplos coinciden con los perfiles públicos habilitados', async () => {
   const rootDir = resolve(import.meta.dirname, '..');
-  const guide = await readFile(resolve(rootDir, 'docs/desarrollo-local.md'), 'utf8');
-  const example = JSON.parse(guide.match(/```json\s*([\s\S]*?)```/)[1]);
-  const powershell = guide.match(/\$entradas = @\{([\s\S]*?)\n\}/)[1];
-  const local = loadConfig({
-    rootDir: templateRoot,
-    environment: 'dev',
-    destination: 'local',
-    env: {},
-  });
-  for (const name of [
-    ...secretNames(local.services.auth.clientSecret),
-    ...secretNames(local.demo.signingSecret),
-  ]) {
-    assert.ok(Object.hasOwn(example, name), `Falta ${name} en el JSON de entrada`);
-    assert.ok(powershell.includes(`'${name}'`), `Falta ${name} en la entrada PowerShell`);
+  if (templateDestinations.includes('local')) {
+    const guide = await readFile(resolve(rootDir, 'docs/desarrollo-local.md'), 'utf8');
+    const example = JSON.parse(guide.match(/```json\s*([\s\S]*?)```/)[1]);
+    const powershell = guide.match(/\$entradas = @\{([\s\S]*?)\n\}/)[1];
+    const local = loadConfig({
+      rootDir: templateRoot,
+      environment: 'dev',
+      destination: 'local',
+      env: {},
+    });
+    for (const name of [
+      ...secretNames(local.services.auth.clientSecret),
+      ...secretNames(local.demo.signingSecret),
+    ]) {
+      assert.ok(Object.hasOwn(example, name), `Falta ${name} en el JSON de entrada`);
+      assert.ok(powershell.includes(`'${name}'`), `Falta ${name} en la entrada PowerShell`);
+    }
   }
+  if (!templateDestinations.includes('dinahosting')) return;
   const remoteGuide = await readFile(resolve(rootDir, 'docs/dinahosting.md'), 'utf8');
   for (const environment of ['dev', 'main']) {
     const remote = loadConfig({

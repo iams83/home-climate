@@ -6,6 +6,8 @@ Plantilla Node/TypeScript con Hono, Lit/Vite y proveedores configurables de iden
 
 La base de datos y los ficheros son opcionales: selecciona `provider: none` en su bloque de `services`. Una web sin base de datos debe desactivar también el login, que guarda allí sus sesiones. Consulta los [ejemplos de configuración](docs/configuracion.md#recursos-opcionales).
 
+Puedes deshabilitar Local, Dinahosting o AWS para todo el proyecto mediante `destinations.<destino>.enable: false`. [Destinos habilitados](docs/configuracion.md#destinos-habilitados).
+
 La demo incluye un [eco WebSocket](docs/forks.md#transportes-http-sse-y-websocket) con sesión. Escribe un mensaje, pulsa Enviar o Enter y comprueba la respuesta del servidor. Los proyectos derivados mantienen su guía propia en `product/docs/README.md`.
 
 ## Crear un proyecto desde un fork
@@ -57,8 +59,8 @@ Con el servidor encendido: [web](http://localhost:3000), [health](http://localho
 | `npm test`                                       | Compila y prueba aplicación, proveedores y launcher                                |
 | `npm run check`                                  | Comprueba frontera, TypeScript del launcher y suites de aplicación, CDK y paquetes |
 | `npm run config:check`                           | Valida la configuración; requiere build                                            |
-| `npm run release`                                | Genera los paquetes Node/Passenger y Lambda                                        |
-| `npm run aws:synth`                              | Sintetiza los cuatro stacks; no despliega                                          |
+| `npm run release`                                | Genera los paquetes para los destinos habilitados                                  |
+| `npm run aws:synth`                              | Sintetiza los cuatro stacks cuando AWS está habilitado                             |
 | `npm run smoke -- URL proyecto entorno revisión` | Contrasta identidad, health y assets publicados                                    |
 
 La rama `main` selecciona main y las demás seleccionan dev en Local/Dinahosting; AWS publica desde sus ramas dev/main. El [contrato de identidad](docs/deployment/README.md#revisión-que-se-publica) explica CI, revisiones y actualización. **Actualizar** en el launcher publica el checkout actual; incorporar versiones de web-template se hace mediante Git.

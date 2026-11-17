@@ -4,6 +4,8 @@ const { pathToFileURL } = require('node:url');
 const { readFile, stat } = require('node:fs/promises');
 process.env.WEB_TEMPLATE_ROOT ||= __dirname;
 const diagnostics = {
+  DESTINATION_DISABLED:
+    'El destino seleccionado está deshabilitado en la configuración del proyecto.',
   CONFIG_INVALID:
     'Configuración inválida o incompatible con el paquete. Revisa destino, entorno y ruta del runtime.',
   SECRET_KEY_MISSING:
@@ -22,7 +24,6 @@ const diagnostics = {
 };
 module.exports = Promise.resolve()
   .then(async () => {
-    let runtimeKey;
     const [major, minor] = process.versions.node.split('.').map(Number);
     if (major < 22 || (major === 22 && minor < 16)) {
       throw Object.assign(new Error(), { code: 'NODE_UNSUPPORTED' });
@@ -33,7 +34,7 @@ module.exports = Promise.resolve()
     ) {
       throw Object.assign(new Error(), { code: 'PASSENGER_CONFIGURATION_MISSING' });
     }
-    if (process.env.WEB_TEMPLATE_SECRETS_KEY_FILE) {
+    const loadRuntimeKey = async () => {
       try {
         const file = process.env.WEB_TEMPLATE_SECRETS_KEY_FILE;
         const info = await stat(file);
@@ -61,15 +62,15 @@ module.exports = Promise.resolve()
           /[\x00-\x1f\x7f]/.test(key.password)
         )
           throw new Error();
-        runtimeKey = key;
+        return key;
       } catch {
         throw Object.assign(new Error(), { code: 'STARTUP_KEY_INVALID' });
       }
-    }
+    };
     const { startServer } = await import(
       pathToFileURL(join(__dirname, 'apps/backend/dist/server.js')).href
     );
-    return startServer(runtimeKey ? { runtimeKey } : undefined);
+    return startServer(process.env.WEB_TEMPLATE_SECRETS_KEY_FILE ? { loadRuntimeKey } : undefined);
   })
   .catch((error) => {
     const message =

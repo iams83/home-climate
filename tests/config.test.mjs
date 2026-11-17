@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   loadConfig,
   loadBuildConfig,
+  loadEnabledDestinations,
   loadAwsDeployment,
   mergeLayers,
   publicConfig,
@@ -15,6 +16,83 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { configurationFixture } from './config-fixture.mjs';
 const root = await configurationFixture({ after });
+
+test('destinos: habilitados por defecto, ligados a las capas base y sin sustituir el destino de runtime', () => {
+  const options = { rootDir: root, env: {}, environment: 'dev' };
+  const base = resolve(root, 'config/base.yaml');
+  const productBase = resolve(root, 'product/config/base.yaml');
+  const settings = (destinations) =>
+    JSON.stringify({ schemaVersion: 1, project: { name: 'fixture' }, destinations });
+  const onlyAws = {
+    ...options,
+    layerContents: {
+      [base]: settings({ local: { enable: false }, dinahosting: { enable: false } }),
+    },
+  };
+  assert.deepEqual(loadEnabledDestinations(options), ['local', 'dinahosting', 'aws']);
+  assert.deepEqual(loadEnabledDestinations(onlyAws), ['aws']);
+  assert.equal(loadBuildConfig(onlyAws).destination, 'aws');
+  for (const environment of ['dev', 'main'])
+    assert.throws(
+      () =>
+        loadConfig({
+          ...onlyAws,
+          environment,
+          env: { WEB_TEMPLATE_RUNTIME_CONFIGURATION: 'unreadable snapshot' },
+        }),
+      { code: 'DESTINATION_DISABLED' },
+    );
+  assert.throws(() => loadBuildConfig({ ...onlyAws, destination: 'local' }), {
+    code: 'DESTINATION_DISABLED',
+  });
+  const product = {
+    ...onlyAws,
+    productDefinition: { destinations: ['aws', 'local'] },
+    layerContents: {
+      ...onlyAws.layerContents,
+      [productBase]: settings({ local: { enable: true } }),
+    },
+  };
+  assert.deepEqual(loadEnabledDestinations(product), ['local', 'aws']);
+  assert.deepEqual(
+    loadEnabledDestinations({ ...product, productDefinition: { destinations: ['aws'] } }),
+    ['aws'],
+  );
+  const allDisabled = {
+    ...options,
+    layerContents: {
+      [base]: settings(
+        Object.fromEntries(
+          ['local', 'dinahosting', 'aws'].map((name) => [name, { enable: false }]),
+        ),
+      ),
+    },
+  };
+  assert.throws(() => loadBuildConfig(allDisabled), { code: 'DESTINATION_DISABLED' });
+  assert.throws(() => loadAwsDeployment(allDisabled), { code: 'DESTINATION_DISABLED' });
+  assert.throws(
+    () =>
+      loadEnabledDestinations({
+        ...options,
+        layerContents: { [base]: settings({ aws: { enable: 'false' } }) },
+      }),
+    /destinations\.aws\.enable/,
+  );
+  assert.throws(
+    () =>
+      loadConfig({
+        ...options,
+        layerContents: {
+          [resolve(root, 'config/environments/dev.yaml')]: settings({ local: { enable: false } }),
+        },
+      }),
+    /solo se declara en las capas base/,
+  );
+  assert.equal(
+    Object.hasOwn(runtimeSnapshot(loadConfig(options)).configuration, 'destinations'),
+    false,
+  );
+});
 
 test('browser origins are exact, retained in runtime snapshots and private to the backend', () => {
   const load = (additionalOrigins, destination = 'local') =>

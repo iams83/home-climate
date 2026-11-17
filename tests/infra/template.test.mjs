@@ -269,9 +269,20 @@ test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuen
     for (const build of builds) {
       const [checkSource] = JSON.parse(build.Properties.Source.BuildSpec).phases.build.commands;
       assert.match(checkSource, /git rev-parse --verify HEAD.*CODEBUILD_RESOLVED_SOURCE_VERSION/);
+      assert.ok(
+        build.Properties.Environment.EnvironmentVariables.some(
+          (variable) => variable.Name === 'WEB_TEMPLATE_DESTINATION' && variable.Value === 'aws',
+        ),
+      );
     }
     const appBuild = builds.find((r) => r.Properties.Name === `${c.names.stem}-app`);
-    const commands = JSON.parse(appBuild.Properties.Source.BuildSpec).phases.build.commands;
+    const appSpec = JSON.parse(appBuild.Properties.Source.BuildSpec);
+    const commands = appSpec.phases.build.commands;
+    assert.deepEqual(appSpec.artifacts.files, [
+      'release/aws/**/*',
+      'release/frontend/**/*',
+      'build-metadata.json',
+    ]);
     assert.ok(
       commands.indexOf('npm ci --prefix utils/deploy-assistant') > commands.indexOf('npm ci'),
     );
@@ -489,6 +500,30 @@ test('síntesis de la entrada real: templates publicados por su rol y prefijo de
       }
     }
   }
+});
+
+test('entrada CDK: AWS deshabilitado detiene la síntesis en dev y main antes de generar un ensamblado', async (t) => {
+  const fixtureRoot = await configurationFixture(t);
+  const base = resolve(fixtureRoot, 'config/base.yaml');
+  await writeFile(base, (await readFile(base, 'utf8')) + 'destinations:\n  aws: {enable: false}\n');
+  const output = resolve(fixtureRoot, 'assembly');
+  for (const environment of ['dev', 'main']) {
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, [resolve(root, 'infra/dist/entry.js')], {
+          cwd: root,
+          stdio: 'pipe',
+          env: {
+            ...publicEnvironment(),
+            WEB_TEMPLATE_ROOT: fixtureRoot,
+            WEB_TEMPLATE_ENVIRONMENT: environment,
+            CDK_OUTDIR: output,
+          },
+        }),
+      /DESTINATION_DISABLED/,
+    );
+  }
+  await assert.rejects(readFile(resolve(output, 'manifest.json')), { code: 'ENOENT' });
 });
 
 test('entrada CDK: conserva el catálogo seleccionado por archivo en el entorno de Lambda', async (t) => {

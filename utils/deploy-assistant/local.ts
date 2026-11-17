@@ -209,7 +209,7 @@ export async function refreshLocal() {
       selected = data.steps.find((s) => !s.completed)?.id || data.steps[0]?.id || '';
     if (
       changed &&
-      isLocal() &&
+      (isLocal() || document.querySelector('[data-disabled-local-stop]')) &&
       !document.querySelector('[data-deployment-form], [data-runtime-editor]')
     )
       redraw();
@@ -246,7 +246,7 @@ async function post(path: string, body: Record<string, string>) {
   } finally {
     pending = false;
     pendingControl = '';
-    if (isLocal()) redraw();
+    if (isLocal() || document.querySelector('[data-disabled-local-stop]')) redraw();
   }
 }
 const sequence = createPlanRunner({

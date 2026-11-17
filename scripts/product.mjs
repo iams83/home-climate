@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import ts from 'typescript';
+import { publicConfigurationFiles } from './release-config.mjs';
 
 export const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 export function metadata(directory) {
@@ -271,7 +272,11 @@ export async function initializeProduct(name, directory = root) {
     { flag: 'wx' },
   );
 }
-export async function packageProduct(directory, output) {
+export async function packageProduct(
+  directory,
+  output,
+  configurationFiles = publicConfigurationFiles,
+) {
   const info = metadata(directory);
   await writeFile(
     resolve(output, 'APPLICATION'),
@@ -285,12 +290,7 @@ export async function packageProduct(directory, output) {
       resolve(directory, '.generated/product', file),
       resolve(output, '_product', file),
     );
-  const allowed = [
-    'base.yaml',
-    ...['dev', 'main'].map((env) => `environments/${env}.yaml`),
-    ...['local', 'dinahosting', 'aws'].map((dest) => `destinations/${dest}.yaml`),
-  ];
-  for (const file of allowed) {
+  for (const file of configurationFiles) {
     const source = resolve(directory, 'product/config', file);
     const parts = ['product', 'config', ...file.split('/')];
     for (let i = 0; i < parts.length; i++) {

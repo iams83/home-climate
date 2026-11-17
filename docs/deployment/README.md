@@ -12,6 +12,8 @@ Los pasos de aprovisionamiento y aceptación de base de datos, ficheros y login 
 
 Los checklists describen instalación, actualización y aceptación. Los contratos y detalles de proveedores permanecen en [configuración](../configuracion.md), [desarrollo local](../desarrollo-local.md), [Dinahosting](../dinahosting.md) y [AWS](../aws.md). [Estado](../estado.md) recoge las publicaciones de AWS y las comprobaciones de aceptación pendientes por destino.
 
+Para excluir un destino de los próximos arranques y publicaciones, usa `destinations.<destino>.enable: false` en la base versionada. Una instalación ya publicada se retira por separado con su checklist. En AWS, suspende o retira el pipeline existente si también quieres detener sus ejecuciones automáticas. [Destinos habilitados](../configuracion.md#destinos-habilitados).
+
 ## Revisión que se publica
 
 En el launcher, instalación y actualización de Local/Dinahosting comienzan comprobando Git. Un checkout con cambios preparados, sin preparar o archivos no versionados no ignorados exige confirmar que la versión podría no ser trazable. Cancelar detiene el avance y una edición posterior invalida la confirmación. Saltar el paso conserva la comprobación local y su aviso.

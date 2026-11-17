@@ -19,12 +19,18 @@ import { publicConfigurationFiles } from '../../scripts/release-config.mjs';
 import {
   loadBuildConfig,
   loadConfig,
+  loadEnabledDestinations,
   loadLayers,
   loadProductMetadata,
   runtimeSnapshot,
 } from '../../packages/config/dist/index.js';
+const enabled = loadEnabledDestinations({ rootDir: root, env: {} });
+const artifacts = [
+  ...(enabled.some((destination) => destination !== 'aws') ? ['node'] : []),
+  ...(enabled.includes('aws') ? ['aws'] : []),
+];
 test('artefacto sin node_modules/privados; AWS solo API', async () => {
-  for (const kind of ['node', 'aws']) {
+  for (const kind of artifacts) {
     const output = resolve(root, 'release', kind);
     const manifest = JSON.parse(await readFile(resolve(output, 'package.json'), 'utf8'));
     const environment = (await readFile(resolve(output, 'ENVIRONMENT'), 'utf8')).trim();
@@ -44,16 +50,19 @@ test('artefacto sin node_modules/privados; AWS solo API', async () => {
       if (entry.isFile()) assert.ok(allowed.has(resolve(entry.parentPath, entry.name)), entry.name);
     }
   }
+  if (!enabled.includes('aws')) return;
   assert.ok(!(await readdir(resolve(root, 'release/aws'))).includes('apps'));
-  const { name: project } = JSON.parse(await readFile(resolve(release, 'package.json'), 'utf8'));
-  const environment = (await readFile(resolve(release, 'ENVIRONMENT'), 'utf8')).trim();
-  const revision = (await readFile(resolve(release, 'REVISION'), 'utf8')).trim();
+  const aws = resolve(root, 'release/aws');
+  const { name: project } = JSON.parse(await readFile(resolve(aws, 'package.json'), 'utf8'));
+  const environment = (await readFile(resolve(aws, 'ENVIRONMENT'), 'utf8')).trim();
+  const revision = (await readFile(resolve(aws, 'REVISION'), 'utf8')).trim();
   assert.match(
     await assertBuildArtifact(root, { project, environment, revision }),
     /^[a-f0-9]{64}$/,
   );
 });
-test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 404 JSON', async () => {
+test('Passenger simulado: bundle arranca fuera del cwd, raíz/subcarpeta y API 404 JSON', async (t) => {
+  if (!enabled.includes('dinahosting')) return t.skip('Dinahosting deshabilitado');
   const environment = (await readFile(resolve(release, 'ENVIRONMENT'), 'utf8')).trim();
   const { name: project } = JSON.parse(await readFile(resolve(release, 'package.json'), 'utf8'));
   const revision = await readFile(resolve(release, 'REVISION'), 'utf8');

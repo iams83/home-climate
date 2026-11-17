@@ -136,6 +136,8 @@ La definición valida `public` y `server`; sus campos desconocidos deben rechaza
 
 Las capas del producto se intercalan después de las de plantilla en cada nivel. El launcher muestra ambas, valida los borradores, recoge los alias para el sobre selectivo y exporta la misma configuración que consume el runtime. La definición CJS permite validación síncrona y se recarga al editarla; no importes backend o infraestructura desde ella. Escribe esquemas sin efectos laterales ni acceso a variables privadas.
 
+Elige los destinos que usará el fork mediante `destinations.<destino>.enable` en `product/config/base.yaml`. La definición CJS sigue declarando los destinos que soporta su código. [Destinos habilitados](configuracion.md#destinos-habilitados).
+
 `npm run check:boundaries` rechaza imports del producto hacia archivos internos, imports de servidor desde frontend y modificaciones del núcleo respecto a la revisión incorporada. El código del producto es código de confianza; esta comprobación no es un sandbox.
 
 ## Actualizar web-template

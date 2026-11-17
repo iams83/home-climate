@@ -1,6 +1,8 @@
 # Contrato e identidad comunes a todos los entornos y destinos.
 # Los proveedores y sus parámetros se eligen en destinations/.
 schemaVersion: 1
+# Cada destino está habilitado por defecto. Para deshabilitarlo en dev y main,
+# declara aquí o en product/config/base.yaml: destinations.<destino>.enable: false.
 project:
   name: web-template
 app:

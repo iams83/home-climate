@@ -17,7 +17,11 @@ import { createDinahostingController } from './dinahosting-runtime.mjs';
 import { createLocalSecretStore, secretFileReference } from './local-secrets.mjs';
 import { createRuntimeConfiguration } from './runtime-configuration.mjs';
 import { parseSftpUri } from './sftp-uri.mjs';
-import { runtimeSnapshot, collectSecretReferences } from './configuration-library.mjs';
+import {
+  runtimeSnapshot,
+  collectSecretReferences,
+  loadEnabledDestinations,
+} from './configuration-library.mjs';
 import { checkAwsPipeline } from './aws-pipeline.mjs';
 import { stringify } from 'yaml';
 import { validateEnvelope } from './local-secrets.mjs';
@@ -104,6 +108,15 @@ function checkRuntimeReferences(value, path = '') {
 }
 export function createAssistantServer(options = {}) {
   const root = options.root || resolve(import.meta.dirname, '../..');
+  const enabledDestinations = () => loadEnabledDestinations({ rootDir: root, env: {} });
+  const requireDestination = (destination) => {
+    if (!['local', 'dinahosting', 'aws'].includes(destination))
+      throw new LocalError('Destino no disponible.', 400);
+    if (!enabledDestinations().includes(destination))
+      throw Object.assign(new LocalError(`Destino deshabilitado: ${destination}.`), {
+        code: 'DESTINATION_DISABLED',
+      });
+  };
   let awsReview, platform;
   const awsReviews = new Map();
   const awsGitConsents = new Map();
@@ -327,6 +340,7 @@ export function createAssistantServer(options = {}) {
             csrf,
             root,
             configurationVersion: 7,
+            enabledDestinations: enabledDestinations(),
             file: resolve(root, '.local/local/secrets.enc.json'),
           });
           return;
@@ -348,6 +362,7 @@ export function createAssistantServer(options = {}) {
         if (request.method === 'GET' && path === '/api/dinahosting/secrets') {
           if (!equals(request.headers['x-csrf-token'] || '', csrf))
             throw new LocalError('Solicitud no autorizada.', 403);
+          requireDestination('dinahosting');
           const query = new URL(request.url, origin).searchParams;
           if (
             [...query.keys()].some((key) => key !== 'target') ||
@@ -358,16 +373,25 @@ export function createAssistantServer(options = {}) {
           return;
         }
         if (request.method === 'GET' && path === '/api/local/state') {
-          json(200, { ...(await controller.snapshot()), csrf });
+          json(200, {
+            ...(await controller.snapshot()),
+            csrf,
+            enabled: enabledDestinations().includes('local'),
+          });
           return;
         }
         if (request.method === 'GET' && path === '/api/dinahosting/state') {
-          json(200, { ...(await remote.snapshot()), csrf });
+          json(200, {
+            ...(await remote.snapshot()),
+            csrf,
+            enabled: enabledDestinations().includes('dinahosting'),
+          });
           return;
         }
         if (request.method === 'GET' && path === '/api/aws/platform/state') {
           if (!equals(request.headers['x-csrf-token'] || '', csrf))
             throw new LocalError('Solicitud no autorizada.', 403);
+          requireDestination('aws');
           const query = new URL(request.url, origin).searchParams;
           if (
             [...query.keys()].some((key) => key !== 'context') ||
@@ -404,6 +428,15 @@ export function createAssistantServer(options = {}) {
                   ? 24 * 1024
                   : 4096,
         );
+        // The local secrets endpoint belongs to the shared store. Stopping the
+        // owned process is still available after disabling its destination.
+        const destinationRoute = path.match(/^\/api\/(local|dinahosting|aws)\//)?.[1];
+        if (
+          destinationRoute &&
+          path !== '/api/local/secrets' &&
+          !(path === '/api/local/control' && body.action === 'stop')
+        )
+          requireDestination(destinationRoute);
         if (path === '/api/deployment/tokens') {
           const allowed = {
             create: ['action', 'expiresAt', 'reference', 'version'],
@@ -581,6 +614,8 @@ export function createAssistantServer(options = {}) {
           const state = await git.check(body.context);
           if (!['local', 'dinahosting', 'aws'].includes(body.destination))
             throw new LocalError('Destino no disponible.', 400);
+          if (path !== '/api/configuration/secrets' || body.destination !== 'local')
+            requireDestination(body.destination);
           let result;
           if (path === '/api/configuration/runtime-template') {
             let connection;
@@ -828,6 +863,7 @@ export function createAssistantServer(options = {}) {
           json(200, await deploymentStore.save(body));
         } else if (path === '/api/deployment/profile') {
           fields(body, ['destination', 'context', 'renew', ...profileFields]);
+          requireDestination(body.destination);
           const state = await git.check(body.context);
           const profile = validateProfile(body);
           const previous = runtimeConfiguration.profile(body.destination, state.environment);
@@ -906,6 +942,7 @@ export function createAssistantServer(options = {}) {
           }
         } else if (path === '/api/deployment/runtime-key') {
           fields(body, ['context', 'password']);
+          requireDestination('local');
           const state = await git.check(body.context);
           validateProfile({ 'secrets.password': body.password });
           controller.setSecretPassword(state.environment, body.password);
@@ -986,7 +1023,8 @@ export function createAssistantServer(options = {}) {
         ...(error instanceof LocalError && error.operationStarted === false
           ? { operationStarted: false }
           : {}),
-        ...(error instanceof LocalError && error.code === 'SFTP_ACCESS_NOT_APPLIED'
+        ...(error instanceof LocalError &&
+        ['DESTINATION_DISABLED', 'SFTP_ACCESS_NOT_APPLIED'].includes(error.code)
           ? { code: error.code }
           : {}),
         ...(error instanceof LocalError && error.code === 'GIT_CONFIRMATION_REQUIRED'

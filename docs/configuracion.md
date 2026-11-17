@@ -54,7 +54,7 @@ En AWS, el editor comprueba además las restricciones de despliegue compartidas 
 
 Para Secrets Manager, el editor y CDK rechazan un `services.secrets.secretId` ajeno al secreto `<proyecto>-<entorno>-secrets` que crea foundation y autoriza IAM. Utiliza `${resources.secrets.application}`; también se admite el nombre propio o su ARN completo en la cuenta/región configuradas. Esta comprobación funciona sin catálogo real y no consulta valores secretos. Reutilizar un secreto externo requiere adaptar infraestructura y permisos; cambiar solo `secretId` no basta.
 
-El empaquetado copia exclusivamente `base.yaml`, los dos entornos y los tres destinos de plantilla, y los seis equivalentes del producto inicializado. Omite montajes, YAML privados, catálogos y cualquier entrada adicional; rechaza enlaces en las rutas permitidas. La imagen Lambda usa el paquete público ya verificado como contexto Docker. Las entradas del producto se compilan y transportan explícitamente en `_product`, con el modo/API registrado en `APPLICATION`. Mantén las capas públicas sin valores secretos.
+El empaquetado copia exclusivamente `base.yaml`, los dos entornos y los perfiles de los destinos habilitados de la plantilla y del producto inicializado. Omite montajes, YAML privados, catálogos y cualquier entrada adicional; rechaza enlaces en las rutas permitidas. La imagen Lambda usa el paquete público ya verificado como contexto Docker. Las entradas del producto se compilan y transportan explícitamente en `_product`, con el modo/API registrado en `APPLICATION`. Mantén las capas públicas sin valores secretos.
 
 CDK entrega a Lambda la configuración compuesta con referencias mediante `WEB_TEMPLATE_RUNTIME_CONFIGURATION`, junto al catálogo `WEB_TEMPLATE_RESOURCES`. La imagen omite montaje y valores secretos. Un YAML privado seleccionado al ejecutar CDK participa en esa composición y debe contener referencias. CodePipeline usa las capas versionadas. El launcher puede preparar sus entradas en [Secrets Manager](aws.md#runtime-y-fuente-de-secretos), que resuelve los valores en ejecución.
 
@@ -70,6 +70,22 @@ Ubicación y consumidores:
 El desbloqueo y la generación del runtime están en la [guía del asistente](../utils/deploy-assistant/README.md#secretos-del-runtime). Las claves de apertura de generaciones se guardan cifradas en el almacén unificado; la contraseña de ese mismo almacén permanece en memoria, fuera de su contenido.
 
 Las opciones explícitas de `loadConfig/loadLayers` prevalecen sobre las variables de entorno; las pruebas las utilizan para aislar perfiles.
+
+## Destinos habilitados
+
+Local (`local`), Dinahosting (`dinahosting`) y AWS (`aws`) están habilitados de forma predeterminada. Edita `config/base.yaml` en la plantilla o `product/config/base.yaml` en un fork. Por ejemplo, para excluir AWS en ambos entornos:
+
+```yaml
+destinations:
+  aws:
+    enable: false
+```
+
+El valor es booleano y solo se declara en las capas base versionadas. La base del producto prevalece para cada destino. La definición del producto debe admitir también el destino. Para volver a habilitarlo, declara `enable: true` o retira el ajuste si la capa inferior ya lo habilita.
+
+El asistente oculta los destinos deshabilitados, omite sus perfiles del inventario de referencias a secretos y rechaza nuevas operaciones de despliegue para ellos. El almacén unificado sigue disponible, incluso con los tres destinos deshabilitados. Los comandos que requieren un destino devuelven `DESTINATION_DISABLED` cuando se selecciona uno deshabilitado. El build genérico sin selección usa el primero habilitado en el orden Local, Dinahosting, AWS. El arranque sin selección conserva Local como destino predeterminado y falla si está deshabilitado.
+
+`npm run release` genera `release/node` cuando está habilitado Local o Dinahosting, y `release/aws` junto a `release/frontend` cuando está habilitado AWS. El build y el empaquetado requieren al menos un destino habilitado. Los paquetes contienen la política de su revisión. Para detener o retirar una instalación existente, sigue el [checklist de su destino](deployment/README.md).
 
 ## Variables de proceso
 

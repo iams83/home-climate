@@ -763,6 +763,77 @@ test('arranque: enumera las capas de los tres destinos sin configuración de des
   assert.deepEqual((await remote.snapshot()).targets, []);
 });
 
+test('destinos deshabilitados: la API bloquea operaciones y conserva el inventario común y el apagado', async (t) => {
+  const root = await fixture(t);
+  const base = resolve(root, 'config/base.yaml');
+  const original = await readFile(base, 'utf8');
+  const activity = () => ({ busy: false, running: false });
+  const calls = [];
+  const assistant = createAssistantServer({
+    root,
+    controller: {
+      activity,
+      snapshot: async () => ({ history: [{ id: 'prior-job' }] }),
+      launch: (step) => {
+        calls.push(step);
+        return 'stop-job';
+      },
+      close: async () => {},
+    },
+    gitManager: { state: async () => state, check: async () => state, idle: () => {} },
+  });
+  await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
+  t.after(() => assistant.close());
+  const origin = `http://127.0.0.1:${assistant.server.address().port}`;
+  const get = async (path) => (await fetch(origin + path)).json();
+  const prior = await get('/api/deployment/state');
+  assert.deepEqual(prior.enabledDestinations, ['local', 'dinahosting', 'aws']);
+  const post = async (path, body) => {
+    const response = await fetch(origin + path, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': prior.csrf },
+      body: JSON.stringify({ ...body }),
+    });
+    return [response.status, await response.json()];
+  };
+  await writeFile(
+    base,
+    original + 'destinations:\n  local: {enable: false}\n  dinahosting: {enable: false}\n',
+  );
+  assert.deepEqual((await get('/api/deployment/state')).enabledDestinations, ['aws']);
+  for (const [path, body] of [
+    ['/api/local/control', { action: 'start' }],
+    ['/api/dinahosting/run', { step: 'upload' }],
+    ['/api/configuration/runtime-template', { destination: 'local', context: state.context }],
+    ['/api/deployment/profile', { destination: 'dinahosting', context: state.context }],
+  ]) {
+    const [status, result] = await post(path, body);
+    assert.equal(status, 409, path);
+    assert.equal(result.code, 'DESTINATION_DISABLED');
+  }
+  const [status, inventory] = await post('/api/configuration/secrets', {
+    destination: 'local',
+    context: state.context,
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(
+    inventory.references.find((reference) => reference.name === 'global.demo.signingKey')?.usages,
+    ['dev', 'main'].map((environment) => ({ destination: 'aws', environment })),
+  );
+  const local = await get('/api/local/state');
+  assert.equal(local.enabled, false);
+  assert.equal(local.history[0].id, 'prior-job');
+  assert.deepEqual(await post('/api/local/control', { action: 'stop' }), [
+    202,
+    { job: 'stop-job' },
+  ]);
+  assert.deepEqual(calls, ['stop']);
+  await writeFile(base, original + 'destinations:\n  aws: {enable: false}\n');
+  const [awsStatus, awsError] = await post('/api/aws/check', {});
+  assert.equal(awsStatus, 409);
+  assert.equal(awsError.code, 'DESTINATION_DISABLED');
+});
+
 test('Fuente: conserva variables de las capas y borradores, sin campos calculados ni catálogo tentativo', async (t) => {
   const root = await fixture(t);
   const editor = createRuntimeConfiguration({ root });

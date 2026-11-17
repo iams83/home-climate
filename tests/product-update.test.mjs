@@ -2,13 +2,17 @@ import { documentKey } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { resolve, dirname, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { configurationFixture } from './config-fixture.mjs';
 import { initializeProduct, publicFiles } from '../scripts/product.mjs';
-import { assertBuildArtifact, assertSourceRevision } from '../scripts/aws-artifact.mjs';
+import {
+  assertBuildArtifact,
+  assertSourceRevision,
+  awsFrontendPath,
+} from '../scripts/aws-artifact.mjs';
 import { publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
 import { doubles } from './helpers.mjs';
 test(
@@ -181,7 +185,7 @@ test(
     await writeFile(unexpected, 'fixture');
     await assert.rejects(assertBuildArtifact(root, expected), /ruta no permitida/);
     await rm(unexpected);
-    const entry = resolve(root, 'release/node/apps/frontend/dist/index.html');
+    const entry = resolve(root, awsFrontendPath, 'index.html');
     const originalEntry = await readFile(entry, 'utf8');
     await writeFile(
       entry,
@@ -284,5 +288,34 @@ test(
       },
     });
     assert.deepEqual(await hashes(), before);
+    const productBase = resolve(root, 'product/config/base.yaml');
+    const base = await readFile(productBase, 'utf8');
+    for (const only of ['aws', 'local', 'dinahosting']) {
+      await writeFile(
+        productBase,
+        base +
+          'destinations:\n' +
+          ['local', 'dinahosting', 'aws']
+            .filter((name) => name !== only)
+            .map((name) => `  ${name}: { enable: false }\n`)
+            .join(''),
+      );
+      // The previous build deliberately left both packages. Repack with the
+      // active destination and check that stale output is removed.
+      execFileSync(process.execPath, ['scripts/release.mjs'], { ...options, env });
+      const node = resolve(root, 'release/node');
+      const aws = resolve(root, 'release/aws');
+      if (only === 'aws') {
+        await assert.rejects(access(node), { code: 'ENOENT' });
+        assert.match(await assertBuildArtifact(root, expected), /^[a-f0-9]{64}$/);
+        await assert.rejects(access(resolve(aws, 'config/destinations/local.yaml')), {
+          code: 'ENOENT',
+        });
+      } else {
+        await access(resolve(node, `config/destinations/${only}.yaml`));
+        await assert.rejects(access(aws), { code: 'ENOENT' });
+        await assert.rejects(access(resolve(root, awsFrontendPath)), { code: 'ENOENT' });
+      }
+    }
   },
 );

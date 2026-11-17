@@ -3,15 +3,16 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { assertFrontendIdentity, frontendAssets } from './smoke.mjs';
-import { publicConfigurationFiles } from './release-config.mjs';
+import { configurationFilesFor } from './release-config.mjs';
+import { loadEnabledDestinations } from '../packages/config/dist/index.js';
+export const awsFrontendPath = 'release/frontend';
 
-const baseFiles = [
+const requiredBundleFiles = [
   'APPLICATION',
   'ENVIRONMENT',
   'REVISION',
   'index.mjs',
   'package.json',
-  ...publicConfigurationFiles.map((path) => `config/${path}`),
   ...[
     'swagger-ui.css',
     'swagger-ui-bundle.js',
@@ -20,14 +21,8 @@ const baseFiles = [
     'NOTICE',
   ].map((name) => `swagger-ui/${name}`),
 ];
-const productFiles = [
-  '_product/backend.cjs',
-  '_product/definition.cjs',
-  ...publicConfigurationFiles.map((path) => `product/config/${path}`),
-];
-
 async function verifyFrontend(root, expected) {
-  const directory = resolve(await realpath(root), 'release/node/apps/frontend/dist');
+  const directory = resolve(await realpath(root), awsFrontendPath);
   const index = resolve(directory, 'index.html');
   if ((await realpath(index)) !== index) throw new Error('Ruta del frontend enlazada');
   const html = await readFile(index, 'utf8');
@@ -63,7 +58,16 @@ export function assertSourceRevision(root, revision) {
   if (head !== revision) throw new Error('HEAD no coincide con la revisión de origen AWS');
 }
 
-export async function assertBuildArtifact(root, expected) {
+export async function assertBuildArtifact(root, expected, sourceRoot = root) {
+  const enabled = loadEnabledDestinations({ rootDir: sourceRoot });
+  if (!enabled.includes('aws')) throw new Error('DESTINATION_DISABLED: AWS deshabilitado.');
+  const filesFor = configurationFilesFor(enabled);
+  const baseFiles = [...requiredBundleFiles, ...filesFor.map((path) => `config/${path}`)];
+  const productFiles = [
+    '_product/backend.cjs',
+    '_product/definition.cjs',
+    ...filesFor.map((path) => `product/config/${path}`),
+  ];
   const directory = resolve(root, 'release/aws');
   for (const path of [resolve(root, 'release'), directory])
     if (!(await lstat(path)).isDirectory()) throw new Error('Ruta del paquete Lambda inválida');

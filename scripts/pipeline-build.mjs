@@ -2,6 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { assertBuildArtifact, assertSourceRevision } from './aws-artifact.mjs';
+import { loadEnabledDestinations } from '../packages/config/dist/index.js';
+if (!loadEnabledDestinations().includes('aws'))
+  throw new Error('DESTINATION_DISABLED: AWS deshabilitado.');
 const mode = process.argv[2],
   project = process.env.PROJECT_NAME,
   environment = process.env.WEB_TEMPLATE_ENVIRONMENT,

@@ -6,14 +6,19 @@ import { readFile } from 'node:fs/promises';
 import {
   loadConfig,
   loadBuildConfig,
+  loadEnabledDestinations,
   loadProductDefinition,
   runtimeSnapshot,
 } from '../../packages/config/dist/index.js';
 const definition = loadProductDefinition(resolve(import.meta.dirname, '../..'));
 const unsupported = definition && !definition.destinations.includes('aws');
+const awsEnabled = loadEnabledDestinations({
+  rootDir: resolve(import.meta.dirname, '../..'),
+  env: {},
+}).includes('aws');
 test(
   'bundle Lambda responde HTTP API v2, API JSON y sin frontend (sin AWS real)',
-  { skip: unsupported ? 'El producto declara destinos exclusivamente Node' : false },
+  { skip: !awsEnabled },
   async () => {
     const root = resolve(import.meta.dirname, '../..');
     const environment = (await readFile(resolve(root, 'release/aws/ENVIRONMENT'), 'utf8')).trim();
@@ -122,7 +127,7 @@ test(
 
 test(
   'bundle Lambda: arranca sin base de datos, ficheros ni Cognito y sin sus entradas de catálogo',
-  { skip: unsupported ? 'El producto declara destinos exclusivamente Node' : false },
+  { skip: !awsEnabled },
   async () => {
     const root = resolve(import.meta.dirname, '../..');
     const environment = (await readFile(resolve(root, 'release/aws/ENVIRONMENT'), 'utf8')).trim();

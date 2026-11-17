@@ -14,6 +14,7 @@ async function startupStage<T>(code: string, action: () => T | Promise<T>): Prom
   try {
     return await action();
   } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === 'DESTINATION_DISABLED') throw cause;
     const occupied =
       code === 'LISTEN_FAILED' && (cause as NodeJS.ErrnoException)?.code === 'EADDRINUSE';
     throw Object.assign(new Error('Fallo de arranque', { cause }), {
@@ -22,20 +23,16 @@ async function startupStage<T>(code: string, action: () => T | Promise<T>): Prom
   }
 }
 export async function startServer(
-  options: { runtimeKey?: { keyEnv: string; password: string } } = {},
+  options: { loadRuntimeKey?: () => Promise<{ keyEnv: string; password: string }> } = {},
 ) {
   let config = await startupStage('CONFIG_INVALID', () => loadConfig());
+  const runtimeKey = await options.loadRuntimeKey?.();
   const source = config.services.secrets;
-  if (
-    options.runtimeKey &&
-    (source.provider !== 'file' || source.keyEnv !== options.runtimeKey.keyEnv)
-  )
+  if (runtimeKey && (source.provider !== 'file' || source.keyEnv !== runtimeKey.keyEnv))
     throw Object.assign(new Error('La clave no corresponde al proveedor configurado'), {
       code: 'STARTUP_KEY_INVALID',
     });
-  const keyEnvironment = options.runtimeKey
-    ? { [options.runtimeKey.keyEnv]: options.runtimeKey.password }
-    : process.env;
+  const keyEnvironment = runtimeKey ? { [runtimeKey.keyEnv]: runtimeKey.password } : process.env;
   const secrets =
     source.provider === 'file'
       ? new FileSecrets(source.file, source.keyEnv, keyEnvironment)
