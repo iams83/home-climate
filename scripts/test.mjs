@@ -40,10 +40,12 @@ export function testFiles(root, suite) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = resolve(import.meta.dirname, '..');
-  const result = spawnSync(process.execPath, ['--test', ...testFiles(root, process.argv[2])], {
-    cwd: root,
-    stdio: 'inherit',
-  });
+  // Suites build temporary forks and start subprocesses; bound their combined resource use.
+  const result = spawnSync(
+    process.execPath,
+    ['--test', '--test-concurrency=4', ...testFiles(root, process.argv[2])],
+    { cwd: root, stdio: 'inherit' },
+  );
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
 }

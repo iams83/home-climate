@@ -16,6 +16,11 @@ El snapshot vigente contiene `deployment` y `configuration`; las referencias usa
 
 ## Verificación
 
+El runner de las suites limita la concurrencia a cuatro archivos. Las pruebas
+que compilan forks temporales comparten recursos con las demás; el límite evita
+que la carga agote su plazo de ejecución, sin ampliar los timeouts ni omitir
+pruebas. Se aplica también a `npm run check` y a la revisión AWS del launcher.
+
 Las pruebas de interfaz cubren el acceso directo a las vistas por destino desde el panel de despliegues.
 
 La cobertura de destinos habilitados incluye la precedencia del fork, el rechazo de operaciones directas en el asistente, el inventario común y el estado vacío. La prueba de empaquetado ejecutó cada destino como único habilitado y comprobó la retirada de artefactos obsoletos. La entrada CDK rechaza AWS deshabilitado en dev y main antes de generar un ensamblado. Queda verificar una publicación con el nuevo artefacto de frontend en AWS.
