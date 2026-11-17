@@ -10,7 +10,7 @@ services:
     table: ${resources.database.table}
   auth:
     provider: google
-    clientId: 721026182938-r7s62j9jl6fnv42v1u03bo58in155c3i.apps.googleusercontent.com
+    clientId: 721026182938-aa1u4fv0n7f6honu4q9pj1es5lfp0bd9.apps.googleusercontent.com
     clientSecret: ${secret.aws.main.google.clientSecret}
 infrastructure:
   aws:
