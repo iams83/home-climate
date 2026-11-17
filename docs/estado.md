@@ -21,6 +21,13 @@ que compilan forks temporales comparten recursos con las demás; el límite evit
 que la carga agote su plazo de ejecución, sin ampliar los timeouts ni omitir
 pruebas. Se aplica también a `npm run check` y a la revisión AWS del launcher.
 
+La prueba de actualización del fork reconcilia el lockfile con
+`npm install --prefer-offline --ignore-scripts --no-audit --no-fund`.
+`npm ci` puede almacenar los tarballs sin los metadatos que necesita esa
+reconciliación: una caché temporal aislada reprodujo `ENOTCACHED` en offline y
+completó la instalación permitiendo consultar el registro. No se exige una caché
+preparada para ejecutar la prueba en CodeBuild.
+
 Las pruebas de interfaz cubren el acceso directo a las vistas por destino desde el panel de despliegues.
 
 La cobertura de destinos habilitados incluye la precedencia del fork, el rechazo de operaciones directas en el asistente, el inventario común y el estado vacío. La prueba de empaquetado ejecutó cada destino como único habilitado y comprobó la retirada de artefactos obsoletos. La entrada CDK rechaza AWS deshabilitado en dev y main antes de generar un ensamblado. Queda verificar una publicación con el nuevo artefacto de frontend en AWS.

@@ -158,7 +158,12 @@ test(
       resolve(root, 'package-lock.json'),
       git('show', 'template:package-lock.json') + '\n',
     );
-    execFileSync(process.execPath, [npmCli, 'install', '--offline', '--ignore-scripts'], options);
+    // npm ci caches locked tarballs, but lock reconciliation can still need registry metadata.
+    execFileSync(
+      process.execPath,
+      [npmCli, 'install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund'],
+      options,
+    );
     const template = JSON.parse(await readFile(resolve(root, 'product/template.json'), 'utf8'));
     template.acceptedRevision = git('rev-parse', 'template');
     await writeFile(resolve(root, 'product/template.json'), JSON.stringify(template, null, 2));
