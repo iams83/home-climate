@@ -327,6 +327,8 @@ export function createApp(
         });
         if (!t?.expiresAt || t.expiresAt <= Date.now() / 1000)
           throw new HttpError(400, 'EXPIRED_OAUTH_STATE');
+        if (!c.req.query('code') && !c.req.query('error'))
+          throw new AuthProviderError('AUTH_CALLBACK_CODE_MISSING');
         let identity: Identity;
         try {
           identity = identitySchema.parse(
@@ -338,7 +340,7 @@ export function createApp(
           );
         } catch (error) {
           if (error instanceof AuthProviderError) throw error;
-          throw new HttpError(400, 'INVALID_OIDC_CALLBACK');
+          throw AuthProviderError.fromCallback(error);
         }
         const previous = c.get('sessionKey');
         if (previous) await services.repository.delete(previous);
@@ -487,6 +489,8 @@ export function createApp(
         if (c.req.method === 'GET' && c.req.path === `${api}/auth/login`)
           c.header('X-Auth-Diagnostics', 'reporter-failed');
       }
+      if (authFailure.invalidCallback)
+        return c.json({ error: { code: 'INVALID_OIDC_CALLBACK' } }, 400);
     }
     return c.json({ error: { code: 'PROVIDER_UNAVAILABLE' } }, 503);
   });

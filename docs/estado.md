@@ -75,6 +75,10 @@ El mismo día se aprovisionó `web-template-dev-platform` reutilizando la conexi
 
 En `main`, la ejecución `559a443e-a5a8-4708-9dae-369f9e890368` dejó servida la revisión `4ff3ff2` y falló en `Publish / DeployAndSmoke`. Hello devolvió HTTP 200, health devolvió 503 con `secrets` y `auth` en `ERROR`, y el inicio de sesión devolvió 503. El simulador IAM permitió `GetSecretValue` al rol de runtime sobre `web-template-main-secrets`. Los metadatos mostraron que `AWSCURRENT` seguía siendo una versión del 15 de noviembre, anterior al cambio de nombres. Queda preparar `aws.main.google.clientSecret` y `global.demo.signingKey` por el canal privado y verificar health y login.
 
+El 17 de noviembre, `main` sirvió la revisión `9826ac0` y health devolvió HTTP 200 con todos los recursos en `OK`. El inicio de Google devolvió HTTP 302 con la cookie de estado, `response_type=code` y la URI de callback pública esperada. Google aceptó esa URI y redirigió al callback con `interaction_required` en una prueba sin sesión. Una petición de prueba con estado válido y sin código reprodujo el HTTP 400 `INVALID_OIDC_CALLBACK` en AWS. El usuario también observó un callback interactivo con `code`. Queda obtener el diagnóstico de ese caso en CloudWatch y completar la aceptación de login.
+
+Las pruebas OIDC simuladas verifican que el callback distingue el código ausente, el rechazo de autorización, el rechazo del cliente o del código y una respuesta inválida. Conserva la respuesta HTTP 400 genérica y registra solo identificadores predefinidos.
+
 La evidencia anterior de Local/Dinahosting no acredita el contrato actual de documentos ni la persistencia tras reiniciar.
 
 ### Verificación del checkout `8075d82`

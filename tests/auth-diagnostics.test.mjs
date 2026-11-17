@@ -112,3 +112,73 @@ test('login: errores de proveedor y persistencia conservan JSON genérico; logs 
     '[auth/login] AUTH_SECRET_UNAVAILABLE',
   );
 });
+
+test('callback: distingue rechazo de cliente y código, respuesta inválida y ausencia de código', async (t) => {
+  const rootDir = resolve(import.meta.dirname, '..');
+  const config = loadConfig({
+    rootDir,
+    layerContents: configurationLayers(rootDir),
+    environment: 'dev',
+    env: {},
+  });
+  const logs = [];
+  let tokenError, tokenCalls = 0;
+  const provider = new OidcProvider(
+    { provider: 'google', clientId: 'fictional-client', clientSecret: '${secret.fixture.google}' },
+    { get: async () => 'fictional-sensitive-secret' },
+    async (url) => {
+      if (new URL(url).pathname.endsWith('/.well-known/openid-configuration'))
+        return Response.json({
+          issuer: 'https://accounts.google.com',
+          authorization_endpoint: 'https://accounts.google.com/authorize',
+          token_endpoint: 'https://accounts.google.com/token',
+          jwks_uri: 'https://accounts.google.com/jwks',
+          response_types_supported: ['code'],
+          id_token_signing_alg_values_supported: ['RS256'],
+          token_endpoint_auth_methods_supported: ['client_secret_post'],
+        });
+      assert.equal(new URL(url).pathname, '/token');
+      tokenCalls++;
+      if (!tokenError)
+        return Response.json({ access_token: 'fictional-sensitive-token', token_type: 'Bearer' });
+      return Response.json(
+        { error: tokenError, error_description: 'fictional-sensitive-message' },
+        { status: tokenError === 'invalid_client' ? 401 : 400 },
+      );
+    },
+  );
+  const application = createApp(config, {
+    services: doubles(),
+    identityProvider: provider,
+    serveFrontend: false,
+    reportAuthFailure: (message) => logs.push(message),
+  });
+  t.after(() => application.close());
+  const code = 'code=fictional-sensitive-code';
+  for (const [query, error, stage] of [
+    ['', undefined, 'CODE_MISSING'],
+    [
+      'error=access_denied&error_description=fictional-sensitive-description',
+      undefined,
+      'AUTHORIZATION_REJECTED',
+    ],
+    [code, 'invalid_client', 'CLIENT_REJECTED'],
+    [code, 'invalid_grant', 'GRANT_REJECTED'],
+    [code, 'fictional-sensitive-provider-error', 'TOKEN_REJECTED'],
+    [code, undefined, 'RESPONSE_INVALID'],
+  ]) {
+    tokenError = error;
+    const login = await application.app.request('/api/auth/login');
+    assert.equal(login.status, 302);
+    const state = new URL(login.headers.get('Location')).searchParams.get('state');
+    const cookie = login.headers.getSetCookie()[0].split(';')[0];
+    const response = await application.app.request(`/api/auth/callback?state=${state}&${query}`, {
+      headers: { cookie },
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: { code: 'INVALID_OIDC_CALLBACK' } });
+    assert.equal(logs.at(-1), `[auth/callback] AUTH_CALLBACK_${stage}`);
+  }
+  assert.equal(tokenCalls, 4);
+  assert.equal(logs.length, 6);
+});
