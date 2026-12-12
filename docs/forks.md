@@ -86,6 +86,16 @@ export const createProductBackend: ProductBackend = ({ routes, documents }) => {
 
 Las rutas son relativas a `/product`. `access` es obligatorio: `session`, `apiKey`, `sessionOrApiKey` o `public` (solo GET). Las aplicaciones exigen declarar `apiKeyScopes`; la plantilla valida la credencial y el producto autoriza sus recursos. En escrituras de sesión se aplica Origin/CSRF. `input` declara el esquema JSON y `output` el de la respuesta 200; se validan y documentan en OpenAPI. No registres un router raíz ni sustituyas esos controles.
 
+### Política de contenido del producto
+
+Si una interfaz necesita cargar scripts o iframes externos, la definición de
+`product/definition/index.cjs` puede declarar `contentSecurityPolicy` con las
+listas opcionales `scriptSrc` y `frameSrc`. Cada entrada debe ser un origen
+HTTPS exacto, sin rutas ni comodines. El servidor Node y CloudFront agregan esos
+orígenes a sus directivas respectivas; las políticas predeterminadas se
+conservan para el resto de destinos y productos. Declara solo los orígenes que
+requiera el frontend y revisa sus implicaciones antes de añadirlos.
+
 El contexto de arranque entrega documentos, ficheros, lector de secretos por alias, configuración, proyecto/entorno y `onDispose`. Los documentos y ficheros tienen prefijos propios de proyecto/entorno; el producto no obtiene el repositorio de sesiones ni su operación `close`. Los recursos propios deben registrar su cierre con `onDispose` al crearse. La fábrica admite inicialización asíncrona.
 
 ### Transportes: HTTP, SSE y WebSocket
@@ -118,7 +128,7 @@ Para desarrollar cambios genéricos del núcleo, selecciona explícitamente `WEB
 
 `mountProduct(context)` devuelve el elemento raíz de tu UI. `context.client` proporciona `request`, `state`, `subscribe`, `login` y `logout`. El cliente mantiene cookies de mismo origen y CSRF, y rechaza respuestas pendientes de una sesión anterior. Un 401 o logout cambia la generación de sesión y el host vuelve a montar el producto. Las cachés externas propias deben limpiarse al cambiar sesión.
 
-En componentes Lit, declara los campos reactivos con `declare` e inicialízalos mediante asignaciones en el constructor, después de `super()`. Así no se ocultan los accesores de Lit al compilar con campos ES2022, incluso desde otro workspace. El host configura Zod sin JIT antes de cargar los contratos o el producto; conserva la CSP `script-src 'self'` y utiliza módulos externos para el código del navegador.
+En componentes Lit, declara los campos reactivos con `declare` e inicialízalos mediante asignaciones en el constructor, después de `super()`. Así no se ocultan los accesores de Lit al compilar con campos ES2022, incluso desde otro workspace. El host configura Zod sin JIT antes de cargar los contratos o el producto. La CSP mantiene `self` como origen base; para scripts o iframes externos, usa la declaración validada `contentSecurityPolicy` descrita arriba.
 
 El frontend solo recibe configuración pública. Su estructura versionada es:
 

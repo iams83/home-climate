@@ -12,6 +12,7 @@ import {
   publicConfig,
   loadRevision,
   serviceCapabilities,
+  productContentSecurityPolicy,
   type Config,
 } from '@web-template-project/config';
 import {
@@ -100,6 +101,9 @@ export function createApp(
   );
   const api = config.app.apiBase,
     base = config.app.basePath === '/' ? '' : config.app.basePath;
+  const productCsp = productContentSecurityPolicy(config.rootDir);
+  const scriptSources = ["'self'", ...(productCsp.scriptSrc ?? [])].join(' ');
+  const frameSources = ["'self'", ...(productCsp.frameSrc ?? [])].join(' ');
   const cookieName = `wts_${config.project.name}_${config.deployment.environment}`,
     stateCookie = `wto_${config.project.name}_${config.deployment.environment}`;
   const cookieOptions = {
@@ -143,7 +147,7 @@ export function createApp(
     c.header('Referrer-Policy', 'same-origin');
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src ${scriptSources}; frame-src ${frameSources}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
     );
   });
   app.use(`${api}/*`, async (c, next) => {

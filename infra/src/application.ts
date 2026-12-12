@@ -20,6 +20,7 @@ import {
   type StackProps,
 } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
+import { productContentSecurityPolicy } from '@web-template-project/config';
 import { type InfraConfig, awsRuntimeConfiguration, runtimeBoundaryArn } from './config.js';
 import { productInfrastructure, productContext } from './product.js';
 import { runtimePermissions } from './permissions.js';
@@ -178,7 +179,12 @@ function handler(event) {
       responseHeadersPolicyName: `${c.names.stem}-frontend`,
       securityHeadersBehavior: {
         contentSecurityPolicy: {
-          contentSecurityPolicy: `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; connect-src 'self' wss://${c.names.hostname}`,
+          contentSecurityPolicy: (() => {
+            const productCsp = productContentSecurityPolicy(c.rootDir);
+            const scriptSources = ["'self'", ...(productCsp.scriptSrc ?? [])].join(' ');
+            const frameSources = ["'self'", ...(productCsp.frameSrc ?? [])].join(' ');
+            return `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src ${scriptSources}; frame-src ${frameSources}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; connect-src 'self' wss://${c.names.hostname}`;
+          })(),
           override: true,
         },
         contentTypeOptions: { override: true },

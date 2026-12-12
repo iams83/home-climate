@@ -1056,6 +1056,10 @@ export type ProductDefinition = {
   serverSchema: z.ZodType;
   secretAliases: readonly string[];
   destinations: readonly string[];
+  contentSecurityPolicy?: {
+    scriptSrc?: readonly string[];
+    frameSrc?: readonly string[];
+  };
 };
 export function loadProductMetadata(rootDir: string) {
   const packaged = resolve(rootDir, 'APPLICATION');
@@ -1100,7 +1104,37 @@ export function loadProductDefinition(rootDir: string): ProductDefinition | unde
     definition.secretAliases.some((alias) => !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(alias))
   )
     throw new Error('PRODUCT_DEFINITION_INVALID');
+  const csp = definition.contentSecurityPolicy;
+  if (csp !== undefined) {
+    if (
+      !csp ||
+      typeof csp !== 'object' ||
+      Array.isArray(csp) ||
+      Object.keys(csp).some((key) => !['scriptSrc', 'frameSrc'].includes(key))
+    )
+      throw new Error('PRODUCT_CSP_INVALID');
+    for (const origins of [csp.scriptSrc, csp.frameSrc]) {
+      if (
+        origins !== undefined &&
+        (!Array.isArray(origins) ||
+          new Set(origins).size !== origins.length ||
+          origins.some((origin) => {
+            if (typeof origin !== 'string') return true;
+            try {
+              const url = new URL(origin);
+              return url.protocol !== 'https:' || url.origin !== origin || url.username !== '' || url.password !== '';
+            } catch {
+              return true;
+            }
+          }))
+      )
+        throw new Error('PRODUCT_CSP_INVALID');
+    }
+  }
   return definition;
+}
+export function productContentSecurityPolicy(rootDir: string) {
+  return loadProductDefinition(rootDir)?.contentSecurityPolicy ?? {};
 }
 function validateProduct(
   value: Config['product'],
