@@ -150,7 +150,7 @@ export function productTransports(
     const parsed = identitySchema.safeParse(session.value.identity);
     if (!parsed.success || typeof session.value.csrfToken !== 'string')
       throw new HttpError(401, 'AUTH_REQUIRED');
-    const { issuer, subject } = parsed.data;
+    const { issuer, subject, email } = parsed.data;
     return {
       expiresAt: session.expiresAt,
       csrfToken: session.value.csrfToken,
@@ -159,6 +159,7 @@ export function productTransports(
         principal: {
           issuer,
           subject,
+          ...(email ? { email } : {}),
           ownerKey: hash(`${issuer}\0${subject}`),
           authenticatedAt: session.value.authenticatedAt,
         },

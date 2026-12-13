@@ -108,6 +108,7 @@ export interface SecretReader {
 export type Principal = {
   issuer: string;
   subject: string;
+  email?: string;
   ownerKey: string;
   authenticatedAt?: number;
 };
