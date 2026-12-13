@@ -1122,7 +1122,16 @@ export function loadProductDefinition(rootDir: string): ProductDefinition | unde
             if (typeof origin !== 'string') return true;
             try {
               const url = new URL(origin);
-              return url.protocol !== 'https:' || url.origin !== origin || url.username !== '' || url.password !== '';
+              return (
+                url.protocol !== 'https:' ||
+                url.origin !== origin ||
+                origin.includes('*') ||
+                url.pathname !== '/' ||
+                url.search !== '' ||
+                url.hash !== '' ||
+                url.username !== '' ||
+                url.password !== ''
+              );
             } catch {
               return true;
             }

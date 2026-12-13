@@ -18,6 +18,7 @@ import { roleArn } from '../../infra/dist/config.js';
 import { tmpdir } from 'node:os';
 import { publicEnvironment } from '../../utils/deploy-assistant/local-runtime.mjs';
 import { configurationFixture, writeConfiguration } from '../config-fixture.mjs';
+import { writeProductCspDefinition } from '../product-csp-fixture.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const configRoot = await configurationFixture({ after });
 
@@ -221,6 +222,40 @@ test('CloudFront /api y /api/* separados de SPA, sin caché, Lambda imagen y zon
   });
   t.resourceCountIs('AWS::Route53::HostedZone', 0);
   t.resourceCountIs('AWS::Route53::RecordSet', 2);
+});
+test('CloudFront añade los orígenes CSP declarados por el producto', async (t) => {
+  const root = await configurationFixture(t);
+  await writeProductCspDefinition(root, {
+    scriptSrc: ['https://cdn.example.test'],
+    frameSrc: ['https://player.example.test'],
+  });
+  const c = infrastructureConfig({ rootDir: root, environment: 'dev', env: {} });
+  const app = new App();
+  const props = { env: { account: c.aws.accountId, region: c.aws.region } };
+  const template = Template.fromStack(
+    new ApplicationStack(
+      app,
+      c.names.application,
+      c,
+      {
+        catalog: { project: c.project.name, environment: 'dev', destination: 'aws', resources: {} },
+        certificateArn: `arn:aws:acm:us-east-1:${c.aws.accountId}:certificate/test`,
+        imageTag: '0123456789012345678901234567890123456789',
+      },
+      props,
+    ),
+  );
+  template.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
+    ResponseHeadersPolicyConfig: {
+      SecurityHeadersConfig: {
+        ContentSecurityPolicy: {
+          ContentSecurityPolicy:
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' https://cdn.example.test; frame-src 'self' https://player.example.test; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; connect-src 'self' wss://web-template-project-dev.lavandadev.net",
+          Override: true,
+        },
+      },
+    },
+  });
 });
 test('pipeline: seed administrado, builds ECR propios, ramas y ejecución secuencial', () => {
   for (const environment of ['dev', 'main']) {

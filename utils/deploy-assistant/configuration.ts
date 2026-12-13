@@ -52,6 +52,8 @@ type Editor = {
   generation: number;
   includeMount: boolean;
   resolution: 'source' | 'variables' | 'secrets';
+  probe: '' | 'mysql' | 'sftp';
+  probeResult: { mysql: string; sftp: string };
 };
 const editors = new Map<string, Editor>();
 let redraw = () => {},
@@ -117,6 +119,8 @@ function make(destination: Destination): Editor {
     generation: 0,
     includeMount: true,
     resolution: 'variables',
+    probe: '',
+    probeResult: { mysql: '', sftp: '' },
   };
 }
 async function load(editor: Editor) {
@@ -139,7 +143,7 @@ async function load(editor: Editor) {
     editor.reference = result.reference;
     editor.result = result;
     editor.drafts = {};
-    if (!editor.includeMount) await validate(editor);
+    await validate(editor);
   } catch (cause) {
     editor.error = (cause as Error).message;
   } finally {
@@ -171,10 +175,38 @@ function resultHTML(editor: Editor) {
     )
     .join('')}</tbody></table></details>`;
 }
+function connectionTools(editor: Editor, disabled: boolean) {
+  const config = editor.result.value as any;
+  const database = config?.services?.database;
+  const infrastructure = config?.infrastructure;
+  const sftpUrl =
+    infrastructure?.provider === 'sftp_copy' && typeof infrastructure.sftp?.url === 'string'
+      ? infrastructure.sftp.url
+      : '';
+  const sftp = editor.destination === 'dinahosting';
+  const fingerprint = infrastructure?.sftp?.fingerprint;
+  const fingerprintSecret =
+    typeof fingerprint === 'string'
+      ? /^\$\{secret\.([^}]+)\}$/.exec(fingerprint)?.[1]
+      : undefined;
+  let sftpHost = sftpUrl ? 'host configurado' : 'host desde infrastructure.sftp.url';
+  if (sftpUrl) {
+    try {
+      sftpHost = new URL(sftpUrl).hostname || sftpHost;
+    } catch {
+      // The server reports invalid SFTP configuration without echoing its contents.
+    }
+  }
+  if (database?.provider !== 'mysql' && !sftp) return '';
+  const busy = disabled || editor.probe !== '';
+  return `<section class="panel connection-tools"><div class="panel-heading"><span>Pruebas de conexión</span><span>Sin guardar cambios</span></div>${database?.provider === 'mysql' ? `<div class="detail-actions"><span>MySQL · ${/\$\{secret\./.test(database.database) ? 'base configurada' : escape(database.database)}</span><button class="button quiet" data-configuration-probe="mysql" ${busy || editor.validating || !editor.reference ? 'disabled' : ''}>${editor.probe === 'mysql' ? 'Probando MySQL…' : 'Probar conexión MySQL'}</button></div><p class="workflow-note" data-configuration-probe-result="mysql" role="status">${escape(editor.probeResult.mysql || 'Resuelve la referencia de conexión y la base desde el almacén unificado antes de probar.')}</p>` : ''}${sftp ? `<div class="detail-actions"><span>SFTP · ${escape(sftpHost)}</span><button class="button quiet" data-configuration-probe="sftp" ${busy || editor.validating || !editor.reference ? 'disabled' : ''}>${editor.probe === 'sftp' ? 'Consultando huella…' : 'Probar SFTP y obtener huella'}</button></div><p class="workflow-note" data-configuration-probe-result="sftp" role="status">${escape(editor.probeResult.sftp || 'Consulta la huella SSH del host configurado. No se envían credenciales SFTP.')}</p><p class="workflow-note">Contrasta la huella con tu proveedor. Guarda el valor en <code>infrastructure.sftp.fingerprint</code>${fingerprintSecret ? ` (entrada de Secretos <code>${escape(fingerprintSecret)}</code>)` : ''} y aplica el acceso desde Proceso.</p>` : ''}</section>`;
+}
 function paintResult(editor: Editor) {
   const panel = document.querySelector('[data-runtime-result]');
   const option = (document.activeElement as HTMLElement | null)?.dataset?.previewOption;
   if (panel) panel.innerHTML = resultHTML(editor);
+  const probes = document.querySelector('[data-connection-tools]');
+  if (probes) probes.innerHTML = connectionTools(editor, editor.loading || editor.saving);
   if (option)
     panel
       ?.querySelector<HTMLInputElement>(`[data-preview-option="${option}"]`)
@@ -226,7 +258,7 @@ export function renderRuntimeConfiguration(destination: Destination, disabled = 
   }
   const values = deploymentProfile(destination),
     file = editor.files.find((file) => file.id === editor.selected);
-  return `<section class="runtime-configuration" data-runtime-editor="${destination}"><div class="process-toolbar"><h2 class="section-title">Configuración del runtime</h2><span class="badge">${escape(editor.environment)} · ${escape(editor.branch)}</span></div><p class="workflow-note">La aplicación carga estas capas en este orden. El resultado incluye los borradores; el selector permite ver la fuente o resolver sus referencias. Guardar aplica todos los borradores, con reemplazo por fichero y detección de conflictos. Validar no comprueba conexiones ni reinicia servicios.</p><form data-runtime-references="${destination}" autocomplete="off"><div class="form-grid"><div class="form-field"><label for="runtime-private">YAML privado ${destination === 'dinahosting' ? 'del hosting (SFTP)' : 'local'}</label><input id="runtime-private" name="config.privatefile" value="${escape(values['config.privatefile'] || '')}" placeholder="${destination === 'dinahosting' ? '/ruta/privada/private.yaml' : escape((deploymentContext()?.root || '') + (destination === 'local' ? '/.local/local/private.yaml' : `/.local/${editor.environment}/aws/private.yaml`))}" /></div>${destination === 'aws' ? `<div class="form-field"><label for="runtime-catalog">Catálogo de recursos AWS</label><input id="runtime-catalog" name="config.resourcesfile" value="${escape(values['config.resourcesfile'] || '')}" placeholder="Sin catálogo" /></div>` : ''}</div><button class="button quiet" type="submit" ${disabled ? 'disabled' : ''}>Aplicar selección de ficheros</button><p class="vault-form-error" role="status"></p></form>${editor.error ? `<div class="notice production" role="alert">${escape(editor.error)}</div>` : ''}${editor.notice ? `<p class="notice" role="status">${escape(editor.notice)}</p>` : ''}<div class="yaml-file-list" aria-label="Capas de configuración">${editor.files.length ? editor.files.map((source, index) => `<button class="yaml-file ${source.id === editor!.selected ? 'active' : ''}" data-configuration-file="${escape(source.id)}"><span class="yaml-order">${index + 1}</span><span><strong>${escape(source.label)}</strong><code>${escape(source.path || 'Sin seleccionar')}</code></span><span class="badge">${source.location === 'sftp' ? 'SFTP' : 'LOCAL'} · ${!source.selected ? 'SIN SELECCIONAR' : !source.available ? 'NO DISPONIBLE' : source.exists ? 'EXISTE' : source.optional ? 'OPCIONAL AUSENTE' : 'FALTA'}</span></button>`).join('') : '<p class="notice">' + (editor.loading ? 'Leyendo las capas…' : 'Carga las capas para editar y validar.') + '</p>'}</div><div class="detail-actions"><button class="button quiet" data-configuration-action="reload" ${editor.loading || editor.saving ? 'disabled' : ''}>Recargar capas</button><button class="button quiet" data-configuration-action="download" ${!file ? 'disabled' : ''}>Descargar borrador</button><span data-runtime-dirty>${dirty(editor) ? 'Borrador sin guardar' : 'Guardado'}</span></div><div class="yaml-panels"><section class="panel"><div class="panel-heading"><span>${escape(file?.label || 'Editor YAML')} · ${file?.location === 'sftp' ? 'hosting' : 'checkout'}</span><span>Lectura / escritura</span></div>${file ? `<code class="yaml-path">${escape(file.path || 'Selecciona la ruta del YAML privado arriba')}</code>${file.error ? `<p class="notice">${escape(file.error)}</p>` : ''}<textarea class="yaml-editor" data-configuration-content aria-label="Contenido YAML ${escape(file.label)}" spellcheck="false" ${disabled || !file.selected || !file.available ? 'readonly' : ''}>${escape(editor.drafts[file.id] ?? (file.exists ? file.content : '{}\n'))}</textarea><div class="detail-actions"><button class="button primary" data-configuration-action="save" ${disabled || editor.saving || editor.validating || !editor.result.saveValid || !dirty(editor) ? 'disabled' : ''}>Guardar borradores</button></div>` : '<div class="empty-state">Selecciona una capa.</div>'}</section><section class="panel" data-runtime-result>${resultHTML(editor)}</section></div><p class="workflow-note">${destination === 'dinahosting' ? 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar y publicar el runtime y configurar Passenger.' : destination === 'aws' ? 'Estas capas se editan en el checkout. Selecciona un catálogo local real para resolver los recursos existentes. Los valores tentativos solo sirven para revisar la mezcla; guardar YAML no publica cambios en AWS.' : 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar el runtime, reconstruir y validar antes de encender el servidor.'}</p></section>`;
+  return `<section class="runtime-configuration" data-runtime-editor="${destination}"><div class="process-toolbar"><h2 class="section-title">Configuración del runtime</h2><span class="badge">${escape(editor.environment)} · ${escape(editor.branch)}</span></div><p class="workflow-note">La aplicación carga estas capas en este orden. El resultado incluye los borradores; el selector permite ver la fuente o resolver sus referencias. Guardar aplica todos los borradores, con reemplazo por fichero y detección de conflictos. Validar no comprueba conexiones ni reinicia servicios.</p><form data-runtime-references="${destination}" autocomplete="off"><div class="form-grid"><div class="form-field"><label for="runtime-private">YAML privado ${destination === 'dinahosting' ? 'del hosting (SFTP)' : 'local'}</label><input id="runtime-private" name="config.privatefile" value="${escape(values['config.privatefile'] || '')}" placeholder="${destination === 'dinahosting' ? '/ruta/privada/private.yaml' : escape((deploymentContext()?.root || '') + (destination === 'local' ? '/.local/local/private.yaml' : `/.local/${editor.environment}/aws/private.yaml`))}" /></div>${destination === 'aws' ? `<div class="form-field"><label for="runtime-catalog">Catálogo de recursos AWS</label><input id="runtime-catalog" name="config.resourcesfile" value="${escape(values['config.resourcesfile'] || '')}" placeholder="Sin catálogo" /></div>` : ''}</div><button class="button quiet" type="submit" ${disabled ? 'disabled' : ''}>Aplicar selección de ficheros</button><p class="vault-form-error" role="status"></p></form>${editor.error ? `<div class="notice production" role="alert">${escape(editor.error)}</div>` : ''}${editor.notice ? `<p class="notice" role="status">${escape(editor.notice)}</p>` : ''}<div data-connection-tools>${connectionTools(editor, disabled)}</div><div class="yaml-file-list" aria-label="Capas de configuración">${editor.files.length ? editor.files.map((source, index) => `<button class="yaml-file ${source.id === editor!.selected ? 'active' : ''}" data-configuration-file="${escape(source.id)}"><span class="yaml-order">${index + 1}</span><span><strong>${escape(source.label)}</strong><code>${escape(source.path || 'Sin seleccionar')}</code></span><span class="badge">${source.location === 'sftp' ? 'SFTP' : 'LOCAL'} · ${!source.selected ? 'SIN SELECCIONAR' : !source.available ? 'NO DISPONIBLE' : source.exists ? 'EXISTE' : source.optional ? 'OPCIONAL AUSENTE' : 'FALTA'}</span></button>`).join('') : '<p class="notice">' + (editor.loading ? 'Leyendo las capas…' : 'Carga las capas para editar y validar.') + '</p>'}</div><div class="detail-actions"><button class="button quiet" data-configuration-action="reload" ${editor.loading || editor.saving ? 'disabled' : ''}>Recargar capas</button><button class="button quiet" data-configuration-action="download" ${!file ? 'disabled' : ''}>Descargar borrador</button><span data-runtime-dirty>${dirty(editor) ? 'Borrador sin guardar' : 'Guardado'}</span></div><div class="yaml-panels"><section class="panel"><div class="panel-heading"><span>${escape(file?.label || 'Editor YAML')} · ${file?.location === 'sftp' ? 'hosting' : 'checkout'}</span><span>Lectura / escritura</span></div>${file ? `<code class="yaml-path">${escape(file.path || 'Selecciona la ruta del YAML privado arriba')}</code>${file.error ? `<p class="notice">${escape(file.error)}</p>` : ''}<textarea class="yaml-editor" data-configuration-content aria-label="Contenido YAML ${escape(file.label)}" spellcheck="false" ${disabled || !file.selected || !file.available ? 'readonly' : ''}>${escape(editor.drafts[file.id] ?? (file.exists ? file.content : '{}\n'))}</textarea><div class="detail-actions"><button class="button primary" data-configuration-action="save" ${disabled || editor.saving || editor.validating || !editor.result.saveValid || !dirty(editor) ? 'disabled' : ''}>Guardar borradores</button></div>` : '<div class="empty-state">Selecciona una capa.</div>'}</section><section class="panel" data-runtime-result>${resultHTML(editor)}</section></div><p class="workflow-note">${destination === 'dinahosting' ? 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar y publicar el runtime y configurar Passenger.' : destination === 'aws' ? 'Estas capas se editan en el checkout. Selecciona un catálogo local real para resolver los recursos existentes. Los valores tentativos solo sirven para revisar la mezcla; guardar YAML no publica cambios en AWS.' : 'Después de guardar, ejecuta Instalación o Actualización desde Proceso para generar el runtime, reconstruir y validar antes de encender el servidor.'}</p></section>`;
 }
 export function mountConfiguration() {
   const destination = document.querySelector<HTMLElement>('[data-runtime-editor]')?.dataset
@@ -238,10 +270,16 @@ export function mountConfiguration() {
 export async function configurationClick(button: HTMLButtonElement) {
   const region = document.querySelector<HTMLElement>('[data-runtime-editor]'),
     destination = region?.dataset.runtimeEditor as Destination | undefined;
-  if (!destination || (!button.dataset.configurationAction && !button.dataset.configurationFile))
+  if (
+    !destination ||
+    (!button.dataset.configurationAction &&
+      !button.dataset.configurationFile &&
+      !button.dataset.configurationProbe)
+  )
     return false;
   const editor = current(destination)!;
   if (editor.saving || editor.loading) return true;
+  if (editor.probe) return true;
   if (button.dataset.configurationFile) {
     editor.selected = button.dataset.configurationFile;
     redraw();
@@ -249,6 +287,50 @@ export async function configurationClick(button: HTMLButtonElement) {
   }
   const action = button.dataset.configurationAction;
   try {
+    if (button.dataset.configurationProbe) {
+      const probe = button.dataset.configurationProbe;
+      if (probe !== 'mysql' && probe !== 'sftp') return true;
+      editor.probe = probe;
+      editor.probeResult[probe] = '';
+      redraw();
+      try {
+        const context = deploymentContext();
+        if (!context) throw new Error('No hay un contexto de despliegue activo.');
+        let body: Record<string, string> = { destination, context: context.context };
+        if (probe === 'mysql') {
+          const database = (editor.result.value as any)?.services?.database;
+          if (database?.provider !== 'mysql')
+            throw new Error('La configuración efectiva no usa MySQL.');
+          const connection = resolvePreviewSecrets(database.connectionSecret, unifiedSecret);
+          const name = resolvePreviewSecrets(database.database, unifiedSecret);
+          const errors = [...connection.errors, ...name.errors];
+          if (errors.length) throw new Error(errors.join(' '));
+          if (typeof name.value !== 'string' || !name.value || /\$\{secret\./.test(name.value))
+            throw new Error('La referencia de la base MySQL no se resolvió a un nombre válido.');
+          body = {
+            ...body,
+            database: name.value,
+            databaseSource: database.database,
+            connectionUri: String(connection.value),
+          };
+        }
+        const response = await fetch(`/api/configuration/probe-${probe}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
+          body: JSON.stringify(body),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'No se pudo completar la comprobación.');
+        editor.probeResult[probe] =
+          probe === 'mysql' ? 'Conexión MySQL correcta (SELECT 1).' : result.fingerprint;
+      } catch (cause) {
+        editor.probeResult[probe] = (cause as Error).message;
+      } finally {
+        editor.probe = '';
+        redraw();
+      }
+      return true;
+    }
     if (action === 'reload') {
       if (
         dirty(editor) &&

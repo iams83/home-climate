@@ -278,9 +278,16 @@ export async function packageProduct(
   configurationFiles = publicConfigurationFiles,
 ) {
   const info = metadata(directory);
+  const destinations = configurationFiles
+    .map((file) => /^destinations\/(local|dinahosting|aws)\.yaml$/.exec(file)?.[1])
+    .filter(Boolean);
   await writeFile(
     resolve(output, 'APPLICATION'),
-    JSON.stringify(info ? { mode: 'product', templateApi: 2 } : { mode: 'demo', templateApi: 2 }) +
+    JSON.stringify(
+      info
+        ? { mode: 'product', templateApi: 2, destinations }
+        : { mode: 'demo', templateApi: 2 },
+    ) +
       '\n',
   );
   if (!info) return;

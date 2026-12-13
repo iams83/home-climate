@@ -433,6 +433,15 @@ select {
   gap: 16px;
   margin-bottom: 10px;
 }
+.dh-session-access {
+  margin: 12px 0 16px;
+}
+.dh-session-access .detail-actions {
+  margin-top: 10px;
+}
+.connection-tools {
+  margin: 14px 0;
+}
 .section-title {
   color: #e2e8f1;
   font-size: 13px;

@@ -110,6 +110,25 @@ export async function packageManifest(root, expected) {
   const base = resolve(root, 'release/node');
   if ((await lstat(base)).isSymbolicLink() || (await realpath(base)) !== base)
     fail('El paquete no puede estar enlazado a otra carpeta.');
+  let application;
+  try {
+    application = JSON.parse(await readFile(resolve(base, 'APPLICATION'), 'utf8'));
+  } catch {
+    fail('API de producto no compatible.');
+  }
+  if (application.templateApi !== 2 || !['demo', 'product'].includes(application.mode))
+    fail('API de producto no compatible.');
+  let productDestinations = [];
+  if (application.mode === 'product') {
+    productDestinations = application.destinations ?? ['local', 'dinahosting', 'aws'];
+    if (
+      !Array.isArray(productDestinations) ||
+      !productDestinations.length ||
+      new Set(productDestinations).size !== productDestinations.length ||
+      productDestinations.some((destination) => !['local', 'dinahosting', 'aws'].includes(destination))
+    )
+      fail('API de producto no compatible.');
+  }
   const files = [];
   const topFiles = new Set(['start.cjs', 'package.json', 'REVISION', 'ENVIRONMENT', 'APPLICATION']);
   const roots = ['config', 'swagger-ui', 'apps/backend/dist', 'apps/frontend/dist'];
@@ -119,7 +138,7 @@ export async function packageManifest(root, expected) {
     ...[
       'base.yaml',
       ...['dev', 'main'].map((env) => `environments/${env}.yaml`),
-      ...['local', 'dinahosting', 'aws'].map((dest) => `destinations/${dest}.yaml`),
+      ...productDestinations.map((dest) => `destinations/${dest}.yaml`),
     ].map((path) => 'product/config/' + path),
   ]);
   const walk = async (dir, prefix = '') => {
@@ -156,9 +175,6 @@ export async function packageManifest(root, expected) {
     ].some((p) => !files.some((f) => f.path === p))
   )
     fail('El paquete Node está incompleto.');
-  const application = JSON.parse(await readFile(resolve(base, 'APPLICATION'), 'utf8'));
-  if (application.templateApi !== 2 || !['demo', 'product'].includes(application.mode))
-    fail('API de producto no compatible.');
   if (
     application.mode === 'product' &&
     [...productFiles].some((path) => !files.some((file) => file.path === path))

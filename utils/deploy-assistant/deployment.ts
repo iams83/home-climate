@@ -117,7 +117,25 @@ async function apply(destination: Destination, renew = false) {
       const resolved = resolvePreviewSecrets(result.connection.sftp, unifiedSecret);
       if (resolved.errors.length) {
         delete values['sftp.uri'];
-        resolutionError = resolved.errors.join(' ');
+        const missing = Array.from(
+          new Set(
+            resolved.errors.flatMap((entry) =>
+              Array.from(entry.matchAll(/secret\.([a-zA-Z0-9_.-]+)/g), (match) =>
+                match[1]!.replace(/\.$/, ''),
+              ),
+            ),
+          ),
+        );
+        const fingerprint = result.connection.sftp.fingerprint;
+        const fingerprintSecret =
+          typeof fingerprint === 'string'
+            ? /^\$\{secret\.([^}]+)\}$/.exec(fingerprint)?.[1]
+            : undefined;
+        resolutionError = fingerprintSecret && missing.includes(fingerprintSecret)
+          ? `Falta «${fingerprintSecret}» en Secretos. En Configuración consulta la huella SFTP, contrástala con tu proveedor, guárdala con ese nombre en el almacén unificado y vuelve a aplicar el acceso.`
+          : missing.length
+            ? `Faltan en Secretos estas entradas del acceso SFTP: ${missing.map((name) => `«${name}»`).join(', ')}. Desbloquea el almacén unificado, créalas o corrígelas y vuelve a aplicar el acceso.`
+            : resolved.errors.join(' ');
       } else {
         const connection = resolved.value as {
           url: string;

@@ -269,6 +269,11 @@ test('fork generado: configuración, build, bundle, secretos declarados y versio
   await mkdir(output);
   await copyPublicConfiguration(root, output);
   await packageProduct(root, output);
+  assert.deepEqual(JSON.parse(await readFile(resolve(output, 'APPLICATION'), 'utf8')), {
+    mode: 'product',
+    templateApi: 2,
+    destinations: ['local', 'dinahosting', 'aws'],
+  });
   const packaged = loadConfig({
     rootDir: output,
     environment: 'dev',

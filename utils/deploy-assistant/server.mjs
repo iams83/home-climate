@@ -32,6 +32,7 @@ import { dirtyGitWarning } from './git-clean-check.mjs';
 import { checkAwsPrerequisite } from './aws-preflight.mjs';
 import { createAwsPlatformController } from './aws-platform.mjs';
 import { createUnlockTokenStore } from './unlock-token-store.mjs';
+import { probeFingerprint } from './sftp-runtime.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -108,6 +109,13 @@ function checkRuntimeReferences(value, path = '') {
 }
 export function createAssistantServer(options = {}) {
   const root = options.root || resolve(import.meta.dirname, '../..');
+  const probeSftpFingerprint = options.probeFingerprint || probeFingerprint;
+  const createMysqlConnection =
+    options.createMysqlConnection ||
+    (async (config) => {
+      const { createConnection } = await import('mariadb');
+      return createConnection(config);
+    });
   const enabledDestinations = () => loadEnabledDestinations({ rootDir: root, env: {} });
   const requireDestination = (destination) => {
     if (!['local', 'dinahosting', 'aws'].includes(destination))
@@ -610,6 +618,9 @@ export function createAssistantServer(options = {}) {
             'includeMount',
             'encoded',
             'password',
+            ...(path === '/api/configuration/probe-mysql'
+              ? ['connectionUri', 'database', 'databaseSource']
+              : []),
           ]);
           const state = await git.check(body.context);
           if (!['local', 'dinahosting', 'aws'].includes(body.destination))
@@ -778,6 +789,110 @@ export function createAssistantServer(options = {}) {
             const effective = await runtimeConfiguration.publicEffective(body.destination, state);
             if (!effective.valid) throw new LocalError(effective.errors.join(' '), 409);
             result = { connection: effective.config?.infrastructure || null };
+          } else if (path === '/api/configuration/probe-sftp') {
+            if (body.destination !== 'dinahosting')
+              throw new LocalError('La prueba SFTP está disponible en Dinahosting.', 400);
+            const effective = await runtimeConfiguration.publicEffective('dinahosting', state);
+            const infrastructure = effective.config?.infrastructure;
+            if (!effective.valid || infrastructure?.provider !== 'sftp_copy')
+              throw new LocalError(
+                'Configura infrastructure.sftp en las capas de Dinahosting antes de consultar la huella.',
+                409,
+              );
+            let endpoint;
+            try {
+              endpoint = new URL(infrastructure.sftp.url);
+              const port = endpoint.port ? Number(endpoint.port) : 22;
+              if (
+                endpoint.protocol !== 'sftp:' ||
+                !endpoint.hostname ||
+                !Number.isInteger(port) ||
+                port < 1 ||
+                port > 65535
+              )
+                throw new Error();
+            } catch {
+              throw new LocalError(
+                'La URL infrastructure.sftp.url no es válida para consultar la huella.',
+                400,
+              );
+            }
+            const fingerprint = await probeSftpFingerprint({
+              host: endpoint.hostname.replace(/^\[|\]$/g, ''),
+              port: endpoint.port || '22',
+            });
+            result = { fingerprint };
+          } else if (path === '/api/configuration/probe-mysql') {
+            if (
+              !['local', 'dinahosting'].includes(body.destination) ||
+              typeof body.connectionUri !== 'string' ||
+              body.connectionUri.length > 4096 ||
+              typeof body.database !== 'string' ||
+              typeof body.databaseSource !== 'string'
+            )
+              throw new LocalError('Solicitud de prueba MySQL inválida.', 400);
+            const effective = await runtimeConfiguration.effective(body.destination, state);
+            const configured = effective.config?.services?.database;
+            if (
+              !effective.valid ||
+              configured?.provider !== 'mysql' ||
+              configured.database !== body.databaseSource
+            )
+              throw new LocalError(
+                'La configuración MySQL efectiva cambió. Recarga Configuración.',
+                409,
+              );
+            if (
+              !body.database ||
+              body.database.length > 255 ||
+              /\$\{secret\./.test(body.database)
+            )
+              throw new LocalError('La referencia de la base MySQL no se resolvió.', 400);
+            let uri;
+            try {
+              uri = new URL(body.connectionUri);
+              if (
+                !['mysql:', 'mariadb:'].includes(uri.protocol) ||
+                !uri.hostname ||
+                !uri.username ||
+                uri.hash ||
+                (uri.pathname !== '' &&
+                  uri.pathname !== '/' &&
+                  decodeURIComponent(uri.pathname.slice(1)) !== body.database) ||
+                [...uri.searchParams.keys()].some((key) => key !== 'ssl') ||
+                uri.searchParams.getAll('ssl').length > 1 ||
+                (uri.searchParams.get('ssl') !== null &&
+                  !['true', 'false'].includes(uri.searchParams.get('ssl')))
+              )
+                throw new Error();
+              const port = uri.port ? Number(uri.port) : 3306;
+              if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
+            } catch {
+              throw new LocalError('Referencia de conexión MySQL inválida o no resuelta.', 400);
+            }
+            let connection;
+            try {
+              connection = await createMysqlConnection({
+                host: uri.hostname.replace(/^\[|\]$/g, ''),
+                port: uri.port ? Number(uri.port) : 3306,
+                user: decodeURIComponent(uri.username),
+                password: decodeURIComponent(uri.password),
+                database: body.database,
+                connectTimeout: 5000,
+                socketTimeout: 10000,
+                ssl: uri.searchParams.get('ssl') === 'true',
+                multipleStatements: false,
+              });
+              await connection.query('SELECT 1');
+              result = { ok: true };
+            } catch {
+              throw new LocalError(
+                'No se pudo conectar a MySQL. Comprueba host, puerto, credenciales, base y TLS.',
+                502,
+              );
+            } finally {
+              await connection?.end().catch(() => {});
+            }
           } else if (path === '/api/configuration/secrets') {
             if (body.destination === 'local') {
               json(200, {

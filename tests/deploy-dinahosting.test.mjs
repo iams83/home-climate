@@ -2236,8 +2236,11 @@ test('UI Dinahosting: Proceso abre el plan sin conexión y genera el runtime ant
   assert.doesNotMatch(html, /data-runtime-editor|Abrir aplicación/);
   assert.match(html, /data-dinahosting-action="run" disabled/);
   assert.match(html, /data-dinahosting-action="apply-profile"/);
+  assert.match(html, /Acceso SFTP de esta sesión/);
+  assert.match(html, /No modifica el YAML ni guarda secretos/);
+  assert.equal((html.match(/data-dinahosting-action="apply-profile"/g) || []).length, 1);
   assert.match(html, /acceso SFTP.*no está aplicado/);
-  assert.match(html, /Aplicar acceso SFTP/);
+  assert.match(html, /Aplicar acceso a esta sesión/);
   assert.doesNotMatch(html, /Configura el destino del entorno inferido/);
   environment.profileError = 'Secreto no disponible: dinahosting.main.sftp.user';
   assert.match(ui.renderDinahosting('process'), /dinahosting.main.sftp.user/);
@@ -2245,6 +2248,7 @@ test('UI Dinahosting: Proceso abre el plan sin conexión y genera el runtime ant
   assert.equal(environment.reapplied, 'dinahosting');
   environment.profileError = '';
   assert.match(ui.renderDinahosting('config'), /data-runtime-editor/);
+  assert.doesNotMatch(ui.renderDinahosting('config'), /data-dinahosting-action="apply-profile"/);
   await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
   assert.equal(environment.calls.length, 0);
   environment.state = { ...snapshot, csrf: 'fixture' };
@@ -2366,6 +2370,36 @@ test('Dinahosting: el manifiesto transporta el producto completo y rechaza entra
   for (const file of entries) assert.ok(manifest.files.some((entry) => entry.path === file));
   await writeFile(resolve(output, 'product/config/extra.yaml'), 'excluded-fixture');
   await assert.rejects(packageManifest(root, { environment: 'dev', revision }), /no pertenece/);
+});
+
+test('Dinahosting: el manifiesto de producto incluye solo sus destinos declarados', async () => {
+  const { root } = await bundle();
+  const output = resolve(root, 'release/node');
+  await writeFile(
+    resolve(output, 'APPLICATION'),
+    JSON.stringify({ mode: 'product', templateApi: 2, destinations: ['dinahosting'] }),
+  );
+  const entries = [
+    '_product/backend.cjs',
+    '_product/definition.cjs',
+    'product/config/base.yaml',
+    ...['dev', 'main'].map((env) => `product/config/environments/${env}.yaml`),
+    'product/config/destinations/dinahosting.yaml',
+  ];
+  for (const file of entries) {
+    await mkdir(dirname(resolve(output, file)), { recursive: true });
+    await writeFile(resolve(output, file), 'public-fixture');
+  }
+  const manifest = await packageManifest(root, { environment: 'dev', revision });
+  assert.deepEqual(
+    manifest.files.filter((entry) => entry.path.includes('product/config/destinations/')).map((entry) => entry.path),
+    ['product/config/destinations/dinahosting.yaml'],
+  );
+  await writeFile(
+    resolve(output, 'APPLICATION'),
+    JSON.stringify({ mode: 'product', templateApi: 2, destinations: ['dinahosting', 'dinahosting'] }),
+  );
+  await assert.rejects(packageManifest(root, { environment: 'dev', revision }), /API de producto/);
 });
 
 test('Dinahosting: comparación por hash, copia verificada, sin borrar extras ni leer privados remotos', async () => {
