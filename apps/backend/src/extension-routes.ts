@@ -23,6 +23,10 @@ export function routeRegistry(prefix: string, routes: ExtensionRoute[]): RouteRe
         (spec.apiKeyScopes !== undefined &&
           (!Array.isArray(spec.apiKeyScopes) ||
             spec.apiKeyScopes.some((s) => !/^[a-z][a-z0-9:_-]{0,95}$/.test(s)))) ||
+        (spec.maxBodySize !== undefined &&
+          (!Number.isSafeInteger(spec.maxBodySize) ||
+            spec.maxBodySize < 1 ||
+            spec.maxBodySize > 32 * 1024 * 1024)) ||
         (spec.access === 'public' && spec.method !== 'get') ||
         !spec.output ||
         !spec.description ||

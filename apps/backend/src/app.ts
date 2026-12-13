@@ -156,13 +156,13 @@ export function createApp(
       return c.json({ error: { code: 'API_NOT_FOUND' } }, 404);
     await next();
   });
-  app.use(
-    `${api}/*`,
-    bodyLimit({
-      maxSize: 65536,
-      onError: (c) => c.json({ error: { code: 'BODY_TOO_LARGE' } }, 413),
-    }),
-  );
+  app.use(`${api}/*`, async (c, next) => {
+    const route = routes.find((candidate) => candidate.matches(c.req.path, c.req.method));
+    return bodyLimit({
+      maxSize: route?.spec.maxBodySize ?? 65536,
+      onError: (context) => context.json({ error: { code: 'BODY_TOO_LARGE' } }, 413),
+    })(c, next);
+  });
   const demoEcho =
     config.demo.enabled && provider
       ? createDemoEcho()
