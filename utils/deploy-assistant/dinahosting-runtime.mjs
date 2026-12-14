@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { resolve } from 'node:path';
+import { resolve, posix } from 'node:path';
 import { access, readFile } from 'node:fs/promises';
 import { digest } from './yaml-files.mjs';
 import { LocalError, publicEnvironment, gitCheckout, npmCli } from './local-runtime.mjs';
@@ -12,6 +12,7 @@ import {
   defaultSftp,
   connectOptions,
   comparePackage,
+  removeExtraFiles,
   uploadPackage,
   probeFingerprint,
 } from './sftp-runtime.mjs';
@@ -100,24 +101,24 @@ const definitions = {
   compare: {
     title: 'Comparar el paquete con el servidor',
     description:
-      'Compara SHA-256 por contenido. Solo se consideran los archivos del bundle; los adicionales del servidor se conservan.',
-    checks: ['Paquete de la revisión actual', 'Sin enlaces en el destino'],
+      'Compara SHA-256 por contenido y enumera ficheros/enlaces públicos que no forman parte del bundle. La limpieza de extras se realiza después de verificar la subida.',
+    checks: ['Paquete de la revisión actual', 'Extras públicos inventariados sin leer contenido'],
     command: 'SFTP · comparar contenido',
   },
   maintenance: {
     title: 'Activar mantenimiento',
     description:
-      'Detén Passenger o activa mantenimiento desde el panel. La copia del paquete completo no es atómica. Mantén el sitio detenido si hay errores hasta completar o recuperar la versión anterior.',
-    checks: ['Sitio detenido o en mantenimiento', 'Plan de archivos revisado'],
+      'Revisa el plan de archivos, conserva copias recuperables, y después detén Passenger o activa mantenimiento desde el panel. Esta confirmación autoriza eliminar los extras enumerados después de verificar la subida.',
+    checks: ['Copias recuperables preparadas', 'Sitio detenido o en mantenimiento; limpieza posterior autorizada'],
     command: 'Panel → detener aplicación / mantenimiento',
     manual: true,
   },
   upload: {
     title: 'Subir el paquete por SFTP',
     description:
-      'Envía los archivos nuevos o modificados de release/node a la carpeta de aplicación y verifica sus hashes. Después publica el runtime y su sobre cifrado en la generación preparada. Conserva los archivos adicionales y las generaciones anteriores.',
-    checks: ['Mantenimiento confirmado', 'Plan vigente', 'Copia verificada'],
-    command: 'ssh2-sftp-client · put · verificación SHA-256',
+      'Envía y verifica primero los archivos nuevos o modificados de release/node. Después vuelve a comprobar y elimina los ficheros/enlaces públicos extra autorizados en Activar mantenimiento. Finalmente publica el runtime y su sobre cifrado en la generación preparada.',
+    checks: ['Mantenimiento y limpieza autorizados', 'Plan vigente', 'Paquete copiado y verificado', 'Extras eliminados y verificados'],
+    command: 'SFTP · put y SHA-256 · revalidar extras · delete y verificar',
   },
   passenger: {
     title: 'Configurar Passenger automáticamente',
@@ -337,6 +338,14 @@ export function createDinahostingController({
     const t = targets.get(selected);
     if (!t) throw new LocalError('Configura y selecciona una instalación Dinahosting.');
     return t;
+  };
+  const comparisonTarget = (profile) => {
+    const filesDirectory = config?.paths?.filesDirectory;
+    if (typeof filesDirectory !== 'string' || !filesDirectory) return profile;
+    const absolute = posix.resolve(profile.remoteDir, filesDirectory);
+    return absolute === profile.remoteDir || absolute.startsWith(profile.remoteDir + '/')
+      ? { ...profile, protectedDirectories: [absolute] }
+      : profile;
   };
   const reset = () => {
     completed.clear();
@@ -910,18 +919,25 @@ export function createDinahostingController({
         id: randomUUID(),
         digest: current.digest,
         entries: await withSftp((client, profile) =>
-          comparePackage(client, profile, current, (done, total) => {
+          comparePackage(client, comparisonTarget(profile), current, (done, total) => {
             progress = { done, total };
           }),
         ),
       };
       const actions = { create: 'CREAR', replace: 'REEMPLAZAR', same: 'SIN CAMBIOS' };
       for (const entry of comparison.entries)
+        if (entry.action !== 'extra')
+          log(
+            `${actions[entry.action]}: ${resolve(root, 'release/node', entry.path)} → ${t.remoteDir}/${entry.path} · ${entry.size} bytes`,
+          );
+      const extras = comparison.entries.filter((entry) => entry.action === 'extra').length;
+      if (extras)
         log(
-          `${actions[entry.action]}: ${resolve(root, 'release/node', entry.path)} → ${t.remoteDir}/${entry.path} · ${entry.size} bytes`,
+          `Revisión SFTP: ${extras} ficheros o enlaces públicos extra detectados. La limpieza se hará tras verificar la subida, según la autorización de Activar mantenimiento.`,
+          'warn',
         );
       log(
-        `Plan de comparación preparado: ${comparison.entries.length} archivos; sin escrituras remotas.`,
+        `Plan de comparación preparado: ${current.files.length} archivos del paquete y ${extras} extras; sin escrituras remotas.`,
         'success',
       );
       return;
@@ -935,17 +951,40 @@ export function createDinahostingController({
         !comparison ||
         comparison.id !== body.plan ||
         comparison.digest !== current.digest ||
+        !completed.has('compare') ||
+        completed.get('compare')?.skipped ||
+        !completed.has('maintenance') ||
+        completed.get('maintenance')?.skipped ||
         body.confirmation !== 'confirmed'
       )
-        throw new LocalError('Revisa y confirma el plan de subida vigente.');
-      const count = await withSftp((client, profile) =>
-        uploadPackage(client, profile, current, comparison.entries, (done, total, path) => {
+        throw new LocalError('Confirma mantenimiento y revisa el plan de subida vigente.');
+      const reviewed = comparison.entries;
+      const count = await withSftp(async (client, profile) => {
+        const remote = comparisonTarget(profile);
+        const copied = await uploadPackage(client, remote, current, reviewed, (done, total, path) => {
           progress = { done, total };
           log(
             `Copiado y verificado ${done}/${total}: ${resolve(root, 'release/node', path)} → ${t.remoteDir}/${path} · SHA-256 correcto`,
           );
-        }),
-      );
+        });
+        log('Paquete verificado. Revalidando la lista de extras autorizada en Activar mantenimiento.');
+        let deleted = 0;
+        let failed = 0;
+        const result = await removeExtraFiles(client, remote, current, reviewed, (done, total, entry, failure) => {
+          if (failure) failed++;
+          else deleted++;
+          progress = { done, total, deleted, failed };
+          if (failure) log(failure, 'warn');
+          else log(`Extra eliminado y verificado: ${entry.path}`, 'success');
+        });
+        comparison.entries = result.entries;
+        const remaining = result.entries.filter((entry) => entry.action === 'extra');
+        const initialExtras = reviewed.filter((entry) => entry.action === 'extra').length;
+        if (remaining.length)
+          throw new LocalError(`Quedan ${remaining.length} extras públicos sin eliminar. Mantén el sitio en mantenimiento y revisa una comparación nueva.`);
+        log(`Limpieza SFTP completada: ${initialExtras} extras eliminados; no quedan extras públicos detectados.`, 'success');
+        return copied;
+      });
       log(
         `Copia del paquete completada: ${count} ficheros copiados/verificados. Continúa la publicación del runtime si hay una generación preparada.`,
         'success',
