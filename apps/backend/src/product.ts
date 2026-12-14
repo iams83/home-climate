@@ -52,8 +52,8 @@ export async function prepareProduct(
     const filesPrefix = `product/${config.project.name}/${config.deployment.environment}/`;
     const fileKey = (key: string) => {
       if (
-        !/^[a-zA-Z0-9_/-]+$/.test(key) ||
-        key.split('/').some((p) => !p || p === '.' || p === '..')
+        !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(key) ||
+        key.split('/').some((p) => p === '.' || p === '..')
       )
         throw new Error('PRODUCT_FILE_KEY_INVALID');
       return filesPrefix + key;
