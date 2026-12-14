@@ -94,15 +94,15 @@ const dinahosting = {
   ],
   compare: [
     'Recorrer los archivos del inventario release/node; comprobar rutas remotas sin seguir enlaces, consultar tamaños y leer contenido del bundle para calcular SHA-256.',
-    'Clasificar cada archivo como crear, reemplazar o sin cambios; guardar un plan de comparación en memoria. Los archivos adicionales quedan fuera de la subida.',
+    'Clasificar cada archivo como crear, reemplazar o sin cambios; enumerar nombres y tamaños de ficheros públicos extra, sin seguir enlaces ni leer su contenido. Guardar la revisión en memoria para autorizar la limpieza en Activar mantenimiento.',
   ],
   maintenance: [
-    'Tarea manual: detener Passenger o activar mantenimiento desde el panel y revisar el plan de copia; la sustitución del paquete completo no es atómica.',
+    'Tarea manual: revisar el plan, conservar copias recuperables y detener Passenger o activar mantenimiento desde el panel. Esta confirmación autoriza eliminar los extras enumerados después de subir y verificar el paquete; la sustitución del paquete completo no es atómica.',
     'Registrar tu confirmación. Mantener el sitio detenido ante fallos hasta completar la publicación o restaurar la copia anterior.',
   ],
   upload: [
     'Recomparar el destino contra el plan confirmado; abortar si ha cambiado. Para cada archivo cambiado comprobar el hash local y crear las carpetas necesarias.',
-    'Copiar release/node/<ruta> → <carpeta SFTP>/<ruta>, releer la copia y comprobar tamaño/SHA-256. Escribir REVISION al final; conservar archivos adicionales.',
+    'Copiar release/node/<ruta> → <carpeta SFTP>/<ruta>, releer la copia y comprobar tamaño/SHA-256. Escribir REVISION al final. Solo después, volver a inventariar y eliminar los ficheros/enlaces extra de la lista autorizada en Activar mantenimiento; verificar que ya no están y bloquear el avance si queda alguno.',
     'Publicar o comprobar .local/runtime/<ID>/secrets.enc.json y runtime.yaml de la generación preparada; solicitar 0600 al crearlos y comprobar el contenido. Conservar generaciones anteriores.',
   ],
   passenger: [
