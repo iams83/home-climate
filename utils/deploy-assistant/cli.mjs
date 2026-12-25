@@ -3,33 +3,30 @@ import { parseArgs } from 'node:util';
 import { readFile, lstat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { randomBytes } from 'node:crypto';
 import { AssistantClient, CliError, apiRoutes } from './cli-client.mjs';
 
-export const help = `Deploy Assistant CLI · JSON/NDJSON por stdout
+export const help = `Deploy Assistant CLI · JSON/NDJSON por stdout (sin contraseñas ni tokens)
+  vault status
   status | watch [--job ID] [--after N --session ID]
   jobs | job ID [--wait]
-  profile apply [--renew]
-  config load|preview|save [--input JSON|-]
+  profile apply [--renew] | profile set --input JSON|- [--no-persist]
+  config load|preview|save|connection|secrets|probe-sftp|probe-mysql [--input JSON|-]
   runtime prepare|activate
   process install|update|test|uninstall
-  run PASO [--wait] [--confirmation confirmed|verified --review ID --plan ID]
+  run PASO [--wait] [--confirmation confirmed|verified --review ID --plan ID --execution ID --retry --skip-remote]
   skip PASO [--confirmation confirmed --review ID]
   start [--force --wait] | stop [--wait]
-  plan [install|update|test|uninstall]
+  plan [install|update|test|uninstall] [--wait]
   branch NOMBRE --confirmation confirmed
-  secrets list|create|set NOMBRE|generate NOMBRE|remove NOMBRE|rename NOMBRE NUEVO|rekey
+  secrets list|generate NOMBRE|set NOMBRE --input -|remove NOMBRE|rename NOMBRE NUEVO
   api GET|POST /api/RUTA [--input JSON|-] | routes
 
 Opciones: --url http://127.0.0.1:4317 --destination local|dinahosting|aws
-  --password-stdin o --password-env NOMBRE (por defecto DEPLOY_ASSISTANT_PASSWORD)
-  --token-stdin o --token-env NOMBRE (por defecto DEPLOY_ASSISTANT_TOKEN)
-  Sin variable, solicita contraseña oculta si stdin es terminal. Nunca por argumento.
-  secrets set/rekey reciben {"value":"..."}/{"password":"..."} solo por stdin.
+  Opera sobre el almacén unificado abierto en memoria del servidor (TTL 4h) sin contraseñas ni tokens.
+  secrets set recibe {"value":"..."} solo por stdin; ningún comando devuelve valores de secretos.
   --poll-ms 500 --timeout-ms 1800000 --json
   Ctrl+C detiene el cliente/secuencia; no cancela la operación del launcher.
-Salidas: 0 correcto, 1 fallo, 2 uso, 3 intervención/resultado sin confirmar, 130 interrupción.
-AWS: configuración/Git; su proceso de publicación no está implementado en el launcher.
+Salidas: 0 correcto, 1 fallo, 2 uso, 3 intervención humana/resultado sin confirmar, 130 interrupción.
 `;
 
 async function readInput(stream, limit) {
@@ -52,71 +49,11 @@ async function readInput(stream, limit) {
   }
 }
 
-async function hiddenPassword(input, error, signal) {
-  if (!input.isTTY || typeof input.setRawMode !== 'function')
-    throw new CliError(
-      'Proporciona la contraseña mediante --password-stdin o una variable privada.',
-      2,
-    );
-  error.write('Contraseña del almacén (oculta): ');
-  const wasRaw = input.isRaw;
-  input.setRawMode(true);
-  input.setEncoding('utf8');
-  input.resume();
-  return new Promise((done, reject) => {
-    let value = '';
-    const finish = (cause) => {
-      input.off('data', receive);
-      input.off('end', ended);
-      signal?.removeEventListener('abort', abort);
-      input.setRawMode(wasRaw);
-      input.pause();
-      error.write('\n');
-      const result = value;
-      value = '';
-      if (cause) reject(cause);
-      else done(result);
-    };
-    const abort = () => finish(new CliError('Interrumpido.', 130));
-    const ended = () => finish(new CliError('Entrada privada cerrada.', 2));
-    const receive = (chunk) => {
-      for (const char of chunk) {
-        if (char === '\r' || char === '\n') {
-          finish();
-          return;
-        }
-        if (char === '\u0003') {
-          abort();
-          return;
-        }
-        if (char === '\u007f' || char === '\b') value = Array.from(value).slice(0, -1).join('');
-        else if (char >= ' ' && char !== '\u001b') value += char;
-        if (Buffer.byteLength(value) > 1024) {
-          finish(new CliError('Contraseña demasiado larga.', 2));
-          return;
-        }
-      }
-    };
-    input.on('data', receive);
-    input.once('end', ended);
-    signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted) abort();
-  });
-}
-
 export async function runCli(
   args,
-  {
-    input = process.stdin,
-    output = process.stdout,
-    error = process.stderr,
-    env = process.env,
-    fetch,
-    sleep,
-    signal,
-  } = {},
+  { input = process.stdin, output = process.stdout, env = process.env, fetch, sleep, signal } = {},
 ) {
-  let client, privatePassword, privateToken;
+  let client;
   const write = (data) => output.write(JSON.stringify(data) + '\n');
   try {
     let parsed;
@@ -129,17 +66,17 @@ export async function runCli(
           json: { type: 'boolean' },
           url: { type: 'string' },
           destination: { type: 'string', default: 'local' },
-          'password-stdin': { type: 'boolean' },
-          'password-env': { type: 'string' },
-          'token-stdin': { type: 'boolean' },
-          'token-env': { type: 'string' },
           input: { type: 'string' },
           wait: { type: 'boolean' },
           force: { type: 'boolean' },
           renew: { type: 'boolean' },
+          retry: { type: 'boolean' },
+          'skip-remote': { type: 'boolean' },
+          'no-persist': { type: 'boolean' },
           confirmation: { type: 'string' },
           review: { type: 'string' },
           plan: { type: 'string' },
+          execution: { type: 'string' },
           job: { type: 'string' },
           after: { type: 'string', default: '0' },
           session: { type: 'string' },
@@ -149,7 +86,7 @@ export async function runCli(
       });
     } catch {
       throw new CliError(
-        'Argumentos inválidos. Usa --help; no pases contraseñas por argumento.',
+        'Argumentos inválidos. Usa --help; el CLI opera sin contraseñas ni tokens.',
         2,
       );
     }
@@ -160,6 +97,7 @@ export async function runCli(
     }
     const [command, action, name, newName] = p;
     const arity = {
+      vault: [2],
       status: [1],
       watch: [1],
       jobs: [1],
@@ -181,52 +119,9 @@ export async function runCli(
     };
     if (!arity[command]?.includes(p.length))
       throw new CliError('Comando o número de argumentos inválido. Usa --help.', 2);
-    if (v['password-stdin'] && (v['password-env'] || v.input === '-'))
-      throw new CliError('--password-stdin no se combina con --password-env ni --input -.', 2);
-    const passwordEnv = v['password-env'] ?? 'DEPLOY_ASSISTANT_PASSWORD';
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(passwordEnv))
-      throw new CliError('Nombre de variable inválido.', 2);
-    privatePassword = v['password-stdin'] ? undefined : env[passwordEnv];
-    delete env[passwordEnv];
-    const tokenEnv = v['token-env'] ?? 'DEPLOY_ASSISTANT_TOKEN';
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv))
-      throw new CliError('Nombre de variable inválido.', 2);
-    privateToken = v['token-stdin'] ? undefined : env[tokenEnv];
-    delete env[tokenEnv];
-    const usingToken = Boolean(v['token-stdin'] || v['token-env'] || privateToken !== undefined);
-    if (
-      usingToken &&
-      (v['password-stdin'] ||
-        v['password-env'] ||
-        privatePassword !== undefined ||
-        (v['token-stdin'] && (v['token-env'] || v.input === '-')))
-    )
-      throw new CliError(
-        'Elige un único canal privado: token o contraseña; stdin no se comparte con --input -.',
-        2,
-      );
-    const privateValues = new Set([privatePassword, privateToken].filter(Boolean));
-    const token = usingToken
-      ? async () => {
-          if (privateToken === undefined && v['token-stdin'])
-            privateToken = (await readInput(input, 12002)).replace(/\r?\n$/, '');
-          if (!privateToken)
-            throw new CliError('Falta el token en el canal privado seleccionado.', 2);
-          return privateToken;
-        }
-      : undefined;
-    const password = async () => {
-      if (privatePassword !== undefined) return privatePassword;
-      if (v['password-stdin'])
-        privatePassword = (await readInput(input, 1026)).replace(/\r?\n$/, '');
-      else privatePassword = await hiddenPassword(input, error, signal);
-      privateValues.add(privatePassword);
-      return privatePassword;
-    };
+
     client = new AssistantClient({
       url: v.url ?? env.DEPLOY_ASSISTANT_URL ?? 'http://127.0.0.1:4317',
-      password,
-      token,
       fetch,
       sleep,
       signal,
@@ -234,7 +129,6 @@ export async function runCli(
       timeoutMs: Number(v['timeout-ms']),
       emit: write,
     });
-    for (const secret of privateValues) client.protect(secret);
     const destination = client.destination(v.destination);
     if (v.confirmation !== undefined && !['confirmed', 'verified'].includes(v.confirmation))
       throw new CliError('Confirmación inválida.', 2);
@@ -243,23 +137,29 @@ export async function runCli(
     if (Number(v.after) > 0 && !v.session)
       throw new CliError('Reanuda el journal con --after y --session juntos.', 2);
     const options = Object.fromEntries(
-      ['confirmation', 'review', 'plan'].filter((k) => v[k] !== undefined).map((k) => [k, v[k]]),
+      ['confirmation', 'review', 'plan', 'execution']
+        .filter((k) => v[k] !== undefined)
+        .map((k) => [k, v[k]]),
     );
-    // Prevent silently ignored authorization flags and accidental commands.
-    if (Object.keys(options).length && !['run', 'skip', 'branch'].includes(command))
+    if (v.retry) options.retry = true;
+    if (v['skip-remote']) options.skipRemote = true;
+    if (Object.keys(options).length && !['run', 'skip', 'branch', 'plan'].includes(command))
       throw new CliError(
-        'Las confirmaciones se aplican a un paso concreto con run/skip/branch.',
+        'Las confirmaciones y parámetros de ejecución se aplican a run/skip/branch/plan.',
         2,
       );
     if (v.force && command !== 'start') throw new CliError('--force solo pertenece a start.', 2);
     if (v.renew && !(command === 'profile' && action === 'apply'))
       throw new CliError('--renew solo pertenece a profile apply.', 2);
+    if (v['no-persist'] && !(command === 'profile' && action === 'set'))
+      throw new CliError('--no-persist solo pertenece a profile set.', 2);
+
     let payload;
     if (v.input !== undefined) {
-      if (!['api', 'config', 'secrets'].includes(command))
+      if (!['api', 'config', 'secrets', 'profile'].includes(command))
         throw new CliError('--input no pertenece a este comando.', 2);
       if (v.input === '-') {
-        if (input.isTTY) throw new CliError('Canaliza el JSON privado por stdin.', 2);
+        if (input.isTTY) throw new CliError('Canaliza el JSON por stdin.', 2);
         payload = await readInput(input, 900 * 1024);
       } else {
         if (command === 'secrets')
@@ -294,12 +194,15 @@ export async function runCli(
         if (typeof value === 'string') client.protect(value);
         else if (value && typeof value === 'object') Object.values(value).forEach(protect);
       };
-      // Secret operations receive sensitive input; public configuration remains readable.
       if (command === 'secrets') protect(payload);
     }
+
     let result;
     if (command === 'routes') result = apiRoutes;
-    else if (command === 'status') result = await client.state(destination);
+    else if (command === 'vault') {
+      if (action !== 'status') throw new CliError('Usa vault status.', 2);
+      result = await client.vaultStatus();
+    } else if (command === 'status') result = await client.state(destination);
     else if (command === 'watch' || (command === 'job' && v.wait)) {
       await client.watch(destination, {
         job: command === 'job' ? action : v.job,
@@ -318,21 +221,29 @@ export async function runCli(
           3,
         );
     } else if (command === 'profile') {
-      if (action !== 'apply') throw new CliError('Usa profile apply.', 2);
-      result = await client.applyProfile(destination, { renew: v.renew });
+      if (action === 'apply') result = await client.applyProfile(destination, { renew: v.renew });
+      else if (action === 'set') {
+        if (!payload) throw new CliError('Proporciona el JSON del perfil con --input.', 2);
+        result = await client.setProfile(destination, payload, { persist: !v['no-persist'] });
+      } else throw new CliError('Usa profile apply o profile set.', 2);
     } else if (command === 'config') {
-      if (!['load', 'preview', 'save'].includes(action))
+      if (
+        !['load', 'preview', 'save', 'connection', 'secrets', 'probe-sftp', 'probe-mysql'].includes(
+          action,
+        )
+      )
         throw new CliError('Operación de configuración inválida.', 2);
-      if (action !== 'load' && !payload)
+      if (['preview', 'save'].includes(action) && !payload)
         throw new CliError('Proporciona el JSON de la operación con --input.', 2);
       result = await client.configuration(destination, action, payload);
     } else if (command === 'runtime') {
       if (action === 'prepare') result = await client.prepareRuntime(destination);
       else if (action === 'activate' && destination === 'local')
-        result = await client.activateRuntime(await client.state('local'));
+        result = await client.activateRuntime();
       else throw new CliError('Usa runtime prepare o runtime activate --destination local.', 2);
     } else if (command === 'process') result = await client.select(destination, action);
-    else if (command === 'plan') result = await client.plan(destination, action);
+    else if (command === 'plan')
+      result = await client.plan(destination, action, { ...options, wait: Boolean(v.wait) });
     else if (command === 'skip')
       result = await client.request('POST', `/api/${client.runnable(destination)}/skip`, {
         step: action,
@@ -340,22 +251,26 @@ export async function runCli(
       });
     else if (command === 'run' || command === 'start' || command === 'stop') {
       const step = command === 'run' ? action : command;
-      result = await client.launch(destination, step, {
-        ...options,
-        ...(v.force ? { force: 'true' } : {}),
-      });
-      if (typeof result.job !== 'string' || !result.job)
-        throw new CliError(
-          'Respuesta sin ID de trabajo. Consulta status/jobs antes de repetir la orden.',
-          3,
-        );
-      client.event('accepted', { destination, step, job: result.job });
-      if (v.wait) {
-        await client.watch(destination, {
-          job: result.job,
-          cleanupRuntimeKeys: step === 'prune-runtime',
+      if (destination === 'aws' && command === 'run') {
+        result = await client.runAwsStep(step, { ...options, wait: Boolean(v.wait) });
+      } else {
+        result = await client.launch(destination, step, {
+          ...options,
+          ...(v.force ? { force: 'true' } : {}),
         });
-        return 0;
+        if (typeof result.job !== 'string' || !result.job)
+          throw new CliError(
+            'Respuesta sin ID de trabajo. Consulta status/jobs antes de repetir la orden.',
+            3,
+          );
+        client.event('accepted', { destination, step, job: result.job });
+        if (v.wait) {
+          await client.watch(destination, {
+            job: result.job,
+            cleanupRuntimeKeys: step === 'prune-runtime',
+          });
+          return 0;
+        }
       }
     } else if (command === 'branch') {
       await client.connect();
@@ -365,23 +280,15 @@ export async function runCli(
         ...options,
       });
     } else if (command === 'secrets') {
-      if (!['list', 'create', 'set', 'generate', 'remove', 'rename', 'rekey'].includes(action))
+      if (!['list', 'set', 'generate', 'remove', 'rename'].includes(action))
         throw new CliError('Operación de secretos inválida.', 2);
-      if (['set', 'rekey'].includes(action) && (!payload || v.input !== '-'))
-        throw new CliError('Esta operación necesita --input - con JSON privado.', 2);
-      await client.unlock(action === 'create');
-      if (action === 'list') result = { names: client.vault.names() };
-      else {
-        if (action === 'set' || action === 'generate') {
-          const value = action === 'generate' ? randomBytes(32).toString('hex') : payload.value;
-          client.protect(value);
-          client.vault.put(name, value, client.vault.names().includes(name) ? name : null);
-        } else if (action === 'remove') client.vault.remove(name);
-        else if (action === 'rename') client.vault.put(newName, client.value(name), name);
-        else if (action === 'rekey') await client.vault.rekey(client.protect(payload.password));
-        await client.saveVault();
-        result = { saved: true, ...(name ? { name: newName ?? name } : {}) };
-      }
+      if (action === 'set' && (!payload || v.input !== '-' || typeof payload.value !== 'string'))
+        throw new CliError('secrets set necesita --input - con {"value":"..."} por stdin.', 2);
+      result = await client.secrets(action, {
+        name,
+        newName,
+        value: payload?.value,
+      });
     } else if (command === 'api') {
       const method = action,
         path = name;
@@ -406,8 +313,6 @@ export async function runCli(
     });
     return code;
   } finally {
-    privatePassword = undefined;
-    privateToken = undefined;
     client?.close();
   }
 }

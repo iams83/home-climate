@@ -1,7 +1,8 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { readFile, copyFile } from 'node:fs/promises';
+import { readFile, writeFile, copyFile } from 'node:fs/promises';
+import { parse, stringify } from 'yaml';
 import {
   loadBuildConfig,
   loadConfig,
@@ -15,8 +16,17 @@ import { configurationFilesFor } from '../scripts/release-config.mjs';
 import { createRuntimeConfiguration } from '../utils/deploy-assistant/runtime-configuration.mjs';
 const sourceRoot = resolve(import.meta.dirname, '..');
 const templateRoot = await configurationFixture({ after });
-await copyFile(resolve(sourceRoot, 'config/base.yaml'), resolve(templateRoot, 'config/base.yaml'));
-const templateDestinations = loadEnabledDestinations({ rootDir: templateRoot, env: {} });
+const templateDestinations = loadEnabledDestinations({ rootDir: sourceRoot, env: {} });
+const baseConfig = parse(await readFile(resolve(sourceRoot, 'config/base.yaml'), 'utf8'));
+for (const destination of ['local', 'dinahosting', 'aws'])
+  if (!templateDestinations.includes(destination)) {
+    baseConfig.destinations ??= {};
+    baseConfig.destinations[destination] = {
+      ...baseConfig.destinations[destination],
+      enable: false,
+    };
+  }
+await writeFile(resolve(templateRoot, 'config/base.yaml'), stringify(baseConfig));
 for (const file of [
   ...configurationFilesFor(templateDestinations).filter((file) => file !== 'base.yaml'),
   ...['dev', 'main'].flatMap((environment) =>

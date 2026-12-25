@@ -7,7 +7,7 @@ import {
   renderStepOperations,
   type ConfigurationPaths,
 } from './local.js';
-import { unifiedSecret, unifiedSource } from './secret-source.js';
+import { unifiedSource } from './secret-source.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
 import { obsoleteRuntimeKeyNames } from './runtime-key-cleanup.mjs';
 type Target = {
@@ -65,12 +65,15 @@ type State = {
     requiredSecrets: string[];
     paths?: ConfigurationPaths;
   };
-  comparison:
-    | null
-    | {
-        id: string;
-        entries: { path: string; size: number; action: string; type?: 'file' | 'link' }[];
-      };
+  comparison: null | {
+    id: string;
+    entries: {
+      path: string;
+      size: number;
+      action: 'create' | 'replace' | 'same' | 'extra';
+      type?: 'file' | 'link';
+    }[];
+  };
   removal?: null | {
     id: string;
     root: string;
@@ -167,12 +170,22 @@ async function cleanRuntimeKeys(next: State) {
         'Puedes retirar del almacén unificado las claves de los runtimes eliminados.';
       return;
     }
-    const removed = await source.removeSaved(names);
-    if (removed === null) {
-      runtimeKeyCleanupNotice =
-        'Desbloquea el almacén unificado y guarda los cambios pendientes para retirar las claves obsoletas.';
-      return;
+    const response = await fetch('/api/dinahosting/clean-runtime-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': next.csrf },
+      body: JSON.stringify({}),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      if (['VAULT_LOCKED', 'VAULT_DIRTY'].includes(result.code)) {
+        runtimeKeyCleanupNotice =
+          'Desbloquea el almacén unificado y guarda los cambios pendientes para retirar las claves obsoletas.';
+        return;
+      }
+      throw new Error(result.error || 'No se pudieron retirar las claves obsoletas.');
     }
+    const removed: number = result.removed || 0;
+    await source.sync();
     runtimeKeyCleanupJob = job;
     runtimeKeyCleanupComplete = true;
     runtimeKeyCleanupNotice =
@@ -321,11 +334,9 @@ async function executeStep(id: string) {
   if (id === 'passenger') {
     const generation = data?.runtimeGeneration;
     if (!generation?.uploaded) throw new Error('Publica primero la generación del runtime.');
-    const passwordName = `launcher.runtime.dinahosting.${target()?.environment}.${generation.generation}.password`;
     return post('run', {
       step: id,
       generation: generation.generation,
-      password: unifiedSecret(passwordName),
     });
   }
   if (id === 'runtime') {
@@ -376,7 +387,7 @@ function comparisonView() {
   if (!rows) return '';
   const count = (action: string) => rows.filter((e) => e.action === action).length;
   const extraCount = count('extra');
-  return `<section class="panel dh-comparison"><div class="panel-heading"><span>Plan de subida y revisión SFTP</span><span>${count('create')} nuevos · ${count('replace')} reemplazos · ${count('same')} iguales · ${extraCount} extra</span></div><div class="dh-file-list"><table class="history-table"><thead><tr><th>Archivo</th><th>Acción</th><th>Bytes</th></tr></thead><tbody>${rows.map((e) => `<tr><td><code>${escape(e.path)}</code></td><td><span class="badge ${e.action === 'same' ? 'ok' : 'warn'}">${e.action === 'extra' ? (e.type === 'link' ? 'Enlace extra · revisar' : 'Fichero extra · revisar') : ({ create: 'Crear', replace: 'Reemplazar', same: 'Sin cambios' }[e.action] || '')}</span></td><td>${e.size}</td></tr>`).join('')}</tbody></table></div>${extraCount ? `<p class="notice production" role="status">Se detectaron ${extraCount} ficheros o enlaces públicos fuera del paquete. La confirmación de Activar mantenimiento autoriza su eliminación después de verificar la subida.</p>` : '<p class="workflow-note">No se encontraron ficheros públicos fuera del paquete.</p>'}<p class="workflow-note">La comprobación solo enumera nombres y tamaños: no descarga ni borra extras. Excluye rutas ocultas/privadas (incluido .local), el directorio configurado de ficheros si está dentro de la carpeta de aplicación, datos, secretos, tmp/ de Passenger y carpetas comunes de usuario (uploads, photos, fotos, images, media, storage).</p></section>`;
+  return `<section class="panel dh-comparison"><div class="panel-heading"><span>Plan de subida y revisión SFTP</span><span>${count('create')} nuevos · ${count('replace')} reemplazos · ${count('same')} iguales · ${extraCount} extra</span></div><div class="dh-file-list"><table class="history-table"><thead><tr><th>Archivo</th><th>Acción</th><th>Bytes</th></tr></thead><tbody>${rows.map((e) => `<tr><td><code>${escape(e.path)}</code></td><td><span class="badge ${e.action === 'same' ? 'ok' : 'warn'}">${e.action === 'extra' ? (e.type === 'link' ? 'Enlace extra · revisar' : 'Fichero extra · revisar') : { create: 'Crear', replace: 'Reemplazar', same: 'Sin cambios' }[e.action] || ''}</span></td><td>${e.size}</td></tr>`).join('')}</tbody></table></div>${extraCount ? `<p class="notice production" role="status">Se detectaron ${extraCount} ficheros o enlaces públicos fuera del paquete. La confirmación de Activar mantenimiento autoriza su eliminación después de verificar la subida.</p>` : '<p class="workflow-note">No se encontraron ficheros públicos fuera del paquete.</p>'}<p class="workflow-note">La comprobación solo enumera nombres y tamaños: no descarga ni borra extras. Excluye rutas ocultas/privadas (incluido .local), el directorio configurado de ficheros si está dentro de la carpeta de aplicación, datos, secretos, tmp/ de Passenger y carpetas comunes de usuario (uploads, photos, fotos, images, media, storage).</p></section>`;
 }
 function removalView() {
   const plan = data?.removal;
@@ -501,7 +512,7 @@ export async function dinahostingClick(button: HTMLButtonElement) {
     try {
       const name = `launcher.runtime.dinahosting.${target()?.environment}.${generation.generation}.password`;
       const output = document.querySelector<HTMLElement>('[data-runtime-key-value]');
-      if (output) output.textContent = unifiedSecret(name);
+      if (output) output.textContent = await unifiedSource().reveal(name);
     } catch (cause) {
       error = (cause as Error).message;
       redraw();

@@ -1,7 +1,7 @@
 # Asistente de despliegue
 
 **Desde un agente:** empieza por la [lectura según la tarea del CLI](CLI.md#lectura-según-la-tarea).
-Para autorizarlo con un token, consulta solo [token temporal del almacén](CLI.md#token-temporal-del-almacén).
+Para la sesión abierta en memoria del servidor (4h), consulta [sesión en caliente del almacén](CLI.md#sesión-en-caliente-del-almacén).
 Esta página describe el manejo de la interfaz web.
 
 Servidor Node local con web y [CLI para agentes](CLI.md) para editar configuración, gestionar secretos y ejecutar Local/Dinahosting. Los planes de AWS en la web comprueban Git y la cuenta, despliegan platform después de confirmar el ensamblado revisado y siguen CodePipeline por SHA e ID. La web también prepara los secretos y permite reintentar Publish. Consulta la [guía de AWS](../../docs/aws.md) y el [estado](../../docs/estado.md) antes de retomar una instalación.
@@ -10,9 +10,7 @@ Para operar, sigue Arranque y el recorrido mínimo. Consulta después solo el ap
 
 ## Arranque
 
-Para agentes y terminal está disponible el [CLI](CLI.md): utiliza la misma API,
-gestiona el almacén en memoria, genera runtimes y sigue operaciones sin navegador.
-No necesita reiniciar un launcher que ya ofrezca el contrato de configuración 7.
+Para agentes y terminal está disponible el [CLI](CLI.md): utiliza la misma API (contrato de configuración 8), opera sobre la sesión en memoria del almacén del servidor sin contraseñas ni tokens y controla Local, Dinahosting y AWS sin navegador.
 
 Base de datos y ficheros son [recursos opcionales](../../docs/configuracion.md#recursos-opcionales): puedes seleccionar `provider: none` en el editor YAML. Sin base de datos desactiva también auth. El worker no exige OAuth/SQL para esos servicios y la aceptación manual comprueba las funciones habilitadas; el almacén unificado y las generaciones de secretos conservan su flujo habitual.
 
@@ -111,7 +109,7 @@ Las credenciales SFTP de sesión caducan a los 30 minutos. Antes de las operacio
 | `secrets.enc.json` | Solo entradas utilizadas por el runtime, incluidas referencias dentro de strings.             |
 | Contraseña nueva   | Cifrada en el maestro bajo `launcher.runtime.<destino>.<entorno>.<ID>.password`.              |
 
-El cliente (navegador o CLI) descifra/cifra el subconjunto y conserva la contraseña maestra en memoria. Generar asigna un UUID en Local y ocho caracteres alfanuméricos aleatorios en Dinahosting, y fija rutas calculadas. Una colisión remota con contenido distinto exige generar de nuevo. Cambios de capas, acceso o contexto invalidan lo preparado. Genera otro runtime para aplicar cambios en secretos. Tras aceptar una actualización de Dinahosting, el cliente retira las contraseñas de generaciones anteriores cuya eliminación confirma el inventario remoto final. La [guía de Dinahosting](../../docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar) explica cómo retomar la retirada y conservar copias de recuperación.
+El servidor resuelve y cifra el subconjunto desde la sesión caliente del almacén unificado en memoria (sin transmitir la contraseña maestra ni secretos al navegador o al CLI). Generar asigna un UUID en Local y ocho caracteres alfanuméricos aleatorios en Dinahosting, y fija rutas calculadas. Una colisión remota con contenido distinto exige generar de nuevo. Cambios de capas, acceso o contexto invalidan lo preparado. Genera otro runtime para aplicar cambios en secretos. Tras aceptar una actualización de Dinahosting, `POST /api/dinahosting/clean-runtime-keys` retira las contraseñas de generaciones anteriores cuya eliminación confirma el inventario remoto final. La [guía de Dinahosting](../../docs/dinahosting.md#limpieza-de-runtimes-tras-actualizar) explica cómo retomar la retirada y conservar copias de recuperación.
 
 - **Local:** `.local/<entorno>/local/deployments/<UUID>/`; el YAML selecciona ese sobre, nunca el maestro. `current-runtime.json` conserva selección/rutas/huellas, sin clave. Arrancar reutiliza esa generación y entrega su clave privadamente al proceso.
 - **Dinahosting:** configuración/sobre preparados en memoria hasta la subida a `<carpeta SFTP>/.local/runtime/<ID>/`, sin copia local de esa generación. Snapshot/sobre con 0600 y verificación. `services.secrets.file` es relativo a `app.homeDir`, la carpeta vista por Passenger, y no puede salir de ella. Tras subir, **Configurar Passenger automáticamente** recibe transitoriamente la clave de generación, escribe `passenger-key.json` (0600) y su ruta en SetEnv. Protege código/configuración físicos y retira únicamente el bloqueo global que haya dejado la Desinstalación; conserva las demás directivas. `start.cjs` inyecta la clave en el proveedor file, sin modificar process.env. El launcher no descifra el sobre ni conserva la clave en logs/estado/archivos locales. Ver [contrato de Passenger](../../docs/dinahosting.md#crear-y-publicar-el-paquete).
@@ -174,13 +172,9 @@ Dinahosting compara SHA-256 y verifica la subida; no borra archivos adicionales 
 
 ## Gestor de secretos independiente
 
-El almacén unificado incluye **Crear token** cuando está desbloqueado y guardado.
-Elige la duración del acceso (1 hora, 4 horas, 8 horas, 3 días o 7 días), copia el valor y sigue los [canales privados del CLI](CLI.md#token-temporal-del-almacén). El intervalo comienza al crear el token; la opción inicial es 1 hora.
-**Tokens CLI** muestra caducidades y permite revocar, también con el almacén
-bloqueado. La expiración limita nuevas aperturas; los runtimes ya iniciados
-continúan funcionando. La guía del CLI concentra límites y recuperación.
+El almacén unificado se mantiene desbloqueado en la memoria del servidor durante **4 horas** (nunca en disco), de modo que al recargar o reconectar desde el navegador sigue abierto sin volver a pedir la contraseña y el [CLI](CLI.md) puede operar despliegues y configuraciones sin acceder a la contraseña ni a los valores. Pulsar **Bloquear** o reiniciar el servidor borra inmediatamente la sesión de memoria.
 
-**Secretos** es una sección única del asistente y fija el almacén unificado local como fuente del sistema para todos los destinos. Las vistas de cada despliegue son Configuración, Proceso e Historial. Los proveedores de secretos del servidor se seleccionan en Configuración; no cambian la fuente del asistente. **Abrir fichero…**, arrastrar un sobre o **Nuevo fichero…** añaden sesiones independientes con contraseña, selección, búsqueda, cambios y bloqueo. Cambiar de fichero no cierra otros; bloquear/cerrar pide resolver cambios pendientes. El maestro no se sustituye ni cierra al abrir otro.
+**Secretos** es una sección única del asistente y fija el almacén unificado local como fuente del sistema para todos los destinos. Las vistas de cada despliegue son Configuración, Proceso e Historial. Los proveedores de secretos del servidor se seleccionan en Configuración; no cambian la fuente del asistente. **Abrir fichero…**, arrastrar un sobre o **Nuevo fichero…** añaden sesiones independientes en memoria del navegador con contraseña, selección, búsqueda, cambios y bloqueo tras diez minutos inactivo. Cambiar de fichero no cierra otros; bloquear/cerrar pide resolver cambios pendientes. El maestro no se sustituye ni cierra al abrir otro.
 
 Permite mostrar valores, crear/editar/renombrar/borrar, generar valores, renovar contraseña y guardar/descargar. **Copiar entrada/todas al unificado** revisa conflictos, sin borrar origen ni guardar automáticamente. Los archivos adicionales nunca alimentan la configuración.
 

@@ -5,13 +5,12 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { AssistantClient, CliError } from '../utils/deploy-assistant/cli-client.mjs';
+import { AssistantClient } from '../utils/deploy-assistant/cli-client.mjs';
 import { runCli } from '../utils/deploy-assistant/cli.mjs';
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
 import { encryptSecrets, decryptSecrets } from '../apps/backend/dist/secrets.js';
 import { publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
 import { writeConfiguration } from './config-fixture.mjs';
-import { sealUnlockToken } from '../utils/deploy-assistant/unlock-token.mjs';
 
 const masterPassword = 'fictional-cli-master-password';
 const runtimeSecret = 'fictional-google-secret-not-for-output';
@@ -20,7 +19,7 @@ const values = {
   'private.unused': 'fictional-unrelated-private-value',
 };
 const makeState = () => ({
-  checkout: { branch: 'main', revision: 'a', fingerprint: 'fp' },
+  checkout: { branch: 'main', revision: 'a', fingerprint: 'fp', environment: 'main' },
   process: 'update',
   selected: 'main',
   application: { running: false },
@@ -35,17 +34,20 @@ const makeState = () => ({
 });
 
 function fake(options = {}) {
-  let encoded = encryptSecrets({ ...values, ...options.values }, masterPassword),
-    version = 'v1',
-    context = 'context-1',
-    counter = 0;
-  const state = makeState(),
-    calls = [],
-    events = [];
+  const vaultEntries = { ...values, ...options.values };
+  let vaultUnlocked = options.unlocked ?? true;
+  let context = 'context-1';
+  let counter = 0;
+  let awsPlatformJob = options.awsPlatformJob ?? null;
+  let awsPlatformPoll = 0;
+  const state = makeState();
+  const calls = [];
+  const events = [];
   const fetch = async (url, request = {}) => {
-    const path = new URL(url).pathname;
+    const parsed = new URL(url);
+    const path = parsed.pathname;
     const body = request.body ? JSON.parse(request.body) : undefined;
-    calls.push({ path, ...request, body });
+    calls.push({ path, search: parsed.search, ...request, body });
     const json = (data, status = 200) =>
       new Response(JSON.stringify(data), {
         status,
@@ -53,50 +55,125 @@ function fake(options = {}) {
       });
     if (path === '/api/deployment/state')
       return json({
-        configurationVersion: 7,
+        configurationVersion: 8,
         csrf: 'fictional-csrf-token',
         context,
         environment: 'main',
+        enabledDestinations: ['local', 'dinahosting', 'aws'],
+        vault: {
+          exists: true,
+          unlocked: vaultUnlocked,
+          dirty: false,
+          expiresAt: vaultUnlocked ? '2026-12-19T16:00:00.000Z' : null,
+          count: vaultUnlocked ? Object.keys(vaultEntries).length : 0,
+        },
       });
     assert.equal(request.headers.Origin, 'http://127.0.0.1:4317');
     assert.equal(request.headers['X-CSRF-Token'], 'fictional-csrf-token');
-    if (path === '/api/deployment/secrets') {
-      if (request.method === 'GET')
-        return json({ exists: true, encoded, version, reference: 'master-ref' });
-      if (body.version !== version) return json({ error: 'El fichero ha cambiado.' }, 409);
-      encoded = body.encoded;
-      version = 'v' + (++counter + 1);
-      return json({ version });
-    }
-    if (path === '/api/configuration/runtime-template')
+    if (path === '/api/vault/state')
       return json({
-        context,
-        environment: 'main',
-        generation: 'new-generation',
-        names: options.missing ? ['absent.secret'] : ['google.clientSecret'],
+        exists: true,
+        unlocked: vaultUnlocked,
+        dirty: false,
+        expiresAt: vaultUnlocked ? '2026-12-19T16:00:00.000Z' : null,
+        count: vaultUnlocked ? Object.keys(vaultEntries).length : 0,
+        names: vaultUnlocked ? Object.keys(vaultEntries).sort() : [],
+        webAuthorized: false,
       });
-    if (path === '/api/configuration/runtime-stage') {
-      assert.equal(body.context, 'context-1');
-      assert.deepEqual(decryptSecrets(body.encoded, body.password), {
-        'google.clientSecret': runtimeSecret,
-      });
+    if (path === '/api/vault/entries') {
+      if (!vaultUnlocked) return json({ error: 'Almacén bloqueado.', code: 'VAULT_LOCKED' }, 409);
+      if (body.action === 'put') vaultEntries[body.name] = body.value;
+      else if (body.action === 'generate') vaultEntries[body.name] = 'a'.repeat(64);
+      else if (body.action === 'remove') delete vaultEntries[body.name];
+      else if (body.action === 'rename') {
+        vaultEntries[body.newName] = vaultEntries[body.name];
+        delete vaultEntries[body.name];
+      }
+      return json({ saved: true, name: body.newName ?? body.name });
+    }
+    if (path === '/api/configuration/runtime-prepare') {
+      if (!vaultUnlocked) return json({ error: 'Almacén bloqueado.', code: 'VAULT_LOCKED' }, 409);
+      if (options.missing)
+        return json(
+          { error: 'Faltan secretos.', code: 'MISSING_SECRETS', missing: ['absent.secret'] },
+          409,
+        );
       state.runtimeGeneration = {
         generation: 'new-generation',
         passwordName: 'launcher.runtime.local.main.new-generation.password',
       };
-      return json({ generation: 'new-generation', runtimeFile: 'runtime.yaml', count: 1 });
+      return json({
+        generation: 'new-generation',
+        runtimeFile: 'runtime.yaml',
+        keyEnv: 'APP_SECRETS_KEY',
+        count: 1,
+        passwordName: 'launcher.runtime.local.main.new-generation.password',
+      });
     }
-    if (path === '/api/configuration/runtime-key') return json({ ok: true });
-    if (path === '/api/configuration/load' || path === '/api/configuration/preview')
-      return json({ valid: true, files: [], reference: 'configuration-ref' });
+    if (path === '/api/configuration/runtime-activate') {
+      if (!vaultUnlocked) return json({ error: 'Almacén bloqueado.', code: 'VAULT_LOCKED' }, 409);
+      return json({ ok: true, generation: 'new-generation' });
+    }
+    if (
+      [
+        '/api/configuration/load',
+        '/api/configuration/preview',
+        '/api/configuration/connection',
+        '/api/configuration/secrets',
+        '/api/configuration/probe-sftp',
+        '/api/configuration/probe-mysql',
+      ].includes(path)
+    )
+      return json({ valid: true, ok: true, files: [], reference: 'configuration-ref' });
     if (path === '/api/local/state' || path === '/api/dinahosting/state') return json(state);
+    if (path === '/api/aws/state')
+      return json({
+        branch: 'main',
+        environment: 'main',
+        context,
+        enabled: true,
+        profile: { 'credentials.profile': 'fixture-aws' },
+        job: awsPlatformJob,
+      });
+    if (path === '/api/aws/check') {
+      if (body.step === 'review')
+        return json({
+          review: { id: 'review-id-1', revision: 'a'.repeat(40), stacks: [] },
+          context,
+          environment: 'main',
+        });
+      return json({ ok: true, step: body.step, context, environment: 'main' });
+    }
+    if (path === '/api/aws/platform') {
+      awsPlatformJob = {
+        id: 'platform-job-1',
+        status: 'running',
+        verifiedRevision: 'a'.repeat(40),
+      };
+      return json({ job: awsPlatformJob, context, environment: 'main' }, 202);
+    }
+    if (path === '/api/aws/platform/state') {
+      awsPlatformPoll++;
+      if (awsPlatformJob?.status === 'running' && awsPlatformPoll >= 2)
+        awsPlatformJob = { ...awsPlatformJob, status: 'succeeded' };
+      return json({ job: awsPlatformJob, context, environment: 'main' });
+    }
+    if (path === '/api/aws/pipeline') {
+      return json({
+        execution: '11111111-2222-3333-4444-555555555555',
+        revision: 'a'.repeat(40),
+        messages: [`${body.step} ok`],
+        context,
+        environment: 'main',
+      });
+    }
     if (path === '/api/local/process') {
       state.process = body.process;
       return json({ ok: true });
     }
     if (path === '/api/local/run' || path === '/api/local/control') {
-      const step = body.step ?? body.action,
-        id = 'job-' + ++counter;
+      const step = body.step ?? body.action;
+      const id = 'job-' + ++counter;
       const job = { id, step, status: 'passed' };
       state.job = job;
       state.history.push(job);
@@ -106,24 +183,21 @@ function fake(options = {}) {
       state.terminal.entries.push({ id: ++state.terminal.sequence, text: step + ' done\r\n' });
       return json({ job: id }, 202);
     }
-    if (path === '/api/deployment/profile') return json({ ok: true });
-    if (path === '/api/configuration/connection')
-      return json({
-        connection: {
-          provider: 'sftp_copy',
-          sftp: {
-            url: 'sftp://${secret.sftp.user}@example.invalid/app',
-            password: '${secret.sftp.password}',
-            fingerprint: 'SHA256:fictional',
-          },
-        },
-      });
+    if (path === '/api/deployment/profile/apply' || path === '/api/deployment/profile') {
+      if (!vaultUnlocked && path.endsWith('/apply'))
+        return json({ error: 'Almacén bloqueado.', code: 'VAULT_LOCKED' }, 409);
+      return json({ ok: true, configured: true });
+    }
+    if (path === '/api/dinahosting/clean-runtime-keys') {
+      if (options.cleanFail) return json({ error: 'El fichero ha cambiado.' }, 409);
+      delete vaultEntries['launcher.runtime.dinahosting.main.Old12345.password'];
+      return json({ removed: 1, names: ['launcher.runtime.dinahosting.main.Old12345.password'] });
+    }
     if (path === '/api/dinahosting/run') return json({ job: 'remote-job' }, 202);
-    return json({ error: 'Unknown test route' }, 404);
+    return json({ error: 'Unknown test route: ' + path }, 404);
   };
   const client = new AssistantClient({
     fetch,
-    password: async () => masterPassword,
     emit: (e) => events.push(e),
     sleep: async () => {},
   });
@@ -133,31 +207,28 @@ function fake(options = {}) {
     state,
     calls,
     events,
-    values: () => decryptSecrets(encoded, masterPassword),
-    encoded: () => encoded,
+    entries: vaultEntries,
+    setUnlocked: (v) => {
+      vaultUnlocked = v;
+    },
     change: () => {
       context = 'context-2';
     },
-    conflict: () => {
-      version = 'external';
-    },
   };
 }
+
 async function cli(args, fixture, stdin = '', env = {}) {
-  let stdout = '',
-    stderr = '';
+  let stdout = '';
   const code = await runCli(args, {
     fetch: fixture.fetch,
     sleep: async () => {},
     input: Readable.from([stdin]),
     output: { write: (s) => (stdout += s) },
-    error: { write: (s) => (stderr += s) },
     env,
   });
   return {
     code,
     stdout,
-    stderr,
     records: stdout.trim()
       ? stdout
           .trim()
@@ -200,52 +271,42 @@ test('CLI uses Origin/CSRF, rejects other hosts/redirects and never retries an u
   await assert.rejects(f.client.request('POST', '/arbitrary', {}), (e) => e.exitCode === 2);
 });
 
-test('CLI derives a selective runtime, saves its recovery key before stage and opens it for start', async () => {
+test('CLI delegates runtime preparation and activation to server without touching credentials', async () => {
   const f = fake();
   const prepared = await f.client.prepareRuntime('local');
   assert.equal(prepared.count, 1);
-  const saved = f.values();
-  assert.equal(typeof saved[prepared.passwordName], 'string');
-  assert.equal(saved['private.unused'], values['private.unused']);
-  const save = f.calls.findIndex(
-    (c) => c.path === '/api/deployment/secrets' && c.method === 'POST',
-  );
-  assert.ok(save < f.calls.findIndex((c) => c.path === '/api/configuration/runtime-stage'));
+  assert.ok(f.calls.some((c) => c.path === '/api/configuration/runtime-prepare'));
   await f.client.launch('local', 'start');
-  const key = f.calls.find((c) => c.path === '/api/configuration/runtime-key').body;
-  assert.equal(key.password, saved[prepared.passwordName]);
+  assert.ok(f.calls.some((c) => c.path === '/api/configuration/runtime-activate'));
   assert.ok(f.calls.some((c) => c.path === '/api/local/control' && c.body.action === 'start'));
-  f.client.event('result', {
-    ...saved,
-    encoded: f.encoded(),
-    password: masterPassword,
-    nested: ['password=' + runtimeSecret],
-  });
-  const output = JSON.stringify(f.events);
-  for (const secret of [masterPassword, runtimeSecret, values['private.unused'], key.password])
-    assert.equal(output.includes(secret), false);
+  // No passwords or secret files ever sent or received.
+  assert.equal(
+    f.calls.some((c) => c.body && 'password' in c.body),
+    false,
+  );
   f.client.close();
-  assert.equal(f.client.vault.unlocked, false);
 });
 
-test('CLI does not stage on missing secrets, vault conflict or a stale configuration context', async () => {
+test('CLI surfaces VAULT_LOCKED, missing secrets and stale configuration context with exit code 3', async () => {
+  const locked = fake({ unlocked: false });
+  const vaultStatus = await cli(['vault', 'status'], locked);
+  assert.equal(vaultStatus.code, 0);
+  assert.equal(vaultStatus.records[0].data.unlocked, false);
+
+  const lockedApply = await cli(['profile', 'apply'], locked);
+  assert.equal(lockedApply.code, 3);
+  assert.equal(lockedApply.records[0].error.code, 'VAULT_LOCKED');
+
+  const lockedList = await cli(['secrets', 'list'], locked);
+  assert.equal(lockedList.code, 3);
+  assert.equal(lockedList.records[0].error.code, 'VAULT_LOCKED');
+
   const missing = fake({ missing: true });
   await assert.rejects(
     missing.client.prepareRuntime('local'),
     (e) => e.exitCode === 3 && e.detail.missing[0] === 'absent.secret',
   );
-  assert.equal(
-    missing.calls.some((c) => c.path === '/api/configuration/runtime-stage'),
-    false,
-  );
-  const conflict = fake();
-  await conflict.client.unlock();
-  conflict.conflict();
-  await assert.rejects(conflict.client.prepareRuntime('local'), /cambiado/);
-  assert.equal(
-    conflict.calls.some((c) => c.path === '/api/configuration/runtime-stage'),
-    false,
-  );
+
   const stale = fake();
   const read = await stale.client.configuration('local');
   stale.change();
@@ -323,15 +384,9 @@ test('CLI watching detects retention gaps, replaced jobs, restarted launchers an
   );
 });
 
-test('CLI reconciles verified runtime deletions without touching active or unrelated keys', async () => {
+test('CLI reconciles verified Dinahosting runtime deletions server-side', async () => {
   const obsolete = 'launcher.runtime.dinahosting.main.Old12345.password';
-  const active = 'launcher.runtime.dinahosting.main.New12345.password';
-  const other = 'launcher.runtime.dinahosting.dev.Old12345.password';
-  const pending = 'launcher.runtime.dinahosting.main.Keep1234.password';
-  const passwords = Object.fromEntries(
-    [obsolete, active, other, pending].map((name) => [name, 'fictional-key']),
-  );
-  const f = fake({ values: passwords });
+  const f = fake({ values: { [obsolete]: 'fictional-key' } });
   Object.assign(f.state, {
     targets: [{ id: 'main', environment: 'main' }],
     runtimeGeneration: { generation: 'New12345' },
@@ -340,37 +395,27 @@ test('CLI reconciles verified runtime deletions without touching active or unrel
     steps: [{ id: 'prune-runtime', completed: true }],
   });
   await f.client.watch('dinahosting', { job: 'prune-job', cleanupRuntimeKeys: true });
-  f.state.runtimeCleanup.verified = true;
-  await f.client.watch('dinahosting', { job: 'prune-job' });
   assert.equal(
-    f.calls.some((call) => call.path === '/api/deployment/secrets'),
+    f.calls.some((c) => c.path === '/api/dinahosting/clean-runtime-keys'),
     false,
   );
-  await f.client.unlock();
-  f.conflict();
-  await assert.rejects(f.client.plan('dinahosting'), /ha cambiado/);
-  assert.equal(f.client.vault.dirty, false);
-  assert.ok(f.client.vault.names().includes(obsolete));
-  f.client.vault.lock();
+  f.state.runtimeCleanup.verified = true;
   assert.equal((await f.client.plan('dinahosting')).status, 'done');
-  const { [obsolete]: _removed, ...retained } = passwords;
-  assert.deepEqual(f.values(), { ...values, ...retained });
+  assert.equal(
+    f.calls.some((c) => c.path === '/api/dinahosting/clean-runtime-keys'),
+    true,
+  );
   assert.deepEqual(f.events.find((event) => event.type === 'runtime-keys-cleaned').data, {
     removed: 1,
     job: 'prune-job',
   });
 });
 
-test('CLI prepares SFTP from logical secrets and supplies the exact upload/removal confirmation tokens', async () => {
-  const f = fake({
-    values: { 'sftp.user': 'fictional-user', 'sftp.password': 'fictional-sftp-private-password' },
-  });
+test('CLI operates Dinahosting profile apply, upload and passenger without touching SFTP/runtime passwords', async () => {
+  const f = fake();
+  f.state.runtimeGeneration = { generation: 'Gen12345', uploaded: true };
   await f.client.applyProfile('dinahosting');
-  const profile = f.calls.filter((c) => c.path === '/api/deployment/profile').at(-1).body;
-  assert.match(
-    profile['sftp.uri'],
-    /^sftp:\/\/fictional-user:fictional-sftp-private-password@example.invalid\/app$/,
-  );
+  assert.ok(f.calls.some((c) => c.path === '/api/deployment/profile/apply'));
   await f.client.launch('dinahosting', 'upload', {
     confirmation: 'confirmed',
     plan: 'reviewed-upload-id',
@@ -381,62 +426,96 @@ test('CLI prepares SFTP from logical secrets and supplies the exact upload/remov
     plan: 'reviewed-upload-id',
   });
   assert.equal(
-    f.calls.filter((c) => c.path === '/api/deployment/profile').at(-1).body.renew,
+    f.calls.filter((c) => c.path === '/api/deployment/profile/apply').at(-1).body.renew,
     'true',
   );
-  f.client.event('profile', profile);
-  assert.equal(JSON.stringify(f.events).includes('fictional-sftp-private-password'), false);
+  await f.client.launch('dinahosting', 'passenger');
+  const passengerBody = f.calls.filter((c) => c.path === '/api/dinahosting/run').at(-1).body;
+  assert.deepEqual(passengerBody, { step: 'passenger', generation: 'Gen12345' });
+  assert.equal('password' in passengerBody, false);
 });
 
-test('CLI private input can edit/rename/rekey secrets without revealing values or accepting password arguments', async () => {
+test('CLI supports full AWS status, steps, platform confirmation/wait, pipeline and plan', async () => {
+  const f = fake();
+  const status = await cli(['status', '--destination', 'aws'], f);
+  assert.equal(status.code, 0);
+  assert.equal(status.records[0].data.profile['credentials.profile'], 'fixture-aws');
+
+  // AWS plan pauses with exit code 3 at platform confirmation after running check steps.
+  const firstPlan = await cli(['plan', 'update', '--destination', 'aws'], f);
+  assert.equal(firstPlan.code, 3);
+  assert.equal(firstPlan.records.at(-1).error.step.id, 'platform');
+  assert.equal(firstPlan.records.at(-1).error.review.id, 'review-id-1');
+
+  // Explicit platform confirmation + --wait polls until succeeded.
+  const deployPlatform = await cli(
+    [
+      'run',
+      'platform',
+      '--destination',
+      'aws',
+      '--confirmation',
+      'confirmed',
+      '--review',
+      'review-id-1',
+      '--wait',
+    ],
+    f,
+  );
+  assert.equal(deployPlatform.code, 0);
+  assert.equal(deployPlatform.records.at(-1).data.job.status, 'succeeded');
+
+  // Once platform is succeeded for the reviewed revision, plan runs pipeline steps and pauses at accept.
+  const secondPlan = await cli(['plan', 'update', '--destination', 'aws'], f);
+  assert.equal(secondPlan.code, 3);
+  assert.equal(secondPlan.records.at(-1).error.step.id, 'accept');
+  assert.deepEqual(
+    f.calls.filter((c) => c.path === '/api/aws/pipeline').map((c) => c.body.step),
+    ['connection', 'foundation', 'catalog', 'runtime', 'build', 'publish', 'smoke'],
+  );
+
+  // Explicit accept verification completes.
+  const accepted = await cli(
+    ['run', 'accept', '--destination', 'aws', '--confirmation', 'verified'],
+    f,
+  );
+  assert.equal(accepted.code, 0);
+  assert.equal(accepted.records[0].data.accepted, true);
+});
+
+test('CLI manages secrets via server hot vault without revealing values and rejects retired flags', async () => {
   const f = fake();
   let result = await cli(
     ['secrets', 'set', 'private.new', '--input', '-'],
     f,
     JSON.stringify({ value: 'fictional-new-private-value' }),
-    { DEPLOY_ASSISTANT_PASSWORD: masterPassword },
   );
   assert.equal(result.code, 0);
   assert.equal(result.stdout.includes('fictional-new-private-value'), false);
-  assert.equal(f.values()['private.new'], 'fictional-new-private-value');
-  result = await cli(
-    ['secrets', 'rename', 'private.new', 'private.renamed', '--password-stdin'],
-    f,
-    masterPassword + '\r\n',
-  );
+  assert.equal(f.entries['private.new'], 'fictional-new-private-value');
+
+  result = await cli(['secrets', 'rename', 'private.new', 'private.renamed'], f);
   assert.equal(result.code, 0);
-  assert.equal(f.values()['private.new'], undefined);
-  result = await cli(['secrets', 'list', '--password-stdin'], f, 'wrong-password-but-long-enough');
-  assert.equal(result.code, 1);
-  assert.equal(result.stdout.includes('wrong-password'), false);
-  result = await cli(['status', '--password', masterPassword], f);
-  assert.equal(result.code, 2);
-  assert.equal(result.stdout.includes(masterPassword), false);
-  result = await cli(['plan', '--confirmation', 'confirmed'], f);
-  assert.equal(result.code, 2, 'No blanket confirmation for plans');
-  result = await cli(['config', 'save', '--input', '.local/secrets.enc.json'], f);
-  assert.equal(result.code, 2, 'Private paths are rejected before filesystem reads');
-  result = await cli(['watch', '--after', '5'], f);
-  assert.equal(result.code, 2, 'A cursor must identify the journal session');
-  result = await cli(['plan', '--destination', 'aws'], f);
-  assert.equal(result.code, 2);
-  assert.match(result.stdout, /simulado/);
-  const nextPassword = 'fictional-cli-new-master-password';
-  result = await cli(
+  assert.equal(f.entries['private.new'], undefined);
+  assert.equal(f.entries['private.renamed'], 'fictional-new-private-value');
+
+  // Retired flags and commands are cleanly rejected with exit code 2.
+  for (const invalidArgs of [
+    ['secrets', 'list', '--password-stdin'],
+    ['secrets', 'list', '--token-stdin'],
     ['secrets', 'rekey', '--input', '-'],
-    f,
-    JSON.stringify({ password: nextPassword }),
-    { DEPLOY_ASSISTANT_PASSWORD: masterPassword },
-  );
-  assert.equal(result.code, 0);
-  assert.equal(result.stdout.includes(nextPassword), false);
-  assert.equal(
-    decryptSecrets(f.encoded(), nextPassword)['private.renamed'],
-    'fictional-new-private-value',
-  );
+    ['status', '--password', masterPassword],
+    ['config', 'save', '--input', '.local/secrets.enc.json'],
+    ['watch', '--after', '5'],
+    ['api', 'POST', '/api/vault/reveal', '--input', '-'],
+    ['api', 'POST', '/api/deployment/tokens', '--input', '-'],
+  ]) {
+    const res = await cli(invalidArgs, f, '{}');
+    assert.equal(res.code, 2, `Expected code 2 for ${invalidArgs.join(' ')}`);
+  }
 });
 
-test('CLI binary works against the real loopback API and encrypted temporary vault without a browser', async (t) => {
+test('CLI binary operates against the real loopback API once human unlocks the hot server vault', async (t) => {
   const root = await mkdtemp(resolve(tmpdir(), 'deploy-cli-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeConfiguration(root);
@@ -471,123 +550,68 @@ test('CLI binary works against the real loopback API and encrypted temporary vau
     snapshot: async () => state,
     close: async () => {},
     activity: () => ({ busy: false, running: false }),
+    configure: () => {},
   };
   const assistant = createAssistantServer({ root, controller, env: publicEnvironment() });
   await new Promise((done) => assistant.server.listen(0, '127.0.0.1', done));
   t.after(() => assistant.close());
   const url = `http://127.0.0.1:${assistant.server.address().port}`;
-  const execute = (args, stdin = '', privateEnv = {}) =>
+  const execute = (args, stdin = '') =>
     new Promise((done, reject) => {
       const child = spawn(
         process.execPath,
         [resolve('utils/deploy-assistant/cli.mjs'), ...args, '--url', url],
         {
           windowsHide: true,
-          env: { ...publicEnvironment(), ...privateEnv },
+          env: publicEnvironment(),
           stdio: ['pipe', 'pipe', 'pipe'],
         },
       );
-      let stdout = '',
-        stderr = '';
+      let stdout = '';
+      let stderr = '';
       child.stdout.on('data', (data) => (stdout += data));
       child.stderr.on('data', (data) => (stderr += data));
       child.on('error', reject);
       child.on('close', (code) => done({ code, stdout, stderr }));
       child.stdin.end(stdin);
     });
-  const result = await execute(['secrets', 'list', '--password-stdin'], masterPassword);
-  assert.equal(result.code, 0, result.stdout + result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).data.names, Object.keys(values).sort());
-  assert.equal(result.stdout.includes(runtimeSecret), false);
-  const added = await execute(
-    ['secrets', 'generate', 'new.secret', '--password-stdin'],
-    masterPassword,
-  );
-  assert.equal(added.code, 0, added.stdout);
+
+  // Before human unlocks: CLI reports locked cleanly with exit code 3.
+  const locked = await execute(['secrets', 'list']);
+  assert.equal(locked.code, 3);
+  assert.equal(JSON.parse(locked.stdout).error.code, 'VAULT_LOCKED');
+
+  // Human unlocks once in server RAM via web API.
+  const ctx = await (await fetch(url + '/api/deployment/state')).json();
+  const unlock = await fetch(url + '/api/vault/unlock', {
+    method: 'POST',
+    headers: { Origin: url, 'X-CSRF-Token': ctx.csrf, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: masterPassword }),
+  });
+  assert.equal(unlock.status, 200);
+
+  // Agent CLI now runs completely without passwords or tokens!
+  const listed = await execute(['secrets', 'list']);
+  assert.equal(listed.code, 0, listed.stdout + listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).data.names, Object.keys(values).sort());
+  assert.equal(listed.stdout.includes(runtimeSecret), false);
+
+  const generated = await execute(['secrets', 'generate', 'new.secret']);
+  assert.equal(generated.code, 0, generated.stdout);
   const saved = decryptSecrets(
     await readFile(resolve(root, '.local/local/secrets.enc.json'), 'utf8'),
     masterPassword,
   );
   assert.match(saved['new.secret'], /^[a-f0-9]{64}$/);
-  assert.equal(added.stdout.includes(saved['new.secret']), false);
+  assert.equal(generated.stdout.includes(saved['new.secret']), false);
+
+  const applied = await execute(['profile', 'apply']);
+  assert.equal(applied.code, 0, applied.stdout);
+
   const status = await execute(['status']);
   assert.equal(status.code, 0, status.stdout);
   assert.equal(status.stdout.includes('csrf'), false);
-  const context = await (await fetch(url + '/api/deployment/state')).json();
-  const headers = { Origin: url, 'X-CSRF-Token': context.csrf, 'Content-Type': 'application/json' };
-  const master = await (await fetch(url + '/api/deployment/secrets', { headers })).json();
-  const tokenRequest = async (body, extra = {}) =>
-    fetch(url + '/api/deployment/tokens', {
-      method: 'POST',
-      headers: { ...headers, ...extra },
-      body: JSON.stringify(body),
-    });
-  assert.equal(
-    (await tokenRequest({ action: 'list' }, { Origin: 'https://example.invalid' })).status,
-    403,
-  );
-  assert.equal((await tokenRequest({ action: 'list' }, { 'X-CSRF-Token': 'invalid' })).status, 403);
-  assert.equal(
-    (
-      await tokenRequest({
-        action: 'create',
-        expiresAt: new Date(Math.floor(Date.now() / 1000) * 1000 + 60000).toISOString(),
-        reference: master.reference,
-        version: 'old-version',
-      })
-    ).status,
-    409,
-  );
-  const registration = await tokenRequest({
-    action: 'create',
-    expiresAt: new Date(Math.floor(Date.now() / 1000) * 1000 + 600000).toISOString(),
-    reference: master.reference,
-    version: master.version,
-  });
-  assert.equal(registration.status, 200, await registration.clone().text());
-  const created = await registration.json();
-  assert.equal('privateKey' in created, false);
-  const token = await sealUnlockToken(
-    created.publicKey,
-    created.expiresAt,
-    masterPassword,
-    created.binding,
-  );
-  for (const result of [
-    await execute(['secrets', 'list', '--token-stdin'], token + '\r\n'),
-    await execute(['secrets', 'list'], '', { DEPLOY_ASSISTANT_TOKEN: token }),
-    await execute(['secrets', 'list', '--token-env', 'FIXTURE_TOKEN'], '', {
-      FIXTURE_TOKEN: token,
-    }),
-  ]) {
-    assert.equal(result.code, 0, result.stdout + result.stderr);
-    assert.ok(JSON.parse(result.stdout).data.names.includes('google.clientSecret'));
-    assert.ok(!result.stdout.includes(token));
-    assert.ok(!result.stdout.includes(masterPassword));
-    assert.ok(!result.stdout.includes('privateKey'));
-  }
-  assert.equal((await execute(['secrets', 'list', '--token', token])).code, 2);
-  assert.equal(
-    (await execute(['secrets', 'list', '--token-stdin', '--password-stdin'], token)).code,
-    2,
-  );
-  assert.equal((await execute(['secrets', 'list', '--token-stdin'], 'invalid-token')).code, 1);
-  assert.equal(
-    (
-      await execute(
-        ['api', 'POST', '/api/deployment/tokens', '--input', '-'],
-        JSON.stringify({
-          action: 'key',
-          publicKey: created.publicKey,
-          expiresAt: created.expiresAt,
-        }),
-      )
-    ).code,
-    2,
-  );
-  const revoked = await tokenRequest({ action: 'revoke', id: created.id });
-  assert.equal(revoked.status, 200);
-  const rejected = await execute(['secrets', 'list', '--token-stdin'], token);
-  assert.equal(rejected.code, 1);
-  assert.ok(!rejected.stdout.includes(token));
+
+  const awsStatus = await execute(['status', '--destination', 'aws']);
+  assert.equal(awsStatus.code, 0, awsStatus.stdout);
 });

@@ -21,6 +21,7 @@
     "test": "npm run build && node scripts/test.mjs app",
     "secrets": "node scripts/secrets.mjs",
     "deploy": "node utils/deploy-assistant/cli.mjs",
+    "template:diff": "node utils/template-diff/compare.mjs",
     "release": "npm run build && node scripts/release.mjs",
     "build:infra": "npm run build -w @web-template-project/contracts && npm run build -w @web-template-project/extension-api && npm run build -w @web-template-project/config && node scripts/product.mjs build && tsc -p infra/tsconfig.json",
     "aws:synth": "npm run build:infra && node scripts/aws.mjs synth",

@@ -156,6 +156,14 @@ Elige los destinos que usará el fork mediante `destinations.<destino>.enable` e
 
 ## Actualizar web-template
 
+Para auditar rápidamente qué ficheros de núcleo o infraestructura difieren entre `web-template` y un fork (o entre dos forks) sin acceder a `product/`, artefactos generados ni secretos, usa [template-diff](../utils/template-diff/README.md):
+
+```sh
+npm --silent run template:diff -- /ruta/a/web-template /ruta/a/fork --json
+# Con patch unificado en áreas concretas:
+npm --silent run template:diff -- /ruta/a/web-template /ruta/a/fork --only utils,tests --patch
+```
+
 1. Guarda el trabajo en commits y conserva el artefacto anterior y las copias privadas de datos del destino. Mantén `origin` apuntando al fork y añade una vez `upstream` con la URL del repositorio original.
 2. Trae cambios y crea una rama auxiliar. Sustituye los marcadores por las revisiones completas de plantilla que vas a comparar/incorporar:
 

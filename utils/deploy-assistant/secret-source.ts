@@ -1,13 +1,18 @@
 export type UnifiedSource = {
   unlocked(): boolean;
+  webAuthorized(): boolean;
   dirty(): boolean;
+  expiresAt(): string | null;
   names(): string[];
-  value(name: string): string;
-  put(name: string, value: string): void;
-  remove(name: string): void;
-  removeSaved(names: string[]): Promise<number | null>;
+  reveal(name: string): Promise<string>;
+  put(
+    name: string,
+    value: string,
+    options?: { previous?: string | null; overwrite?: boolean; persist?: boolean },
+  ): Promise<void>;
+  remove(names: string[], options?: { persist?: boolean }): Promise<void>;
   save(): Promise<void>;
-  password(): string;
+  sync(): Promise<void>;
   open(): Promise<void>;
 };
 let source: UnifiedSource | undefined;
@@ -18,11 +23,6 @@ export function setUnifiedSource(value: UnifiedSource) {
 export function unifiedSource(): UnifiedSource {
   if (!source) throw new Error('El almacén unificado aún no está disponible.');
   return source;
-}
-export function unifiedSecret(name: string): string {
-  const current = unifiedSource();
-  if (!current.unlocked()) throw new Error('Desbloquea el almacén unificado en Secretos.');
-  return current.value(name);
 }
 export function sourceChanged() {
   for (const listener of listeners) listener();

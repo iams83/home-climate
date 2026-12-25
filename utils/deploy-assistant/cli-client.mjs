@@ -1,16 +1,6 @@
-import { randomBytes, scrypt as deriveKey } from 'node:crypto';
-import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { SecretVault } from './vault-model.mjs';
-import { openUnlockToken, parseUnlockToken } from './unlock-token.mjs';
 import { obsoleteRuntimeKeyNames } from './runtime-key-cleanup.mjs';
 
-const scrypt = promisify(deriveKey);
-const newVault = () =>
-  new SecretVault(
-    async (password, salt, N, r, p, length) =>
-      new Uint8Array(await scrypt(password, salt, length, { N, r, p })),
-  );
 export class CliError extends Error {
   constructor(message, exitCode = 1, detail) {
     super(message);
@@ -19,41 +9,69 @@ export class CliError extends Error {
   }
 }
 
+export const awsCheckSteps = [
+  'repository',
+  'configuration',
+  'dependencies',
+  'identity',
+  'bootstrap',
+  'review',
+];
+export const awsPipelineSteps = [
+  'connection',
+  'foundation',
+  'catalog',
+  'runtime',
+  'build',
+  'publish',
+  'smoke',
+];
+
 export const apiRoutes = {
   GET: [
     '/api/deployment/state',
+    '/api/vault/state',
     '/api/local/state',
     '/api/dinahosting/state',
-    '/api/deployment/secrets',
-    '/api/local/secrets',
     '/api/dinahosting/secrets',
+    '/api/aws/state',
+    '/api/aws/platform/state',
   ],
   POST: [
     '/api/deployment/git-check',
     '/api/deployment/branch',
     '/api/deployment/profile',
-    '/api/deployment/secrets',
-    '/api/deployment/runtime-key',
+    '/api/deployment/profile/apply',
+    '/api/vault/entries',
     ...[
-      'runtime-template',
-      'runtime-stage',
-      'runtime-key',
+      'runtime-prepare',
+      'runtime-activate',
       'connection',
       'secrets',
       'load',
       'preview',
       'save',
+      'probe-sftp',
+      'probe-mysql',
     ].map((p) => '/api/configuration/' + p),
-    ...['process', 'run', 'skip', 'resize', 'control', 'secrets'].map((p) => '/api/local/' + p),
-    ...['select', 'forget', 'run', 'skip', 'resize', 'secrets'].map((p) => '/api/dinahosting/' + p),
+    ...['process', 'run', 'skip', 'resize', 'control'].map((p) => '/api/local/' + p),
+    ...['select', 'forget', 'run', 'skip', 'resize', 'secrets', 'clean-runtime-keys'].map(
+      (p) => '/api/dinahosting/' + p,
+    ),
+    ...['check', 'platform', 'pipeline'].map((p) => '/api/aws/' + p),
   ],
 };
+
+const interventionCodes = new Set([
+  'VAULT_LOCKED',
+  'VAULT_DIRTY',
+  'GIT_CONFIRMATION_REQUIRED',
+  'MISSING_SECRETS',
+]);
 
 export class AssistantClient {
   constructor({
     url = 'http://127.0.0.1:4317',
-    password,
-    token,
     fetch = globalThis.fetch,
     emit = () => {},
     signal,
@@ -84,8 +102,6 @@ export class AssistantClient {
       throw new CliError('Intervalo o plazo de espera inválido.', 2);
     Object.assign(this, {
       origin: parsed.origin,
-      password,
-      token,
       fetch,
       emit,
       signal,
@@ -94,7 +110,6 @@ export class AssistantClient {
       sleep,
     });
     this.redactions = new Set();
-    this.vault = newVault();
     this.cursors = new Map();
   }
   protect(value) {
@@ -133,7 +148,7 @@ export class AssistantClient {
   async connect() {
     const state = await this.request('GET', '/api/deployment/state', undefined, false);
     if (
-      state.configurationVersion !== 7 ||
+      state.configurationVersion !== 8 ||
       typeof state.csrf !== 'string' ||
       typeof state.context !== 'string'
     )
@@ -144,14 +159,9 @@ export class AssistantClient {
     this.context = state;
     return state;
   }
-  async request(method, path, body, authenticated = true, privateOperation = false) {
+  async request(method, path, body, authenticated = true) {
     const pathOnly = path.split('?')[0];
-    if (
-      (!apiRoutes[method]?.includes(pathOnly) &&
-        !(privateOperation && method === 'POST' && path === '/api/deployment/tokens')) ||
-      path.includes('#') ||
-      path.includes('://')
-    )
+    if (!apiRoutes[method]?.includes(pathOnly) || path.includes('#') || path.includes('://'))
       throw new CliError('Operación de API no disponible.', 2);
     if (authenticated && !this.csrf) await this.connect();
     this.signal?.throwIfAborted();
@@ -189,11 +199,15 @@ export class AssistantClient {
         method === 'POST' ? 3 : 1,
       );
     }
-    if (!response.ok)
-      throw new CliError(data.error || 'Operación rechazada por el launcher.', 1, {
+    if (!response.ok) {
+      const exitCode = interventionCodes.has(data.code) ? 3 : 1;
+      throw new CliError(data.error || 'Operación rechazada por el launcher.', exitCode, {
         status: response.status,
-        code: data.code,
+        ...(data.code ? { code: data.code } : {}),
+        ...(data.review ? { review: data.review } : {}),
+        ...(data.missing ? { missing: data.missing } : {}),
       });
+    }
     return data;
   }
   destination(destination) {
@@ -213,14 +227,14 @@ export class AssistantClient {
   runnable(destination) {
     this.destination(destination);
     if (destination === 'aws')
-      throw new CliError(
-        'El proceso AWS del launcher sigue simulado; usa su CLI/pipeline. Configuración y Git sí están disponibles.',
-        2,
-      );
+      throw new CliError('Esta operación solo aplica a Local o Dinahosting.', 2);
     return destination;
   }
+  async vaultStatus() {
+    return this.request('GET', '/api/vault/state');
+  }
   async state(destination = 'local') {
-    this.runnable(destination);
+    this.destination(destination);
     return this.request('GET', '/api/' + destination + '/state');
   }
   async configuration(destination, operation = 'load', data = {}) {
@@ -239,171 +253,109 @@ export class AssistantClient {
     });
     return { ...result, context: this.context.context };
   }
-  async unlock(create = false) {
-    if (this.vault.unlocked) return;
-    this.file = await this.request('GET', '/api/deployment/secrets');
-    if (!this.file.exists && !create)
-      throw new CliError('El almacén unificado no existe. Créalo con secrets create.');
-    if (this.file.exists && create) throw new CliError('El almacén ya existe; no se reemplaza.');
-    let password;
-    if (this.token) {
-      if (create)
-        throw new CliError('Crea el almacén con contraseña antes de generar un token.', 2);
-      try {
-        const token = this.protect(await this.token());
-        const { publicKey, expiresAt } = parseUnlockToken(token);
-        const key = await this.request(
-          'POST',
-          '/api/deployment/tokens',
-          { action: 'key', publicKey, expiresAt },
-          true,
-          true,
-        );
-        this.protect(key.privateKey);
-        password = this.protect(await openUnlockToken(token, key.privateKey, key.binding));
-      } catch (error) {
-        if (error instanceof CliError) throw error;
-        throw new CliError('Token inválido o caducado. Crea otro desde el almacén de la web.');
-      }
-    } else password = this.protect(await this.password?.());
-    if (!password)
-      throw new CliError('Se requiere la contraseña del almacén mediante entrada privada.', 2);
-    try {
-      if (create) await this.vault.create(password);
-      else await this.vault.unlock(this.file.encoded, password);
-      for (const name of this.vault.names()) this.protect(this.vault.value(name));
-    } finally {
-      password = undefined;
-    }
-  }
-  value(name) {
-    return this.protect(this.vault.value(name));
-  }
-  async persistVault(encoded) {
-    this.file = {
-      ...this.file,
-      ...(await this.request('POST', '/api/deployment/secrets', {
-        reference: this.file.reference,
-        version: this.file.version,
-        encoded,
-      })),
-    };
-  }
-  async saveVault() {
-    const exported = await this.vault.exportEncrypted();
-    await this.persistVault(exported.encoded);
-    this.vault.markSaved(exported.revision);
-  }
-  async cleanRuntimeKeys(snapshot) {
-    const names = obsoleteRuntimeKeyNames(snapshot);
-    if (!names.length) return;
-    await this.unlock();
-    const removed = await this.vault.removeSaved(names, (encoded) => this.persistVault(encoded));
-    if (removed) this.event('runtime-keys-cleaned', { removed, job: snapshot.job.id });
-  }
-  resolveSecrets(value) {
-    if (typeof value === 'string')
-      return value.replace(/\$\{secret\.([a-zA-Z0-9_.-]+)\}/g, (_, name) => this.value(name));
-    if (Array.isArray(value)) return value.map((v) => this.resolveSecrets(v));
-    if (value && typeof value === 'object')
-      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.resolveSecrets(v)]));
-    return value;
-  }
   async applyProfile(destination, { renew = false } = {}) {
     this.destination(destination);
     await this.connect();
     this.requireEnabled(destination);
-    await this.unlock();
-    const prefix = `deployment.${destination}.${this.context.environment}.`;
-    const allowed = [
-      'config.privatefile',
-      ...(destination === 'aws'
-        ? [
-            'config.resourcesfile',
-            'credentials.profile',
-            'credentials.rolearn',
-            'credentials.sessionname',
-          ]
-        : []),
-    ];
-    const profile = Object.fromEntries(
-      this.vault
-        .names()
-        .filter((name) => name.startsWith(prefix) && allowed.includes(name.slice(prefix.length)))
-        .map((name) => [name.slice(prefix.length), this.value(name)]),
-    );
-    if (destination === 'dinahosting') {
-      // Select the private YAML before resolving its SFTP references, as the web does.
-      // A live session can be renewed without resetting package/progress.
-      if (!renew)
-        await this.request('POST', '/api/deployment/profile', {
-          destination,
-          context: this.context.context,
-          ...profile,
-        });
-      const { connection } = await this.configuration(destination, 'connection');
-      if (connection?.provider !== 'sftp_copy')
-        throw new CliError('Configura infrastructure.sftp en las capas del destino.');
-      const resolved = this.resolveSecrets(connection.sftp);
-      const url = new URL(resolved.url);
-      if (resolved.password !== undefined) url.password = encodeURIComponent(resolved.password);
-      profile['sftp.uri'] = this.protect(url.toString());
-      profile['sftp.fingerprint'] = resolved.fingerprint || '';
-    }
+    return this.request('POST', '/api/deployment/profile/apply', {
+      destination,
+      context: this.context.context,
+      ...(renew ? { renew: 'true' } : {}),
+    });
+  }
+  async setProfile(destination, values, { persist = true } = {}) {
+    this.destination(destination);
+    await this.connect();
+    this.requireEnabled(destination);
     return this.request('POST', '/api/deployment/profile', {
       destination,
       context: this.context.context,
-      ...profile,
-      ...(renew ? { renew: 'true' } : {}),
+      ...values,
+      ...(persist ? {} : { persist: 'false' }),
     });
   }
   async prepareRuntime(destination) {
     this.runnable(destination);
-    const template = await this.configuration(destination, 'runtime-template');
-    const context = this.context.context;
-    await this.unlock();
-    const values = new Map(),
-      missing = [];
-    for (const name of template.names) {
-      try {
-        const value = this.value(name);
-        if (!value) throw new Error();
-        values.set(name, value);
-      } catch {
-        missing.push(name);
-      }
-    }
-    if (missing.length) throw new CliError('Faltan secretos o están vacíos.', 3, { missing });
-    const password = this.protect(randomBytes(32).toString('hex'));
-    const name = `launcher.runtime.${destination}.${template.environment}.${template.generation}.password`;
-    const subset = newVault();
-    try {
-      await subset.create(password);
-      for (const [key, value] of values) subset.put(key, value);
-      const exported = await subset.exportEncrypted();
-      this.vault.put(name, password);
-      await this.saveVault(); // Durable recovery key precedes staging.
-      const staged = await this.request('POST', '/api/configuration/runtime-stage', {
+    const run = async () => {
+      await this.connect();
+      this.requireEnabled(destination);
+      return this.request('POST', '/api/configuration/runtime-prepare', {
         destination,
-        context,
-        reference: template.generation,
-        encoded: exported.encoded,
-        ...(destination === 'local' ? { password } : {}),
+        context: this.context.context,
       });
-      return { ...staged, passwordName: name };
-    } finally {
-      subset.lock();
-    }
-  }
-  async activateRuntime(snapshot) {
-    this.requireEnabled('local');
-    const generation = snapshot.runtimeGeneration;
-    if (!generation) throw new CliError('Genera primero el runtime local.');
-    await this.unlock();
-    return this.configuration('local', 'runtime-key', {
-      reference: generation.generation,
-      password: this.value(generation.passwordName),
+    };
+    return run().catch(async (cause) => {
+      if (destination !== 'dinahosting' || cause?.detail?.code !== 'SFTP_ACCESS_NOT_APPLIED')
+        throw cause;
+      await this.applyProfile('dinahosting');
+      return run();
     });
+  }
+  async activateRuntime(reference) {
+    await this.connect();
+    this.requireEnabled('local');
+    return this.request('POST', '/api/configuration/runtime-activate', {
+      destination: 'local',
+      context: this.context.context,
+      ...(reference ? { reference } : {}),
+    });
+  }
+  async cleanRuntimeKeys(snapshot) {
+    const names = obsoleteRuntimeKeyNames(snapshot);
+    if (!names.length) return;
+    const result = await this.request('POST', '/api/dinahosting/clean-runtime-keys', {});
+    if (result.removed)
+      this.event('runtime-keys-cleaned', { removed: result.removed, job: snapshot.job.id });
+  }
+  async secrets(action, { name, newName, value } = {}) {
+    if (action === 'list') {
+      const state = await this.vaultStatus();
+      if (!state.unlocked)
+        throw new CliError(
+          'El almacén unificado está bloqueado o ha caducado. Desbloquéalo desde http://127.0.0.1:4317 y vuelve a intentarlo.',
+          3,
+          { code: 'VAULT_LOCKED' },
+        );
+      return {
+        names: state.names,
+        count: state.count,
+        dirty: state.dirty,
+        expiresAt: state.expiresAt,
+      };
+    }
+    if (action === 'generate') {
+      const res = await this.request('POST', '/api/vault/entries', {
+        action: 'generate',
+        name,
+      });
+      return { saved: res.saved, name: res.name ?? name };
+    }
+    if (action === 'set') {
+      this.protect(value);
+      const res = await this.request('POST', '/api/vault/entries', {
+        action: 'put',
+        name,
+        value,
+        overwrite: 'true',
+      });
+      return { saved: res.saved, name: res.name ?? name };
+    }
+    if (action === 'remove') {
+      const res = await this.request('POST', '/api/vault/entries', {
+        action: 'remove',
+        name,
+      });
+      return { saved: res.saved, name };
+    }
+    if (action === 'rename') {
+      const res = await this.request('POST', '/api/vault/entries', {
+        action: 'rename',
+        name,
+        newName,
+      });
+      return { saved: res.saved, name: res.name ?? newName };
+    }
+    throw new CliError('Operación de secretos inválida.', 2);
   }
   async select(destination, process) {
     this.runnable(destination);
@@ -422,7 +374,7 @@ export class AssistantClient {
         job: before.job,
       });
     if (destination === 'local' && ['start', 'stop'].includes(step)) {
-      if (step === 'start') await this.activateRuntime(before);
+      if (step === 'start') await this.activateRuntime(before.runtimeGeneration?.generation);
       return this.request('POST', '/api/local/control', { action: step, ...options });
     }
     if (step === 'runtime') {
@@ -451,13 +403,170 @@ export class AssistantClient {
     if (destination === 'dinahosting' && step === 'passenger') {
       if (!before.runtimeGeneration?.uploaded)
         throw new CliError('Publica primero la generación del runtime.');
-      await this.unlock();
       body.generation = before.runtimeGeneration.generation;
-      body.password = this.value(
-        `launcher.runtime.dinahosting.${before.checkout.environment ?? this.context.environment}.${body.generation}.password`,
-      );
     }
     return this.request('POST', `/api/${destination}/run`, body);
+  }
+  async watchAwsPlatform(context) {
+    const deadline = Date.now() + this.timeoutMs;
+    let lastState;
+    for (;;) {
+      this.signal?.throwIfAborted();
+      const result = await this.request(
+        'GET',
+        `/api/aws/platform/state?context=${encodeURIComponent(context)}`,
+      );
+      const serialized = JSON.stringify(result.job);
+      if (lastState !== serialized) {
+        this.event('state', result);
+        lastState = serialized;
+      }
+      const status = result.job?.status;
+      if (status === 'succeeded') return result;
+      if (status === 'failed')
+        throw new CliError(result.job.message || 'El despliegue de la plataforma AWS falló.', 1, {
+          job: result.job,
+        });
+      if (status === 'unknown')
+        throw new CliError(
+          result.job.message || 'El estado de la plataforma AWS requiere revisión.',
+          3,
+          { job: result.job },
+        );
+      if (!status)
+        throw new CliError('No hay despliegue de plataforma activo para este contexto.', 3, result);
+      if (Date.now() >= deadline)
+        throw new CliError('Plazo de espera agotado; la plataforma AWS sigue en curso.', 3, {
+          job: result.job,
+        });
+      await this.sleep(this.pollMs, undefined, { signal: this.signal });
+    }
+  }
+  async runAwsStep(step, options = {}) {
+    await this.connect();
+    this.requireEnabled('aws');
+    const context = this.context.context;
+    if (step === 'accept') {
+      if (options.confirmation !== 'verified')
+        throw new CliError('La aceptación funcional requiere --confirmation verified.', 3, {
+          destination: 'aws',
+          step: { id: 'accept', manual: true },
+        });
+      return { accepted: true, destination: 'aws', context, environment: this.context.environment };
+    }
+    if (step === 'platform') {
+      if (options.confirmation !== 'confirmed' || !options.review)
+        throw new CliError(
+          'Desplegar la plataforma AWS requiere --confirmation confirmed y --review ID.',
+          3,
+          { destination: 'aws', step: { id: 'platform', manual: true } },
+        );
+      const launched = await this.request('POST', '/api/aws/platform', {
+        context,
+        review: options.review,
+        confirmation: options.confirmation,
+      });
+      this.event('accepted', { destination: 'aws', step: 'platform', job: launched.job });
+      if (options.wait) return this.watchAwsPlatform(context);
+      return launched;
+    }
+    if (awsCheckSteps.includes(step)) {
+      return this.request('POST', '/api/aws/check', {
+        context,
+        step,
+        ...(options.confirmation ? { confirmation: options.confirmation } : {}),
+        ...(options.review ? { review: options.review } : {}),
+        ...(options.skipRemote ? { skip: 'true' } : {}),
+      });
+    }
+    if (awsPipelineSteps.includes(step)) {
+      const deadline = Date.now() + this.timeoutMs;
+      let execution = options.execution;
+      let retry = Boolean(options.retry);
+      let lastWaiting;
+      for (;;) {
+        this.signal?.throwIfAborted();
+        const result = await this.request('POST', '/api/aws/pipeline', {
+          context,
+          step,
+          ...(execution ? { execution } : {}),
+          ...(retry ? { operation: 'retry' } : {}),
+        });
+        if (result.execution) execution = result.execution;
+        retry = false;
+        if (!result.waiting) return result;
+        if (result.retry)
+          throw new CliError(result.waiting, 3, {
+            destination: 'aws',
+            step: { id: step, retry: true },
+            execution: result.execution,
+          });
+        if (!options.wait) return result;
+        if (lastWaiting !== result.waiting) {
+          this.event('state', { destination: 'aws', step, ...result });
+          lastWaiting = result.waiting;
+        }
+        if (Date.now() >= deadline)
+          throw new CliError('Plazo de espera agotado; CodePipeline sigue en curso.', 3, {
+            destination: 'aws',
+            step,
+            execution: result.execution,
+          });
+        await this.sleep(this.pollMs, undefined, { signal: this.signal });
+      }
+    }
+    throw new CliError(`Paso AWS desconocido: ${step}.`, 2);
+  }
+  async planAws(process = 'update', options = {}) {
+    if (!['install', 'update'].includes(process))
+      throw new CliError('En AWS el plan admite install o update.', 2);
+    await this.connect();
+    this.requireEnabled('aws');
+    const context = this.context.context;
+    let reviewResult;
+    for (const step of awsCheckSteps) {
+      const res = await this.runAwsStep(step, step === 'repository' ? options : {});
+      this.event('state', { destination: 'aws', step, status: 'passed', ...res });
+      if (step === 'review') reviewResult = res.review;
+    }
+    const platformState = await this.request(
+      'GET',
+      `/api/aws/platform/state?context=${encodeURIComponent(context)}`,
+    );
+    const job = platformState.job;
+    if (job?.status === 'running') {
+      await this.watchAwsPlatform(context);
+    } else if (
+      job?.status !== 'succeeded' ||
+      (reviewResult?.revision && job.verifiedRevision !== reviewResult.revision)
+    ) {
+      throw new CliError('El plan espera la confirmación del despliegue de plataforma AWS.', 3, {
+        destination: 'aws',
+        step: { id: 'platform', manual: true },
+        review: reviewResult,
+        job,
+      });
+    }
+    let execution;
+    for (const step of awsPipelineSteps) {
+      const res = await this.runAwsStep(step, {
+        execution,
+        wait: Boolean(options.wait),
+      });
+      if (res.execution) execution = res.execution;
+      if (res.waiting)
+        throw new CliError(res.waiting, 3, {
+          destination: 'aws',
+          step: { id: step, waiting: true, ...(res.retry ? { retry: true } : {}) },
+          execution: res.execution,
+        });
+      this.event('state', { destination: 'aws', step, status: 'passed', ...res });
+    }
+    throw new CliError('El plan espera la revisión y confirmación de este paso.', 3, {
+      destination: 'aws',
+      step: { id: 'accept', manual: true },
+      execution,
+    });
   }
   async watch(
     destination,
@@ -470,6 +579,13 @@ export class AssistantClient {
       cleanupRuntimeKeys = false,
     } = {},
   ) {
+    if (destination === 'aws') {
+      await this.connect();
+      this.requireEnabled('aws');
+      const result = await this.watchAwsPlatform(this.context.context);
+      this.event('result', result);
+      return result;
+    }
     this.runnable(destination);
     const deadline = Date.now() + this.timeoutMs;
     const previous = after === undefined ? this.cursors.get(destination) : undefined;
@@ -557,8 +673,9 @@ export class AssistantClient {
       await this.sleep(this.pollMs, undefined, { signal: this.signal });
     }
   }
-  async plan(destination, process) {
-    this.runnable(destination);
+  async plan(destination, process, options = {}) {
+    this.destination(destination);
+    if (destination === 'aws') return this.planAws(process || 'update', options);
     if (process) await this.select(destination, process);
     let snapshot = await this.state(destination);
     const identity = (s) =>
@@ -613,9 +730,6 @@ export class AssistantClient {
     }
   }
   close() {
-    this.vault.lock();
     this.redactions.clear();
-    this.password = undefined;
-    this.token = undefined;
   }
 }

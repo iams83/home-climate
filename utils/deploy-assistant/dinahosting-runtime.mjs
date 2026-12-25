@@ -79,18 +79,6 @@ const definitions = {
     ],
     command: 'Navegador · configuración efectiva y subconjunto cifrado',
   },
-  hosting: {
-    title: 'Preparar el hosting y las copias',
-    description:
-      'Confirma Node compatible y Passenger, HTTPS, base propia, InnoDB, OAuth, rutas y variables privadas. En actualizaciones conserva una copia completa del paquete anterior y de los datos antes de continuar.',
-    checks: [
-      'Node y Passenger verificados en el panel',
-      'Base/secretos/rutas privados preparados',
-      'Copias y recuperación preparadas',
-    ],
-    command: 'Panel Dinahosting · docs/deployment/dinahosting.md',
-    manual: true,
-  },
   connect: {
     title: 'Comprobar conexión SFTP',
     description:
@@ -108,9 +96,13 @@ const definitions = {
   maintenance: {
     title: 'Activar mantenimiento',
     description:
-      'Revisa el plan de archivos, conserva copias recuperables, y después detén Passenger o activa mantenimiento desde el panel. Esta confirmación autoriza eliminar los extras enumerados después de verificar la subida.',
-    checks: ['Copias recuperables preparadas', 'Sitio detenido o en mantenimiento; limpieza posterior autorizada'],
-    command: 'Panel → detener aplicación / mantenimiento',
+      'Antes de detener el sitio, confirma Node compatible y Passenger, HTTPS, base propia con InnoDB, OAuth, rutas y variables privadas. Prepara copias recuperables del paquete, la base de datos, los ficheros de usuario y las generaciones anteriores. Después detén Passenger o activa mantenimiento desde el panel. La publicación del paquete no es atómica; mantén el sitio detenido si hay errores hasta completar o recuperar la versión anterior.',
+    checks: [
+      'Node, Passenger, HTTPS, base, OAuth y rutas verificados',
+      'Variables privadas preparadas; copias de paquete, base y datos conservadas',
+      'Sitio detenido o en mantenimiento; plan de archivos revisado y limpieza posterior autorizada',
+    ],
+    command: 'Panel Dinahosting · comprobar hosting y copias · detener aplicación / mantenimiento',
     manual: true,
   },
   upload: {
@@ -253,7 +245,6 @@ const plans = {
     'build',
     'config',
     'runtime',
-    'hosting',
     'connect',
     'compare',
     'maintenance',
@@ -269,7 +260,6 @@ const plans = {
     'build',
     'config',
     'runtime',
-    'hosting',
     'connect',
     'compare',
     'maintenance',
@@ -515,7 +505,14 @@ export function createDinahostingController({
     log(
       `Preparados en memoria: ${body.runtimeFile} y ${body.secretFile}. Contraseña de generación guardada cifrada en el almacén por el navegador; archivos remotos pendientes de subida.`,
     );
-    for (const id of ['runtime', 'upload', 'passenger', 'restart', 'smoke', 'accept'])
+    for (const id of [
+      'runtime',
+      'upload',
+      'passenger',
+      'restart',
+      'smoke',
+      'accept',
+    ])
       completed.delete(id);
   }
   async function killChild() {
@@ -1217,7 +1214,12 @@ export function createDinahostingController({
           }
         : null,
       comparison: comparison
-        ? { id: comparison.id, entries: comparison.entries.map(({ previous, ...entry }) => entry) }
+        ? {
+            id: comparison.id,
+            entries: comparison.entries.map(
+              ({ previous, modified, mode, uid, gid, ...entry }) => entry,
+            ),
+          }
         : null,
       removal: removal
         ? {

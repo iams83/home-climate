@@ -89,7 +89,7 @@ test('secretos locales: límites, formatos inválidos, directorios y proveedor s
   );
 });
 
-test('secretos locales HTTP: token también en lectura, origen, ruta fija y sin contraseña en API', async (t) => {
+test('secretos locales HTTP: token también en lectura, origen, ruta fija y sin exposición de valores', async (t) => {
   const { root, store, path } = await fixture(t);
   const controller = { snapshot: async () => ({}), close: async () => {} };
   const remoteController = { activity: () => ({ busy: false }), close: async () => {} };
@@ -99,14 +99,14 @@ test('secretos locales HTTP: token también en lectura, origen, ruta fija y sin 
   const url = `http://127.0.0.1:${app.server.address().port}`;
   const { csrf } = await (await fetch(url + '/api/local/state')).json();
   const get = (headers = {}) =>
-    fetch(url + '/api/local/secrets', { headers: { 'X-CSRF-Token': csrf, ...headers } });
+    fetch(url + '/api/vault/state', { headers: { 'X-CSRF-Token': csrf, ...headers } });
   assert.equal((await get({ 'X-CSRF-Token': '' })).status, 403);
   assert.equal((await get({ Origin: 'http://evil.example' })).status, 403);
   const file = await (await get()).json();
   assert.equal(file.path, path);
   assert.equal(file.exists, false);
-  const post = (body, headers = {}) =>
-    fetch(url + '/api/local/secrets', {
+  const post = (endpoint, body, headers = {}) =>
+    fetch(url + endpoint, {
       method: 'POST',
       headers: {
         Origin: url,
@@ -116,16 +116,35 @@ test('secretos locales HTTP: token también en lectura, origen, ruta fija y sin 
       },
       body: JSON.stringify(body),
     });
-  assert.equal((await post({ ...edit(file, envelope()), password })).status, 400);
-  assert.equal((await post({ ...edit(file, envelope()), path: 'another-file' })).status, 400);
-  assert.equal((await post(edit(file, envelope()), { Origin: 'http://evil.example' })).status, 403);
-  const large = encryptSecrets({ 'test.large': 'x'.repeat(24000) }, password);
-  assert.equal((await post(edit(file, large))).status, 200);
-  assert.equal((await post(edit(file, envelope()))).status, 409);
-  const current = await (await get()).json();
-  assert.equal(current.encoded, large);
-  assert.ok(!current.encoded.includes('fictional-test-value'));
-  assert.equal((await post(edit(current, 'x'.repeat(151 * 1024)))).status, 413);
+  assert.equal((await post('/api/vault/create', { password, path: 'another-file' })).status, 400);
+  assert.equal(
+    (await post('/api/vault/create', { password }, { Origin: 'http://evil.example' })).status,
+    403,
+  );
+  // Retired /api/local/secrets endpoint is removed.
+  assert.equal((await post('/api/local/secrets', {})).status, 404);
+  const created = await post('/api/vault/create', { password });
+  assert.equal(created.status, 200);
+  const cookie = created.headers.get('set-cookie').split(';')[0];
+  const added = await post(
+    '/api/vault/entries',
+    { action: 'put', name: 'test.large', value: 'x'.repeat(24000), persist: 'true' },
+    { Cookie: cookie },
+  );
+  assert.equal(added.status, 200);
+  const current = await (await get({ Cookie: cookie })).json();
+  assert.deepEqual(current.names, ['test.large']);
+  assert.equal(JSON.stringify(current).includes('xxxxxxxx'), false);
+  assert.equal(
+    (
+      await post(
+        '/api/vault/entries',
+        { action: 'put', name: 'too.big', value: 'x'.repeat(151 * 1024) },
+        { Cookie: cookie },
+      )
+    ).status,
+    413,
+  );
 });
 
 test('launcher: calcula el sobre local por entorno, rechaza rutas privadas y bloquea modo público', async (t) => {

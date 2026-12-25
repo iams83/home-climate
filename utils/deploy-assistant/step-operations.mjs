@@ -84,10 +84,6 @@ const dinahosting = {
     'Asignar un ID aleatorio de ocho caracteres alfanuméricos, preparar runtime.yaml con referencias y cifrar el subconjunto en secrets.enc.json. Guardar su contraseña cifrada en el almacén unificado.',
     'Mantener YAML y sobre preparados en memoria del launcher para <carpeta SFTP>/.local/runtime/<ID>/. Este paso todavía no escribe esos archivos en el hosting.',
   ],
-  hosting: [
-    'Tarea manual en el panel: comprobar Node/Passenger, HTTPS, base y usuario SQL propios con InnoDB, permisos de datos y retorno OAuth de este entorno.',
-    'Conservar fuera del destino una copia recuperable del paquete, datos y generaciones anteriores. El asistente registra tu confirmación; no crea esa copia.',
-  ],
   connect: [
     'Abrir sesión SFTP con el acceso vigente y verificar la huella SSH fijada antes de autenticar.',
     'Consultar existencia y tipo de la carpeta remota; rechazar un destino incompatible y cerrar la conexión al terminar. No copiar archivos.',
@@ -97,8 +93,10 @@ const dinahosting = {
     'Clasificar cada archivo como crear, reemplazar o sin cambios; enumerar nombres y tamaños de ficheros públicos extra, sin seguir enlaces ni leer su contenido. Guardar la revisión en memoria para autorizar la limpieza en Activar mantenimiento.',
   ],
   maintenance: [
-    'Tarea manual: revisar el plan, conservar copias recuperables y detener Passenger o activar mantenimiento desde el panel. Esta confirmación autoriza eliminar los extras enumerados después de subir y verificar el paquete; la sustitución del paquete completo no es atómica.',
-    'Registrar tu confirmación. Mantener el sitio detenido ante fallos hasta completar la publicación o restaurar la copia anterior.',
+    'Tarea manual en el panel: comprobar Node/Passenger, HTTPS, base y usuario SQL propios con InnoDB, permisos de datos, retorno OAuth, rutas y variables privadas de este entorno.',
+    'Conservar fuera del destino copias recuperables del paquete anterior, la base de datos, los ficheros de usuario y las generaciones anteriores. El asistente registra tu confirmación; no crea esas copias.',
+    'Después, detener Passenger o activar mantenimiento y revisar el plan de archivos. Esta confirmación autoriza eliminar los extras enumerados después de subir y verificar el paquete. La sustitución del paquete completo no es atómica.',
+    'Mantener el sitio detenido ante fallos hasta completar la publicación o restaurar la copia anterior.',
   ],
   upload: [
     'Recomparar el destino contra el plan confirmado; abortar si ha cambiado. Para cada archivo cambiado comprobar el hash local y crear las carpetas necesarias.',

@@ -185,6 +185,11 @@ test('Git HTTP: limpio continúa; staged, unstaged y untracked exigen consentimi
 });
 test('despliegue: fichero fijo cifrado, CSRF, perfiles ligados a Git y ausencia de credenciales públicas', async (t) => {
   const { root } = await fixture(t);
+  await writeConfiguration(root);
+  await writeFile(
+    resolve(root, 'config/deployments/dev/dinahosting.yaml'),
+    `app:\n  publicUrl: https://dev.example.invalid\n  homeDir: /home/fixture/app\ninfrastructure:\n  provider: sftp_copy\n  sftp:\n    url: 'sftp://\${secret.sftp.user}@sftp.example.invalid/app/dev'\n    password: '\${secret.sftp.password}'\n`,
+  );
   const profiles = [];
   const remoteProfiles = [];
   const controller = {
@@ -220,29 +225,27 @@ test('despliegue: fichero fijo cifrado, CSRF, perfiles ligados a Git y ausencia 
       headers,
       body: JSON.stringify(body),
     });
-  assert.equal((await fetch(origin + '/api/deployment/secrets')).status, 403);
-  const backing = await (await fetch(origin + '/api/deployment/secrets', { headers })).json();
+  assert.equal((await fetch(origin + '/api/vault/state')).status, 403);
+  const backing = await (await fetch(origin + '/api/vault/state', { headers })).json();
   assert.equal(backing.exists, false);
   const password = 'fictional-deployment-master-key';
-  const encoded = encryptSecrets(
-    { 'deployment.local.dev.secrets.password': 'fictional-runtime-key' },
-    password,
+  await mkdir(resolve(root, '.local/local'), { recursive: true });
+  await writeFile(
+    resolve(root, '.local/local/secrets.enc.json'),
+    encryptSecrets(
+      {
+        'sftp.user': 'fixture',
+        'sftp.password': 'fictional-sftp-key',
+      },
+      password,
+    ),
   );
-  const saved = await post('secrets', {
-    encoded,
-    version: backing.version,
-    reference: backing.reference,
+  const unlocked = await fetch(origin + '/api/vault/unlock', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ password }),
   });
-  assert.equal(saved.status, 200);
-  const loaded = await (await fetch(origin + '/api/deployment/secrets', { headers })).json();
-  assert.deepEqual(decryptSecrets(loaded.encoded, password), {
-    'deployment.local.dev.secrets.password': 'fictional-runtime-key',
-  });
-  assert.equal(
-    (await post('secrets', { encoded, version: backing.version, reference: backing.reference }))
-      .status,
-    409,
-  );
+  assert.equal(unlocked.status, 200);
   assert.equal((await post('profile', { destination: 'aws', context: state.context })).status, 200);
   assert.equal(
     (await post('profile', { destination: 'local', context: state.context, label: 'Obsoleto' }))
@@ -257,17 +260,15 @@ test('despliegue: fichero fijo cifrado, CSRF, perfiles ligados a Git y ausencia 
         'secrets.password': 'fictional-runtime-key',
       })
     ).status,
+    400,
+  );
+  assert.equal(
+    (await post('profile/apply', { destination: 'local', context: state.context })).status,
     200,
   );
   assert.equal(profiles[0].env, 'dev');
   assert.equal(
-    (
-      await post('profile', {
-        destination: 'dinahosting',
-        context: state.context,
-        'sftp.uri': 'sftp://fixture:fictional-sftp-key@sftp.example.invalid/app/dev',
-      })
-    ).status,
+    (await post('profile/apply', { destination: 'dinahosting', context: state.context })).status,
     200,
   );
   assert.equal(remoteProfiles[0].id, 'dev');
@@ -284,7 +285,7 @@ test('despliegue: fichero fijo cifrado, CSRF, perfiles ligados a Git y ausencia 
   const main = await (await fetch(origin + '/api/deployment/state')).json();
   assert.equal(main.file, state.file);
   assert.equal(main.environment, 'main');
-  assert.equal(JSON.stringify(main).includes('fictional-runtime-key'), false);
+  assert.equal(JSON.stringify(main).includes('fictional-sftp-key'), false);
 });
 test('configuración: borradores YAML validados sin escribir ni cambiar otros destinos', async (t) => {
   const { root } = await fixture(t);

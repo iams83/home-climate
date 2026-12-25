@@ -85,7 +85,7 @@ test('Local/Dinahosting: catálogo retirado del perfil, capas y entorno de proce
   }
 });
 
-test('API exportación: referencias y subconjunto declarado, sin descifrar; rechaza sobres inválidos y cambios de acceso', async (t) => {
+test('API exportación: prepara subconjunto en servidor desde almacén caliente y rechaza cambios o sobrescrituras', async (t) => {
   const root = await fixture(t);
   const mountFile = resolve(root, 'config/deployments/dev/dinahosting.yaml');
   const mount = parse(await readFile(mountFile, 'utf8'));
@@ -103,6 +103,22 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
   runtimeSettings.services.files.directory =
     '.local/releases/${deployment.id}/${config.runtime.mode}';
   await writeFile(runtimeDestination, stringify(runtimeSettings));
+  const masterPassword = 'fixture-export-master-password-16';
+  await mkdir(resolve(root, '.local/local'), { recursive: true });
+  await writeFile(
+    resolve(root, '.local/local/secrets.enc.json'),
+    encryptSecrets(
+      {
+        'publish.user': 'fixture-user',
+        'publish.password': 'fixture-password',
+        'publish.fingerprint': 'SHA256:' + 'a'.repeat(43),
+        'global.demo.signingKey': 'fixture-private-runtime',
+        'google.clientSecret': 'fixture-google-secret',
+        'mysql.connection': 'mysql://u:p@127.0.0.1/db',
+      },
+      masterPassword,
+    ),
+  );
   const staged = [];
   const assistant = createAssistantServer({
     root,
@@ -112,11 +128,6 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
       close: async () => {},
       configure() {},
       stageRuntime: (body) => staged.push(body),
-    },
-    secretStore: {
-      load: async () => {
-        throw Error('No leer el almacén');
-      },
     },
     gitManager: { state: async () => state, check: async () => state, idle() {} },
   });
@@ -130,103 +141,59 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
       headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': token },
       body: JSON.stringify({ destination: 'dinahosting', context: state.context, ...body }),
     });
-  const profile = (folder) =>
-    post('deployment/profile', {
-      'sftp.uri': `sftp://fixture-user:fixture-password@example.invalid${folder}`,
-    });
-  assert.equal((await profile('/app/dev')).status, 200);
+  const unlock = await fetch(origin + '/api/vault/unlock', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+    body: JSON.stringify({ password: masterPassword }),
+  });
+  assert.equal(unlock.status, 200);
+  assert.equal((await post('deployment/profile/apply')).status, 200);
   const connection = await post('configuration/connection');
   assert.equal(connection.status, 200);
   assert.deepEqual(await connection.json(), { connection: mount.infrastructure });
-  let template = await (await post('configuration/runtime-template')).json();
-  assert.deepEqual(template.names, [
+  assert.equal((await post('configuration/runtime-prepare', {}, 'wrong')).status, 403);
+  const result = await post('configuration/runtime-prepare');
+  assert.equal(result.status, 200, await result.clone().text());
+  const metadata = await result.json();
+  assert.equal(staged.length, 1);
+  assert.deepEqual(staged[0].names, [
     'global.demo.signingKey',
     'google.clientSecret',
     'mysql.connection',
   ]);
-  assert.match(template.yaml, /\$\{secret.google.clientSecret\}/);
-  assert.doesNotMatch(template.yaml, /fixture-password|infrastructure:|sftp_copy/);
-  const snapshot = parse(template.yaml);
+  assert.match(staged[0].yaml, /\$\{secret.google.clientSecret\}/);
+  assert.doesNotMatch(staged[0].yaml, /fixture-password|infrastructure:|sftp_copy/);
+  const snapshot = parse(staged[0].yaml);
   assert.deepEqual(snapshot.deployment, {
     environment: 'dev',
     destination: 'dinahosting',
-    id: template.generation,
+    id: metadata.generation,
   });
   assert.equal(snapshot.configuration.deployment, undefined);
   assert.equal(
     snapshot.configuration.services.files.directory,
-    `.local/releases/${template.generation}/passenger`,
+    `.local/releases/${metadata.generation}/passenger`,
   );
-  assert.doesNotMatch(template.yaml, /\$\{(?:config\.|deployment\.)/);
-  assert.equal(template.runtimeFile, `/app/dev/.local/runtime/${template.generation}/runtime.yaml`);
-  assert.equal(
-    parse(template.yaml).configuration.services.secrets.file,
-    `.local/runtime/${template.generation}/secrets.enc.json`,
-  );
-  assert.equal(
-    template.secretFile,
-    `/app/dev/.local/runtime/${template.generation}/secrets.enc.json`,
-  );
-  const homeDir = parse(template.yaml).configuration.app.homeDir;
-  assert.notEqual(homeDir, '/app/dev');
-  assert.equal(
-    template.serverRuntimeFile,
-    `${homeDir}/.local/runtime/${template.generation}/runtime.yaml`,
-  );
-  const encoded = encryptSecrets(
-    { 'global.demo.signingKey': 'fixture-private-runtime' },
-    'fixture-envelope-key-16',
-  );
-  assert.equal(
-    (
-      await post(
-        'configuration/runtime-stage',
-        { reference: template.generation, encoded },
-        'wrong',
-      )
-    ).status,
-    403,
-  );
-  assert.equal(
-    (await post('configuration/runtime-stage', { reference: template.generation, encoded: '{}' }))
-      .status,
-    400,
-  );
-  assert.equal(staged.length, 0);
-  mount.infrastructure.sftp.fingerprint = '${secret.publish.changedFingerprint}';
-  await writeFile(mountFile, stringify(mount));
-  assert.equal(
-    (await post('configuration/runtime-stage', { reference: template.generation, encoded })).status,
-    409,
-    'Cambiar infrastructure.sftp invalida la generación pendiente de publicación',
-  );
-  assert.equal((await profile('/other/dev')).status, 200);
-  assert.equal(
-    (await post('configuration/runtime-stage', { reference: template.generation, encoded })).status,
-    409,
-  );
-  template = await (await post('configuration/runtime-template')).json();
-  assert.equal(
-    parse(template.yaml).configuration.services.secrets.file,
-    `.local/runtime/${template.generation}/secrets.enc.json`,
-  );
-  assert.equal(
-    template.secretFile,
-    `/other/dev/.local/runtime/${template.generation}/secrets.enc.json`,
-  );
-  const result = await post('configuration/runtime-stage', {
-    reference: template.generation,
-    encoded,
-  });
-  assert.equal(result.status, 200);
-  assert.equal(staged[0].encoded, encoded);
-  const metadata = await result.json();
-  assert.equal(metadata.runtimeFile, template.serverRuntimeFile);
+  assert.doesNotMatch(staged[0].yaml, /\$\{(?:config\.|deployment\.)/);
   assert.equal(
     staged[0].runtimeFile,
-    `/other/dev/.local/runtime/${template.generation}/runtime.yaml`,
+    `/app/dev/.local/runtime/${metadata.generation}/runtime.yaml`,
   );
-  assert.doesNotMatch(JSON.stringify(metadata), /fixture-private-runtime|fixture-envelope-key-16/);
+  assert.equal(
+    snapshot.configuration.services.secrets.file,
+    `.local/runtime/${metadata.generation}/secrets.enc.json`,
+  );
+  assert.equal(
+    staged[0].secretFile,
+    `/app/dev/.local/runtime/${metadata.generation}/secrets.enc.json`,
+  );
+  const homeDir = snapshot.configuration.app.homeDir;
+  assert.notEqual(homeDir, '/app/dev');
+  assert.equal(
+    metadata.runtimeFile,
+    `${homeDir}/.local/runtime/${metadata.generation}/runtime.yaml`,
+  );
+  assert.doesNotMatch(JSON.stringify(metadata), /fixture-private-runtime|fixture-google-secret/);
   assert.equal(metadata.encoded, undefined);
   assert.equal(metadata.yaml, undefined);
   const editor = await (await post('configuration/load')).json();
@@ -237,23 +204,19 @@ test('API exportación: referencias y subconjunto declarado, sin descifrar; rech
       drafts: '{}',
     })
   ).json();
-  assert.equal(preview.value.deployment.id, template.generation);
+  assert.equal(preview.value.deployment.id, metadata.generation);
   assert.equal(
     preview.value.services.secrets.file,
-    `.local/runtime/${template.generation}/secrets.enc.json`,
+    `.local/runtime/${metadata.generation}/secrets.enc.json`,
   );
   const destinationFile = resolve(root, 'config/destinations/dinahosting.yaml');
   const forbidden = parse(await readFile(destinationFile, 'utf8'));
   forbidden.services.secrets.file = 'forbidden-fixture.enc.json';
   await writeFile(destinationFile, stringify(forbidden));
-  const blocked = await post('configuration/runtime-template');
+  const blocked = await post('configuration/runtime-prepare');
   assert.equal(blocked.status, 409);
   assert.match((await blocked.json()).error, /services.secrets.file: solo lectura en Dinahosting/);
   assert.equal(staged.length, 1);
-  assert.equal(
-    (await post('configuration/runtime-stage', { reference: template.generation, encoded })).status,
-    409,
-  );
 });
 
 async function previewTools() {
@@ -351,17 +314,13 @@ test('UI Resultado efectivo: selector Fuente/variables/secretos sin modificar bo
       exports,
       require: () => ({
         ...tools,
-        deploymentContext: () => ({ ...state, csrf: 'fixture', configurationVersion: 7 }),
+        deploymentContext: () => ({ ...state, csrf: 'fixture', configurationVersion: 8 }),
         deploymentProfile: () => ({}),
         refreshDeployment: async () => {
           if (invalidateDuringRefresh) {
             invalidateDuringRefresh = false;
             exports.invalidateConfiguration();
           }
-        },
-        unifiedSecret: (name) => {
-          assert.equal(name, 'fixture.password');
-          return 'fixture-plaintext-password</textarea><script>fixture</script>';
         },
       }),
       document: {
@@ -380,10 +339,11 @@ test('UI Resultado efectivo: selector Fuente/variables/secretos sin modificar bo
       clearTimeout: () => {},
       setTimeout: () => 1,
       fetch: async (url, options) => {
-        calls.push({ url, body: JSON.parse(options.body) });
+        const parsedBody = JSON.parse(options.body);
+        calls.push({ url, body: parsedBody });
         if (url.endsWith('/preview'))
           assert.equal(
-            JSON.parse(options.body).reference,
+            parsedBody.reference,
             body.reference,
             'La vista conserva la selección cargada',
           );
@@ -391,7 +351,15 @@ test('UI Resultado efectivo: selector Fuente/variables/secretos sin modificar bo
           ok: true,
           json: async () => ({
             ...body,
-            partial: JSON.parse(options.body).includeMount === 'false',
+            partial: parsedBody.includeMount === 'false',
+            ...(parsedBody.resolveSecrets === 'true'
+              ? {
+                  resolvedYaml:
+                    'password: fixture-plaintext-password</textarea><script>fixture</script>\n',
+                  resolvedCount: 1,
+                  secretErrors: [],
+                }
+              : {}),
           }),
         };
       },
@@ -416,7 +384,8 @@ test('UI Resultado efectivo: selector Fuente/variables/secretos sin modificar bo
   assert.match(panel.innerHTML, /\$\{secret.fixture.password\}/);
   assert.equal(calls.length, draftsBefore);
   handlers.change({ target: { dataset: { previewOption: 'resolution' }, value: 'secrets' } });
-  assert.equal(calls.length, draftsBefore, 'La resolución ocurre en el navegador');
+  await settle();
+  assert.equal(calls.at(-1).body.resolveSecrets, 'true');
   assert.match(
     panel.innerHTML,
     /fixture-plaintext-password&lt;\/textarea&gt;&lt;script&gt;fixture&lt;\/script&gt;/,
@@ -737,7 +706,7 @@ test('arranque: enumera las capas de los tres destinos sin configuración de des
   t.after(() => assistant.close());
   const origin = `http://127.0.0.1:${assistant.server.address().port}`;
   const publicState = await (await fetch(origin + '/api/deployment/state')).json();
-  assert.equal(publicState.configurationVersion, 7);
+  assert.equal(publicState.configurationVersion, 8);
   for (const destination of ['local', 'dinahosting', 'aws']) {
     const response = await fetch(origin + '/api/configuration/load', {
       method: 'POST',
@@ -1479,12 +1448,48 @@ test('API Dinahosting: devuelve la versión real, guarda YAML por SFTP y deriva 
       },
       body: JSON.stringify({ destination: 'dinahosting', context: state.context, ...body }),
     });
-  const profile = {
-    'config.privatefile': '/private/private.yaml',
-    'sftp.uri': 'sftp://fi%40xture:fictional%3Ap%40ss%2Fword@sftp.example.invalid:2222/app/%64ev',
-    'sftp.fingerprint': 'SHA256:' + 'a'.repeat(43),
+  const mountFile = resolve(root, 'config/deployments/dev/dinahosting.yaml');
+  const mount = parse(await readFile(mountFile, 'utf8'));
+  mount.infrastructure = {
+    provider: 'sftp_copy',
+    sftp: {
+      url: 'sftp://fi%40xture@sftp.example.invalid:2222/app/%64ev',
+      password: '${secret.sftp.password}',
+      fingerprint: '${secret.sftp.fingerprint}',
+    },
   };
-  assert.equal((await post('/api/deployment/profile', profile)).status, 200);
+  await writeFile(mountFile, stringify(mount));
+  const masterPassword = 'fixture-dinahosting-master-key-16';
+  await mkdir(resolve(root, '.local/local'), { recursive: true });
+  await writeFile(
+    resolve(root, '.local/local/secrets.enc.json'),
+    encryptSecrets(
+      {
+        'sftp.password': 'fictional:p@ss/word',
+        'sftp.fingerprint': 'SHA256:' + 'a'.repeat(43),
+      },
+      masterPassword,
+    ),
+  );
+  assert.equal(
+    (
+      await fetch(origin + '/api/vault/unlock', {
+        method: 'POST',
+        headers: {
+          Origin: origin,
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': publicState.csrf,
+        },
+        body: JSON.stringify({ password: masterPassword }),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await post('/api/deployment/profile', { 'config.privatefile': '/private/private.yaml' }))
+      .status,
+    200,
+  );
   assert.equal((await remote.snapshot()).targets[0].configurationReady, false);
   await assert.rejects(remote.secrets({ target: 'dev' }), /Carga y valida las capas/);
   const secrets = await (await post('/api/configuration/secrets', {})).json();
@@ -1503,7 +1508,7 @@ test('API Dinahosting: devuelve la versión real, guarda YAML por SFTP y deriva 
   assert.equal(transport.connection.username, 'fi@xture');
   assert.equal(transport.connection.password, 'fictional:p@ss/word');
   assert.equal(transport.connection.port, 2222);
-  assert.doesNotMatch(JSON.stringify(loaded), /fictional:p@ss|sftp:\/\//);
+  assert.doesNotMatch(JSON.stringify(loaded), /fictional:p@ss|fictional%3Ap/);
   assert.equal((await remote.snapshot()).targets[0].url, 'https://dev.example.invalid/demo');
   const content = 'app:\n  publicUrl: https://dev.example.invalid/updated\n';
   const saved = await (

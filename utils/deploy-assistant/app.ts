@@ -19,7 +19,6 @@ import {
 } from './local.js';
 import { detachTerminal } from './terminal.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
-import { unifiedSource } from './secret-source.js';
 import {
   setupDeployment,
   deploymentClick,
@@ -918,48 +917,14 @@ async function runAwsStep(
       });
       return { response, result: await response.json() };
     };
-    let { response, result } = await request(
+    const { response, result } = await request(
       pipeline
         ? {
             execution: retry || awsPipelineExecutions.get(key),
-            ...(current.id === 'runtime'
-              ? { operation: 'inspect' }
-              : retry
-                ? { operation: 'retry' }
-                : {}),
+            ...(retry ? { operation: 'retry' } : {}),
           }
         : gitProof,
     );
-    if (current.id === 'runtime' && response.ok && !result.waiting) {
-      if (
-        id !== executionId ||
-        key !== runKey() ||
-        result.context !== context.context ||
-        result.environment !== context.environment
-      )
-        return;
-      const names: string[] = result.names;
-      const values: Record<string, string> = Object.create(null);
-      if (names.length) {
-        const vault = unifiedSource();
-        if (!vault.unlocked() || vault.dirty())
-          throw new Error(
-            'Desbloquea el almacén unificado y guarda los cambios antes de preparar los secretos AWS.',
-          );
-        const available = new Set(vault.names());
-        const missing = names.filter((name) => !available.has(name));
-        if (missing.length)
-          throw new Error(
-            `Completa las entradas del almacén unificado: ${missing.join(', ')}. Usa «-» cuando el valor ya esté en AWS.`,
-          );
-        for (const name of names) values[name] = vault.value(name);
-      }
-      ({ response, result } = await request({
-        operation: 'sync',
-        execution: result.execution,
-        values,
-      }));
-    }
     if (id !== executionId || key !== runKey()) return;
     if (!response.ok) {
       if (resumePlan && awsPlan.state().stopping) return;

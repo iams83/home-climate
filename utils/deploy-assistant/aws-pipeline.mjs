@@ -47,6 +47,7 @@ export async function checkAwsPipeline({
   gitApproval,
   guard,
   body,
+  resolveRuntimeSecrets,
   env = process.env,
   execute = exec,
   secretsClient = clientFor,
@@ -251,14 +252,13 @@ export async function checkAwsPipeline({
       );
   }
   await assertScope();
-  if (step === 'runtime' && operation === 'inspect')
-    return { ...summary, names: requirements.names };
-  if (!body.execution)
+  if (operation === 'retry' && !body.execution)
     throw new LocalError('Identifica la ejecución revisada antes de continuar.', 400);
   const client = secretsClient(selected, access);
   try {
     if (step === 'runtime') {
-      const result = await syncAwsRuntimeSecrets(client, requirements, body.values, {
+      const values = resolveRuntimeSecrets ? await resolveRuntimeSecrets(requirements.names) : {};
+      const result = await syncAwsRuntimeSecrets(client, requirements, values, {
         guard: assertScope,
       });
       return {

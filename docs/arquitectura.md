@@ -55,9 +55,9 @@ En local la raíz privada predeterminada es `.local/local/`: almacén unificado 
 
 El launcher utiliza `.local/local/secrets.enc.json` como fuente única de secretos locales para todos los destinos. El usuario nombra las entradas y las referencia con `${secret.nombre}`; el acceso SFTP pertenece a `infrastructure.sftp`, con `infrastructure.provider: sftp_copy`. El servidor local arranca con una generación derivada y exige desbloquear el almacén central, también al forzarlo. La capa de montaje solo participa en el despliegue; la compilación no la lee ni la incorpora al paquete.
 
-Local/Dinahosting exportan la configuración con referencias y solo las entradas usadas por el runtime. Cada generación tiene una contraseña independiente guardada cifrada en el almacén central; no reemplaza generaciones anteriores. La clave maestra permanece en memoria del cliente: navegador o [CLI del asistente](../utils/deploy-assistant/CLI.md), que usa la misma API HTTP y no la envía al launcher. Rutas, activación, recuperación y sesiones de otros sobres se describen en [la guía del launcher](../utils/deploy-assistant/README.md#secretos-del-runtime).
+Local/Dinahosting exportan la configuración con referencias y solo las entradas usadas por el runtime. Cada generación tiene una contraseña independiente guardada cifrada en el almacén central; no reemplaza generaciones anteriores. El servidor del launcher mantiene el almacén unificado desbloqueado solo en memoria (TTL de 4 horas) para reconexión web y operación autónoma del [CLI del asistente](../utils/deploy-assistant/CLI.md) sin exponer contraseñas ni valores de secretos. Rutas, activación, recuperación y sesiones de otros sobres se describen en [la guía del launcher](../utils/deploy-assistant/README.md#secretos-del-runtime).
 
-La web puede delegar la apertura al CLI mediante un [token temporal](#tokens-temporales-del-launcher).
+Ver [Almacén en memoria del launcher](#almacén-en-memoria-del-launcher).
 
 `${config.<ruta>}` referencia campos escalares del árbol compuesto, con detección de ciclos y la misma restricción de secretos públicos. El launcher asigna `${deployment.id}` al generar runtime; el snapshot conserva ese identificador como metadato separado del acceso de publicación. Local utiliza UUID y Dinahosting ocho caracteres alfanuméricos en las generaciones nuevas. El cargador no genera IDs al arrancar.
 
@@ -65,55 +65,14 @@ El editor valida con el cargador del servicio y muestra mezcla y orígenes. AWS 
 
 El YAML versionado guarda selección y nombres lógicos, nunca valores secretos. El proveedor de fichero utiliza un sobre JSON versionado con AES-256-GCM y scrypt; su clave llega en memoria desde el fichero privado de arranque de Dinahosting, o mediante una variable de entorno en los demás arranques. El fichero de arranque no añade la clave a process.env. Secrets Manager contiene el mismo diccionario de claves lógicas. No se incorpora la clave de cifrado en una URI ni en el sobre.
 
-### Tokens temporales del launcher
+### Almacén en memoria del launcher
 
-La operación se describe en la [guía del CLI](../utils/deploy-assistant/CLI.md#token-temporal-del-almacén).
-El navegador solicita un par RSA temporal al launcher y cifra la contraseña del
-almacén en el propio navegador. El CLI recupera la privada mediante el prefijo
-público y descifra en memoria; el launcher no recibe el token completo ni la
-contraseña. No hay emparejamiento previo ni cambio del formato del almacén.
+La operación se describe en la [guía del CLI](../utils/deploy-assistant/CLI.md#sesión-en-caliente-del-almacén).
+Cuando el humano introduce la contraseña maestra en la web (`POST /api/vault/unlock` o `/create`), [vault-session.mjs](../utils/deploy-assistant/vault-session.mjs) descifra `.local/local/secrets.enc.json` exclusivamente en la RAM del proceso `server.mjs` con un TTL fijo de **4 horas** (`DEFAULT_VAULT_TTL_MS`). Nunca persiste la contraseña, claves derivadas ni valores en claro en disco.
 
-El formato vigente es `da1.<publicKey>.<expiresAt>.<wrappedKey>.<nonce>.<ciphertext>`:
-
-- `publicKey`: RSA de 3072 bits, SPKI en Base64url; identifica el registro temporal.
-- `expiresAt`: UTC visible `YYYYMMDDTHHMMSSZ`.
-- `wrappedKey`: clave AES aleatoria de 256 bits cifrada con RSA-OAEP/SHA-256.
-- `nonce`: 12 bytes aleatorios; `ciphertext` incluye el tag de 128 bits de AES-GCM.
-- La cabecera `da1.<publicKey>.<expiresAt>` se autentica como AAD. El contenido vincula la contraseña a la referencia y sal del almacén; cambiar fecha, clave o almacén invalida la apertura.
-
-El launcher conserva solo la privada y metadatos en `.local/local/cli-tokens/`,
-con directorio 0700/ficheros 0600 o ACL exclusiva del usuario en Windows. Admite
-hasta ocho registros y siete días de vigencia, sin renovación automática. Un
-guardado normal conserva la autorización; cambiar la contraseña o reiniciar el
-launcher la invalida. La caducidad se valida antes de entregar la privada y no
-depende de que haya terminado el borrado físico.
-
-En Windows se reemplazan los permisos heredados por control completo exclusivo
-del usuario. Si ya es propietario del directorio, no se reasigna la propiedad:
-esa operación exigiría un permiso adicional innecesario y puede devolver acceso
-denegado aunque el usuario pueda proteger los permisos del directorio.
-
-La limpieza se ejecuta al vencer, revocar y cerrar; un arranque nuevo descarta
-restos de instancias anteriores. Las escrituras parciales quedan inutilizables
-y pendientes de limpieza. Si falla un borrado, se intenta el resto y se informa
-con un error sin valores privados. El cierre invalida todos los registros y
-cierra HTTP y los controladores aunque queden ficheros por eliminar; esos restos
-no se adoptan en el siguiente arranque. Con el launcher detenido no hay tarea
-de borrado en segundo plano.
-
-Un fallo al inicializar el registro bloquea los tokens e identifica la fase
-(directorio, permisos o limpieza), sin exponer rutas ni errores privados. La
-siguiente petición vuelve a intentar la inicialización completa; solo puede
-emitir o entregar claves cuando los permisos y la limpieza han terminado.
-
-El token delega apertura completa del almacén. La API sigue confiando en el
-usuario local del sistema, con Host/Origin/CSRF; el endpoint de tokens se excluye
-de `api` y `routes` del CLI para evitar salidas accidentales. Copiar token y
-privada permite descifrar fuera del launcher: la expiración no retira claves ya
-recuperadas ni termina runtimes o sesiones SFTP existentes. Fuentes:
-[cifrado](../utils/deploy-assistant/unlock-token.mjs),
-[registro y limpieza](../utils/deploy-assistant/unlock-token-store.mjs) y
-[regresiones](../tests/deploy-unlock-token.test.mjs).
+- **Reconexión web y aislamiento de privilegios:** al desbloquear desde el navegador, el servidor emite una cookie `HttpOnly; SameSite=Strict; Path=/api/` (`da_vault_ui`) ligada al identificador de sesión en RAM. Al recargar o reconectar desde ese navegador, el gestor sigue abierto sin pedir contraseña. Solo las solicitudes con esa cookie web pueden revelar valores (`POST /api/vault/reveal`), exportar copias cifradas (`POST /api/vault/export`), cambiar la contraseña (`POST /api/vault/rekey`) o previsualizar valores resueltos (`POST /api/configuration/preview` con `resolveSecrets: 'true'`).
+- **Operación autónoma del CLI sin credenciales:** los agentes conectados por `127.0.0.1` con `Host`/`Origin`/`X-CSRF-Token` operan perfiles, runtimes, pruebas MySQL, planes de Local/Dinahosting/AWS y mutaciones de secretos sin lectura (`list`, `generate`, `set`, `remove`, `rename`) sobre el almacén abierto en RAM. El servidor consume los secretos internamente y nunca devuelve valores ni la contraseña al CLI.
+- **Caducidad, bloqueo y cierre:** al vencer las 4 horas, pulsar **Bloquear** (`POST /api/vault/lock`) o cerrar el servidor (`SIGINT`/`SIGTERM`), `vault.lock()` limpia la sesión de RAM y caduca la cookie. Cualquier operación que requiera secretos con el almacén cerrado o caducado devuelve `409 VAULT_LOCKED` (código de salida `3` en el CLI). Fuentes: [sesión en RAM](../utils/deploy-assistant/vault-session.mjs) y [regresiones](../tests/deploy-vault-session.test.mjs).
 
 ## Identidad, sesión y datos
 
