@@ -1,6 +1,6 @@
 app:
-  homeDir: /REPLACE_PASSENGER_HOME/home-climate
-  publicUrl: https://example.invalid/home-climate
+  homeDir: /home/lavandadev/www/home-climate
+  publicUrl: https://lavandadev.com/home-climate
 services:
   database:
     provider: none
@@ -9,6 +9,6 @@ services:
 infrastructure:
   provider: sftp_copy
   sftp:
-    url: 'sftp://${secret.dinahosting.sftp.user}@example.invalid:22/REPLACE_SFTP_HOME/home-climate'
+    url: 'sftp://${secret.dinahosting.sftp.user}@lavandadev.com:22/home/lavandadev/www/home-climate'
     password: '${secret.dinahosting.sftp.password}'
     fingerprint: '${secret.dinahosting.sftp.fingerprint}'
