@@ -22,10 +22,17 @@ import {
   type ProductFrontendContext,
 } from '@web-template-project/extension-api/frontend';
 import { renderTemperatureChart } from './chart.js';
-import { renderBlindsIcon, renderWeatherIcon, tempClass } from './icons.js';
+import {
+  renderBlindsIcon,
+  renderCloudIcon,
+  renderGearIcon,
+  renderRefreshIcon,
+  renderWeatherIcon,
+  tempClass,
+} from './icons.js';
 import { appStyles } from './styles.js';
 
-type Screen = 'dashboard' | 'forecast' | 'settings';
+type Screen = 'dashboard' | 'forecast' | 'settings' | 'server';
 type SettingsTab = 'house' | 'schedule' | 'thresholds' | 'display';
 
 type PublicConfig = {
@@ -169,6 +176,12 @@ class HomeClimateApp extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
+    document.documentElement.style.margin = '0';
+    document.documentElement.style.padding = '0';
+    document.documentElement.style.background = '#08101c';
+    document.body.style.margin = '0';
+    document.body.style.padding = '0';
+    document.body.style.background = '#08101c';
     globalThis.addEventListener('popstate', this.onPopState);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.syncFromLocation();
@@ -597,6 +610,35 @@ class HomeClimateApp extends LitElement {
             <span class="dot ${this.loading || this.busy ? 'syncing' : ''}"></span>
             /user/${view.profile.id}
           </button>
+          <button
+            class="icon-btn ${this.screen === 'server' ? 'active' : ''}"
+            type="button"
+            title="Servidor"
+            aria-label="Servidor"
+            @click=${() => (this.screen = this.screen === 'server' ? 'dashboard' : 'server')}
+          >
+            ${renderCloudIcon()}
+          </button>
+          <button
+            class="icon-btn ${this.screen === 'settings' ? 'active' : ''}"
+            type="button"
+            title="Ajustes"
+            aria-label="Ajustes"
+            @click=${() => (this.screen = this.screen === 'settings' ? 'dashboard' : 'settings')}
+          >
+            ${renderGearIcon()}
+            ${this.dirtyDraft ? html`<span class="dirty-dot" aria-hidden="true"></span>` : nothing}
+          </button>
+          <button
+            class="icon-btn"
+            type="button"
+            title="Actualizar"
+            aria-label="Actualizar"
+            ?disabled=${this.loading || this.busy}
+            @click=${() => this.fetchView(true, false)}
+          >
+            ${renderRefreshIcon(this.loading)}
+          </button>
         </div>
       </header>
     `;
@@ -616,8 +658,25 @@ class HomeClimateApp extends LitElement {
             : '';
     const blBtnClass = bl.tone === 'alert' ? 'btn-alert' : bl.tone === 'ok' ? 'btn-ok' : '';
 
+    const openForecast = () => {
+      this.screen = 'forecast';
+    };
+    const onForecastKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openForecast();
+      }
+    };
+
     return html`
-      <section class="card current-card">
+      <section
+        class="card current-card clickable-card"
+        role="button"
+        tabindex="0"
+        title="Pulsa para ver la previsión"
+        @click=${openForecast}
+        @keydown=${onForecastKey}
+      >
         ${cur.available
           ? html`
               ${renderWeatherIcon(cur.icon)}
@@ -703,7 +762,14 @@ class HomeClimateApp extends LitElement {
         </article>
       </div>
 
-      <section class="card chart-card">
+      <section
+        class="card chart-card clickable-card"
+        role="button"
+        tabindex="0"
+        title="Pulsa para ver la previsión"
+        @click=${openForecast}
+        @keydown=${onForecastKey}
+      >
         <h2>
           <span>Previsión 24h</span>
           <span class="chart-legend">
@@ -726,6 +792,12 @@ class HomeClimateApp extends LitElement {
   private renderForecast(view: RenderView) {
     const fc = view.forecast;
     return html`
+      <div class="view-bar">
+        <span class="view-title">Previsión · ${view.header.cityName}</span>
+        <button class="btn btn-sm" type="button" @click=${() => (this.screen = 'dashboard')}>
+          ← Volver
+        </button>
+      </div>
       <section class="forecast-list">
         ${fc.rows.length
           ? fc.rows.map(
@@ -753,6 +825,46 @@ class HomeClimateApp extends LitElement {
     `;
   }
 
+  private renderServerInfo(view: RenderView) {
+    const apiBase = this.context.client.apiBase.replace(/\/$/, '');
+    const guitionJsonUrl = `${globalThis.location.origin}${apiBase}/product/profiles/${encodeURIComponent(view.profile.id)}/view`;
+    return html`
+      <div class="view-bar">
+        <span class="view-title">Servidor</span>
+        <button class="btn btn-sm" type="button" @click=${() => (this.screen = 'dashboard')}>
+          ← Volver
+        </button>
+      </div>
+      <section class="card summary-lines">
+        <div>
+          <strong>Perfil:</strong> <code>/user/${view.profile.id}</code>
+          (${view.profile.exists ? 'guardado en servidor' : 'pendiente de guardar'})
+        </div>
+        <div>
+          <strong>Zona horaria:</strong> ${view.header.tzIana} ·
+          <strong>Perfiles en servidor:</strong> ${view.profileLimit.count}/${view.profileLimit.max}
+        </div>
+        <div class="guition-box" style="margin-top:0.5rem">
+          Endpoint JSON compartido (Web + Guition):<br />
+          <code>${guitionJsonUrl}</code>
+        </div>
+        <div class="settings-footer">
+          <button
+            class="btn btn-amber"
+            type="button"
+            ?disabled=${this.busy || (!view.profile.exists && !view.profileLimit.canCreate)}
+            @click=${() => this.runAction('reset_today_vent')}
+          >
+            Reiniciar ventilación hoy
+          </button>
+          <button class="btn" type="button" @click=${() => this.navigateTo(this.rootUrl())}>
+            Cambiar de perfil
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
   private renderSettings(view: RenderView) {
     const d = this.draft ?? view.settings;
     const canSave = view.profile.exists || view.profileLimit.canCreate;
@@ -760,6 +872,12 @@ class HomeClimateApp extends LitElement {
     const guitionJsonUrl = `${globalThis.location.origin}${apiBase}/product/profiles/${encodeURIComponent(view.profile.id)}/view`;
 
     return html`
+      <div class="view-bar">
+        <span class="view-title">Ajustes</span>
+        <button class="btn btn-sm" type="button" @click=${() => (this.screen = 'dashboard')}>
+          ← Volver
+        </button>
+      </div>
       <div class="subtabs">
         <button
           class="nav-btn ${this.settingsTab === 'house' ? 'active' : ''}"
@@ -1405,43 +1523,13 @@ class HomeClimateApp extends LitElement {
           ? html`<div class="banner ${this.notice.kind}">${this.notice.text}</div>`
           : nothing}
 
-        <nav class="nav-bar" aria-label="Vistas">
-          <button
-            class="nav-btn ${this.screen === 'dashboard' ? 'active' : ''}"
-            type="button"
-            @click=${() => (this.screen = 'dashboard')}
-          >
-            Panel
-          </button>
-          <button
-            class="nav-btn ${this.screen === 'forecast' ? 'active' : ''}"
-            type="button"
-            @click=${() => (this.screen = 'forecast')}
-          >
-            Previsión
-          </button>
-          <button
-            class="nav-btn ${this.screen === 'settings' ? 'active' : ''}"
-            type="button"
-            @click=${() => (this.screen = 'settings')}
-          >
-            Ajustes${this.dirtyDraft ? ' *' : ''}
-          </button>
-          <button
-            class="nav-btn"
-            type="button"
-            ?disabled=${this.loading || this.busy}
-            @click=${() => this.fetchView(true, false)}
-          >
-            ${this.loading ? 'Cargando...' : 'Actualizar'}
-          </button>
-        </nav>
-
         ${this.screen === 'dashboard'
           ? this.renderDashboard(view)
           : this.screen === 'forecast'
             ? this.renderForecast(view)
-            : this.renderSettings(view)}
+            : this.screen === 'server'
+              ? this.renderServerInfo(view)
+              : this.renderSettings(view)}
       </main>
     `;
   }

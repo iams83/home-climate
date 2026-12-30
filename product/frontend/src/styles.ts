@@ -197,6 +197,96 @@ export const appStyles = css`
     margin-bottom: 0.9rem;
   }
 
+  .clickable-card {
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.12s ease;
+  }
+
+  .clickable-card:hover {
+    border-color: var(--cyan);
+  }
+
+  .clickable-card:active {
+    transform: scale(0.995);
+  }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card-alt);
+    color: var(--text);
+    cursor: pointer;
+    position: relative;
+    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+
+  .icon-btn.active {
+    background: var(--green-dark);
+    border-color: var(--green);
+    color: #ecfdf5;
+  }
+
+  .icon-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .icon-btn .dirty-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--amber);
+  }
+
+  .ui-icon {
+    width: 19px;
+    height: 19px;
+    display: block;
+  }
+
+  .ui-icon.spin {
+    animation: spin-cw 0.9s linear infinite;
+  }
+
+  @keyframes spin-cw {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .view-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.8rem;
+    gap: 0.6rem;
+  }
+
+  .view-title {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--cyan);
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+
   .current-card {
     display: grid;
     grid-template-columns: auto 1fr auto;
