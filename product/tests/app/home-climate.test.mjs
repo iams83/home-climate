@@ -214,7 +214,11 @@ test('home-climate: perfil nuevo trabaja en UTC por defecto sin crear ficheros h
   assert.equal(initial.profileLimit.canCreate, true);
   assert.equal(initial.current.available, true);
   assert.equal(initial.chart.available, true);
-  assert.ok(initial.chart.points.length >= 24);
+  assert.equal(initial.chart.points.length, 96);
+  assert.equal(initial.chart.points[0].hm, '00:00');
+  assert.equal(initial.chart.points[0].shade, 'past');
+  assert.equal(initial.chart.points[39].shade, 'past');
+  assert.notEqual(initial.chart.points[40].shade, 'past');
   assert.equal(initial.forecast.rows.length, 7);
 
   // No files created on read-only visit

@@ -375,7 +375,7 @@ export const chartPointSchema = z
     ts: z.number().int(),
     hm: z.string(),
     tempC: z.number(),
-    shade: z.enum(['none', 'cold', 'hot', 'vent']),
+    shade: z.enum(['past', 'none', 'cold', 'hot', 'vent']),
   })
   .strict();
 

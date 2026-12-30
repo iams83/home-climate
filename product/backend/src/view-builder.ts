@@ -97,7 +97,7 @@ export function buildRenderView(
 
   const facadesText = formatFacadeMaskEs(settings.facadeMask);
 
-  // Build 24h chart (up to 96 15-min points) with precomputed blinds/vent shading
+  // Build today's 24h chart (00:00 -> 23:45, 96 slots of 15 min) with hatched past until current time
   let chart: RenderView['chart'] = {
     available: false,
     minTempC: 0,
@@ -105,16 +105,28 @@ export function buildRenderView(
     points: [],
   };
   if (forecast.available && forecast.slots.length >= 8) {
-    const startTs = nowSec - 15 * 60;
-    const selected = forecast.slots.filter((s) => s.timestamp >= startTs).slice(0, 96);
-    if (selected.length >= 4) {
+    const todaySlots = new Map<number, (typeof forecast.slots)[number]>();
+    for (const s of forecast.slots) {
+      if (localDayKey(s.timestamp, tz) !== todayKey) continue;
+      const slotIdx = Math.floor(localMinutesOfDay(s.timestamp, tz) / 15);
+      if (slotIdx >= 0 && slotIdx < 96 && !todaySlots.has(slotIdx)) {
+        todaySlots.set(slotIdx, s);
+      }
+    }
+
+    if (todaySlots.size >= 4) {
+      const nowSlotIdx = Math.max(0, Math.min(95, Math.floor(localMinutesOfDay(nowSec, tz) / 15)));
       let minT = Infinity;
       let maxT = -Infinity;
-      for (const s of selected) {
+      for (const [idx, s] of todaySlots.entries()) {
+        if (idx < nowSlotIdx) continue;
         if (s.tempC < minT) minT = s.tempC;
         if (s.tempC > maxT) maxT = s.tempC;
       }
-      if (maxT - minT < 4.0) {
+      if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
+        minT = cur.tempC - 2.0;
+        maxT = cur.tempC + 2.0;
+      } else if (maxT - minT < 4.0) {
         const mid = (maxT + minT) * 0.5;
         minT = mid - 2.0;
         maxT = mid + 2.0;
@@ -123,25 +135,37 @@ export function buildRenderView(
       const ventWin =
         advice.remainingVentMin > 0 && advice.bestRemainingToday.valid
           ? advice.bestRemainingToday
-          : advice.bestTomorrow;
+          : advice.bestToday;
 
       let simClosed = advice.recommendedBlindsClosed;
       const points: RenderView['chart']['points'] = [];
-      for (const s of selected) {
+      for (let idx = 0; idx < 96; idx++) {
+        const s = todaySlots.get(idx);
+        const hm = formatMinutesHm(idx * 15);
+        if (idx < nowSlotIdx || !s) {
+          points.push({
+            ts: s ? s.timestamp : nowSec - (nowSlotIdx - idx) * 15 * 60,
+            hm,
+            tempC: s ? round1(s.tempC) : 0,
+            shade: 'past',
+          });
+          continue;
+        }
+
         const isDay = isDaylightAt(s.timestamp, forecast, tz);
-        const dayMax = dayMaxForKey(localDayKey(s.timestamp, tz), forecast, s.tempC);
+        const dayMax = dayMaxForKey(todayKey, forecast, s.tempC);
         const blinds = evaluateBlinds(
           s.tempC,
           s.radiationWm2,
           isDay,
-          localMinutesOfDay(s.timestamp, tz),
+          idx * 15,
           dayMax,
           simClosed,
           settings,
         );
         simClosed = blinds.close;
 
-        let shade: 'none' | 'cold' | 'hot' | 'vent' = 'none';
+        let shade: 'past' | 'none' | 'cold' | 'hot' | 'vent' = 'none';
         if (blinds.close) {
           shade = s.tempC >= settings.blindsDayHotC - 4 ? 'hot' : 'cold';
         }
@@ -151,11 +175,12 @@ export function buildRenderView(
 
         points.push({
           ts: s.timestamp,
-          hm: formatHm(s.timestamp, tz),
+          hm,
           tempC: round1(s.tempC),
           shade,
         });
       }
+
       chart = {
         available: true,
         minTempC: round1(minT),

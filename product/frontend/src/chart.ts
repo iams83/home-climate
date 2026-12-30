@@ -23,9 +23,11 @@ export function renderTemperatureChart(chart: RenderView['chart']) {
   const xOf = (idx: number) => plotX + (idx * plotW) / (n - 1);
   const yOf = (tempC: number) => plotY + plotH - ((tempC - minT) * plotH) / range;
 
-  const bands: { x: number; w: number; shade: 'cold' | 'hot' | 'vent' }[] = [];
+  const bands: { x: number; w: number; shade: 'past' | 'cold' | 'hot' | 'vent' }[] = [];
+  let firstActiveIdx = -1;
   for (let i = 0; i < n; i++) {
     const shade = pts[i]!.shade;
+    if (shade !== 'past' && firstActiveIdx < 0) firstActiveIdx = i;
     if (shade === 'none') continue;
     const x0 = plotX + (i * plotW) / n;
     const x1 = plotX + ((i + 1) * plotW) / n;
@@ -37,17 +39,39 @@ export function renderTemperatureChart(chart: RenderView['chart']) {
     }
   }
 
+  const nowLineX = firstActiveIdx > 0 ? plotX + (firstActiveIdx * plotW) / n : null;
+
   const labels: { x: number; text: string }[] = [];
-  let lastX = -100;
-  for (let i = 0; i < n; i += 12) {
-    const x = xOf(i);
-    if (x - lastX < 54 || x > plotX + plotW - 18) continue;
-    labels.push({ x, text: `${pts[i]!.hm.slice(0, 2)}h` });
-    lastX = x;
+  if (n === 96) {
+    for (const h of [0, 4, 8, 12, 16, 20, 24]) {
+      labels.push({
+        x: plotX + (h * plotW) / 24,
+        text: `${String(h).padStart(2, '0')}h`,
+      });
+    }
+  } else {
+    let lastX = -100;
+    for (let i = 0; i < n; i += 12) {
+      const x = xOf(i);
+      if (x - lastX < 54 || x > plotX + plotW - 18) continue;
+      labels.push({ x, text: `${pts[i]!.hm.slice(0, 2)}h` });
+      lastX = x;
+    }
   }
 
   return svg`<svg class="chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolución de temperatura 24 horas">
+    <defs>
+      <pattern id="hc-past-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="8" stroke="#334155" stroke-width="2" />
+      </pattern>
+    </defs>
     ${bands.map((b) => {
+      if (b.shade === 'past') {
+        return svg`
+          <rect x=${b.x.toFixed(1)} y=${plotY} width=${b.w.toFixed(1)} height=${plotH} fill="rgba(15, 23, 42, 0.55)" />
+          <rect x=${b.x.toFixed(1)} y=${plotY} width=${b.w.toFixed(1)} height=${plotH} fill="url(#hc-past-hatch)" />
+        `;
+      }
       const fill =
         b.shade === 'vent'
           ? 'rgba(34, 197, 94, 0.25)'
@@ -63,12 +87,18 @@ export function renderTemperatureChart(chart: RenderView['chart']) {
         }
       `;
     })}
+    ${
+      nowLineX !== null
+        ? svg`<line x1=${nowLineX.toFixed(1)} y1=${plotY} x2=${nowLineX.toFixed(1)} y2=${plotY + plotH} stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 3" />`
+        : ''
+    }
     <line x1=${plotX} y1=${plotY} x2=${plotX + plotW} y2=${plotY} stroke="#253b59" stroke-width="1" />
     <line x1=${plotX} y1=${plotY + plotH} x2=${plotX + plotW} y2=${plotY + plotH} stroke="#253b59" stroke-width="1" />
     <text x=${plotX - 6} y=${plotY + 9} text-anchor="end" fill="#94a3b8" font-size="11">${Math.round(maxT)}°</text>
     <text x=${plotX - 6} y=${plotY + plotH} text-anchor="end" fill="#94a3b8" font-size="11">${Math.round(minT)}°</text>
     ${pts.slice(1).map((b, idx) => {
       const a = pts[idx]!;
+      if (a.shade === 'past' || b.shade === 'past') return '';
       const col = tempStroke((a.tempC + b.tempC) * 0.5);
       return svg`<line
         x1=${xOf(idx).toFixed(1)}

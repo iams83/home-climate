@@ -803,10 +803,13 @@ class HomeClimateApp extends LitElement {
               <span class="legend-swatch" style="background: rgba(34,197,94,0.45)"></span>Ventilar
             </span>
             <span class="legend-item">
-              <span class="legend-swatch" style="background: rgba(245,158,11,0.45)"></span>Cerrar calor
+              <span class="legend-swatch" style="background: rgba(245,158,11,0.45)"></span>Cerrar persiana (calor)
             </span>
             <span class="legend-item">
-              <span class="legend-swatch" style="background: rgba(96,165,250,0.4)"></span>Cerrar frío
+              <span class="legend-swatch" style="background: rgba(96,165,250,0.4)"></span>Cerrar persiana (frío)
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: repeating-linear-gradient(45deg, #1e293b, #1e293b 2px, #475569 2px, #475569 4px)"></span>Sin dato (pasado)
             </span>
           </span>
         </h2>
