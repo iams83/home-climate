@@ -141,6 +141,16 @@ export function renderWindowIcon(open: boolean, tone: string) {
   </svg>`;
 }
 
+export function renderIndoorIcon(fresh: boolean) {
+  const stroke = fresh ? '#38bdf8' : '#f59e0b';
+  return svg`<svg class="weather-icon" viewBox="0 0 64 64" aria-hidden="true">
+    <path d="M10 30L32 12l22 18" fill="none" stroke=${stroke} stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M16 26v24a3 3 0 0 0 3 3h26a3 3 0 0 0 3-3V26" fill="none" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="29" y="25" width="6" height="15" rx="3" fill="none" stroke=${stroke} stroke-width="2.4" />
+    <circle cx="32" cy="43" r="4.5" fill=${stroke} />
+  </svg>`;
+}
+
 export function renderWarningIcon() {
   return svg`<svg class="warn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" fill="rgba(245,158,11,0.22)" />

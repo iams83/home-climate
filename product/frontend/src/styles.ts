@@ -287,11 +287,53 @@ export const appStyles = css`
     text-transform: uppercase;
   }
 
+  .current-split {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 0.9rem;
+    margin-bottom: 0.9rem;
+  }
+
+  .current-split > .card {
+    margin-bottom: 0;
+  }
+
   .current-card {
     display: grid;
     grid-template-columns: auto 1fr auto;
     gap: 0.9rem;
     align-items: center;
+  }
+
+  .indoor-card {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 0.85rem;
+    align-items: center;
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .indoor-card.stale {
+    border-color: rgba(245, 158, 11, 0.5);
+  }
+
+  .panel-kicker {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--cyan);
+    margin-bottom: 0.12rem;
+  }
+
+  .panel-kicker.stale {
+    color: var(--amber);
+  }
+
+  .aq-pill.alert {
+    background: var(--alert-dark);
+    color: var(--alert);
+    border-color: rgba(244, 63, 94, 0.5);
   }
 
   .weather-icon {
@@ -1019,8 +1061,15 @@ export const appStyles = css`
     color: var(--alert);
   }
 
+  @media (max-width: 760px) {
+    .current-split {
+      grid-template-columns: 1fr;
+    }
+  }
+
   @media (max-width: 640px) {
-    .current-card {
+    .current-card,
+    .indoor-card {
       grid-template-columns: auto 1fr;
     }
     .current-right {

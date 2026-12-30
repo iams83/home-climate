@@ -16,6 +16,7 @@ import {
   isNightSleepNow,
   resolveBlindsClosedMask,
   resolveCurrentWeather,
+  resolveIndoorTelemetry,
   weatherDescriptionEs,
   weatherIconKey,
   type WeatherForecast,
@@ -77,6 +78,7 @@ export function buildRenderView(
   const { settings, state } = profile;
   const tz = settings.tzIana;
   const advice = evaluateClimateAdvice(forecast, state, settings, nowSec);
+  const indoor = resolveIndoorTelemetry(state, nowSec);
   const cur = forecast.available
     ? resolveCurrentWeather(forecast, nowSec, tz)
     : forecast.current;
@@ -360,6 +362,20 @@ export function buildRenderView(
         pollenMax: Math.round(cur.pollenMax),
         warning: cur.europeanAqi >= 60 || cur.pollenMax >= 50,
       },
+    },
+    indoor: {
+      available: indoor.available,
+      fresh: indoor.fresh,
+      tempC: indoor.available ? round1(indoor.tempC) : null,
+      humidityPct: indoor.available ? Math.round(indoor.humidityPct) : null,
+      dewPointC: indoor.available ? round1(indoor.dewPointC) : null,
+      co2Ppm: indoor.available && indoor.co2Ppm !== undefined ? indoor.co2Ppm : null,
+      co2Label: indoor.co2Label,
+      co2Warning: indoor.co2Warning,
+      updatedAt: indoor.updatedAt,
+      ageSec: indoor.ageSec,
+      ageText: indoor.ageText,
+      source: indoor.source,
     },
     windows: {
       isOpen: state.windowsOpen,

@@ -1149,3 +1149,143 @@ test('home-climate (Prioridad 2-4): modo HVAC/adaptativo, voladizo Sur en verano
   assert.equal(openWinCold.blinds.recommendedClosed, false);
   assert.equal(openWinCold.blinds.reason, 'Ventilando');
 });
+
+test('home-climate (sensor interior): endpoint /indoor, antigüedad y lazo cerrado (CO2, humedad, free-cooling y persianas)', async (t) => {
+  // 1) Cool sunny spring afternoon (19 C outside, 12:00 UTC) with direct sun on South facade
+  const springNoon = Math.floor(Date.UTC(2026, 3, 15, 12, 0, 0) / 1000);
+  const h = await createCustomHarness(springNoon, {
+    currentTemp: 19.0,
+    currentHum: 45,
+    tempFn: () => 19.0,
+    humFn: () => 45,
+    ghiFn: () => 700,
+    dniFn: () => 750,
+    dhiFn: () => 100,
+    todayMax: 22.0,
+    todayMin: 11.0,
+  });
+  t.after(() => h.close());
+
+  const beforeIndoor = await h.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'lazo-cerrado' },
+    input: { tzIana: 'Europe/Madrid', facadeCounts: [0, 0, 0, 0, 2, 0, 0, 0], facadeShading: [1, 1, 1, 1, 0, 1, 1, 1] },
+  });
+  assert.equal(beforeIndoor.indoor.available, false);
+  assert.equal(beforeIndoor.indoor.fresh, false);
+  // Without indoor sensor, 19 C on a 22 C day lets sun in ("Aprovechar sol")
+  assert.equal(beforeIndoor.blinds.recommendedClosed, false);
+
+  // Send indoor telemetry: house is ALREADY overheating at 26.2 C with high CO2 (1350 ppm)
+  const withHighCo2 = await h.call('post', '/profiles/{profile}/indoor', {
+    params: { profile: 'lazo-cerrado' },
+    input: { tempC: 26.2, humidityPct: 52, co2Ppm: 1350, source: 'salon' },
+  });
+  assert.equal(withHighCo2.indoor.available, true);
+  assert.equal(withHighCo2.indoor.fresh, true);
+  assert.equal(withHighCo2.indoor.tempC, 26.2);
+  assert.equal(withHighCo2.indoor.humidityPct, 52);
+  assert.equal(withHighCo2.indoor.co2Ppm, 1350);
+  assert.equal(withHighCo2.indoor.co2Label, 'Elevado');
+  assert.equal(withHighCo2.indoor.co2Warning, true);
+  assert.equal(withHighCo2.indoor.ageText, 'Ahora');
+  assert.equal(withHighCo2.indoor.source, 'salon');
+  // Closed-loop blinds: shades direct sun immediately because indoor is overheating at 26.2 C
+  assert.equal(withHighCo2.blinds.recommendedClosed, true);
+  // Closed-loop CO2 urgent demand: opens windows immediately
+  assert.equal(withHighCo2.windows.action, 'OpenNow');
+  assert.match(withHighCo2.windows.detail, /CO₂ alto/);
+
+  // Open windows, advance 6 min, CO2 drops to 650 ppm & indoor cools to 21.0 C while outside is cold (not comfortable)
+  await h.call('post', '/profiles/{profile}/actions', {
+    params: { profile: 'lazo-cerrado' },
+    input: { action: 'toggle_windows' },
+  });
+  h.setNowSec(springNoon + 6 * 60);
+  const afterDrop = await h.call('post', '/profiles/{profile}/indoor', {
+    params: { profile: 'lazo-cerrado' },
+    input: { tempC: 21.0, humidityPct: 48, co2Ppm: 650 },
+  });
+  assert.equal(afterDrop.indoor.co2Ppm, 650);
+  assert.equal(afterDrop.indoor.co2Label, 'Óptimo');
+  assert.equal(afterDrop.indoor.co2Warning, false);
+
+  // Advance 50 minutes without new sensor readings -> stale (>45 min), still displayed with ageText, excluded from physics
+  h.setNowSec(springNoon + 56 * 60);
+  const staleView = await h.call('get', '/profiles/{profile}/view', {
+    params: { profile: 'lazo-cerrado' },
+  });
+  assert.equal(staleView.indoor.available, true);
+  assert.equal(staleView.indoor.fresh, false);
+  assert.equal(staleView.indoor.ageText, 'Hace 50 min');
+
+  // 2) Coastal free-running night (23.5 C, 80% RH -> Td=19.8 C, h=61.2 kJ/kg):
+  //    open-loop blocks FreeCoolOpen, but closed-loop with hot humid house (28 C, 65% RH -> Td=20.8 C, h=67.5 kJ/kg) allows it!
+  const coastNight = Math.floor(Date.UTC(2026, 6, 15, 22, 0, 0) / 1000);
+  const hCoast = await createCustomHarness(coastNight, {
+    currentTemp: 23.5,
+    currentHum: 80,
+    tempFn: () => 23.5,
+    humFn: () => 80,
+    ghiFn: () => 0,
+    dniFn: () => 0,
+    dhiFn: () => 0,
+    isDay: 0,
+    todayMax: 33.0,
+    todayMin: 22.0,
+  });
+  t.after(() => hCoast.close());
+
+  const openLoopCoast = await hCoast.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'costa-lazo' },
+    input: { tzIana: 'UTC', hvacMode: 'free', freeCoolingMaxC: 22 },
+  });
+  assert.notEqual(openLoopCoast.windows.action, 'FreeCoolOpen');
+
+  const closedLoopCoast = await hCoast.call('post', '/profiles/{profile}/indoor', {
+    params: { profile: 'costa-lazo' },
+    input: { tempC: 28.0, humidityPct: 65 },
+  });
+  assert.equal(closedLoopCoast.indoor.co2Ppm, null);
+  assert.equal(closedLoopCoast.windows.action, 'FreeCoolOpen');
+  assert.match(closedLoopCoast.windows.detail, /28\.0°→23\.5°/);
+
+  // 3) Winter CO2 early close & high indoor humidity drying
+  const winterNoon = Math.floor(Date.UTC(2026, 11, 30, 12, 0, 0) / 1000);
+  const hWin = await createCustomHarness(winterNoon, {
+    currentTemp: 6.0,
+    currentHum: 55,
+    tempFn: () => 6.0,
+    humFn: () => 55,
+    ghiFn: () => 200,
+    dniFn: () => 300,
+    dhiFn: () => 70,
+    todayMax: 9.0,
+    todayMin: 1.0,
+  });
+  t.after(() => hWin.close());
+
+  // High indoor humidity (74% at 21 C -> W=11.5 g/kg vs outdoor 6 C 55% -> W=3.2 g/kg) triggers drying OpenNow
+  await hWin.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'invierno-sensor' },
+    input: { tzIana: 'Europe/Madrid' },
+  });
+  const dampHome = await hWin.call('post', '/profiles/{profile}/indoor', {
+    params: { profile: 'invierno-sensor' },
+    input: { tempC: 21.0, humidityPct: 74 },
+  });
+  assert.equal(dampHome.windows.action, 'OpenNow');
+  assert.match(dampHome.windows.detail, /Hum\. int\. 74%/);
+
+  // Open windows, after 5 min CO2 is 620 ppm and humidity dropped to 54% -> early close before 8 min timer!
+  await hWin.call('post', '/profiles/{profile}/actions', {
+    params: { profile: 'invierno-sensor' },
+    input: { action: 'toggle_windows' },
+  });
+  hWin.setNowSec(winterNoon + 5 * 60);
+  const earlyClose = await hWin.call('post', '/profiles/{profile}/indoor', {
+    params: { profile: 'invierno-sensor' },
+    input: { tempC: 20.2, humidityPct: 54, co2Ppm: 620 },
+  });
+  assert.equal(earlyClose.windows.action, 'CloseNow');
+  assert.match(earlyClose.windows.detail, /CO₂ OK \(620 ppm\)/);
+});

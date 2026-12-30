@@ -211,6 +211,85 @@ export function aqiLabelEs(aqi: number): string {
 export const WINTER_VENT_TARGET_MIN = 8;
 export const HEAT_VENT_TARGET_MIN = 10;
 export const MIN_PULSE_GAP_SEC = 4 * 3600;
+export const INDOOR_FRESH_MAX_AGE_SEC = 45 * 60;
+
+export type ResolvedIndoor = {
+  available: boolean;
+  fresh: boolean;
+  tempC: number;
+  humidityPct: number;
+  dewPointC: number;
+  humidityRatioGkg: number;
+  enthalpyKjKg: number;
+  co2Ppm?: number;
+  co2Label: string;
+  co2Warning: boolean;
+  updatedAt: number;
+  ageSec: number;
+  ageText: string;
+  source: string;
+};
+
+export function co2LabelEs(co2Ppm: number): string {
+  if (co2Ppm < 800) return 'Óptimo';
+  if (co2Ppm < 1000) return 'Bien';
+  if (co2Ppm < 1400) return 'Elevado';
+  return 'Alto';
+}
+
+export function formatAgeEs(ageSec: number): string {
+  const safe = Math.max(0, Math.floor(ageSec));
+  if (safe < 60) return 'Ahora';
+  const mins = Math.floor(safe / 60);
+  if (mins < 60) return `Hace ${mins} min`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return remMins > 0 ? `Hace ${hours}h ${remMins}m` : `Hace ${hours} h`;
+  const days = Math.floor(hours / 24);
+  return `Hace ${days} d`;
+}
+
+export function resolveIndoorTelemetry(state: HomeState, now: number): ResolvedIndoor {
+  const raw = state.indoor;
+  if (!raw || raw.updatedAt <= 0) {
+    return {
+      available: false,
+      fresh: false,
+      tempC: 0,
+      humidityPct: 0,
+      dewPointC: 0,
+      humidityRatioGkg: 0,
+      enthalpyKjKg: 0,
+      co2Label: '',
+      co2Warning: false,
+      updatedAt: 0,
+      ageSec: 0,
+      ageText: '',
+      source: '',
+    };
+  }
+  const ageSec = Math.max(0, now - raw.updatedAt);
+  const fresh = ageSec <= INDOOR_FRESH_MAX_AGE_SEC;
+  const psych = computePsychrometrics(raw.tempC, raw.humidityPct);
+  const hasCo2 = typeof raw.co2Ppm === 'number' && Number.isFinite(raw.co2Ppm);
+  const co2Ppm = hasCo2 ? Math.round(raw.co2Ppm!) : undefined;
+  return {
+    available: true,
+    fresh,
+    tempC: raw.tempC,
+    humidityPct: raw.humidityPct,
+    dewPointC: psych.dewPointC,
+    humidityRatioGkg: psych.humidityRatioGkg,
+    enthalpyKjKg: psych.enthalpyKjKg,
+    ...(co2Ppm !== undefined ? { co2Ppm } : {}),
+    co2Label: co2Ppm !== undefined ? co2LabelEs(co2Ppm) : '',
+    co2Warning: fresh && co2Ppm !== undefined && co2Ppm >= 1000,
+    updatedAt: raw.updatedAt,
+    ageSec,
+    ageText: formatAgeEs(ageSec),
+    source: raw.source ?? '',
+  };
+}
 
 export function dynamicVentTargetMin(
   dayMaxC: number,
@@ -499,6 +578,7 @@ export type BlindsEvalInput = {
   dayMaxC: number;
   prevDayMaxC?: number;
   runningMeanC?: number;
+  indoorTempC?: number;
   prevClosed: boolean;
   prevClosedMask?: number;
 };
@@ -607,11 +687,25 @@ export function evaluateBlinds(
     input.prevDayMaxC,
     input.runningMeanC,
   );
-  const warmDay = effectiveWarmthC >= 26.5;
+  const activeComfortC = effectiveIndoorComfortC(
+    settings.comfortTargetC,
+    settings.summerComfortTargetC,
+    settings.hvacMode,
+    input.runningMeanC,
+    input.dayMaxC,
+  );
+  const hasIndoorTemp = typeof input.indoorTempC === 'number' && Number.isFinite(input.indoorTempC);
+  const indoorRefC = hasIndoorTemp ? input.indoorTempC! : activeComfortC;
+  const indoorOverheating =
+    hasIndoorTemp && indoorRefC >= Math.min(activeComfortC, settings.summerComfortTargetC) + 0.5;
+  const indoorCool = hasIndoorTemp && indoorRefC <= settings.comfortTargetC - 0.5;
+
+  const warmDay = effectiveWarmthC >= 26.5 || indoorOverheating;
   const prevWasHot = (input.prevDayMaxC ?? 0) >= 28.0;
 
   if (!isDay) {
-    if (tempC >= hotC - h) {
+    const outsideWarmerThanInside = !hasIndoorTemp || tempC >= indoorRefC - 0.5;
+    if (tempC >= hotC - h && outsideWarmerThanInside) {
       return {
         close: true,
         recommendedMask: settings.facadeMask,
@@ -620,6 +714,28 @@ export function evaluateBlinds(
         hotClosedWeight: 1,
         coldClosedWeight: 0,
         facades: buildUniformFacades(settings, true, 'hot', 'Noche cálida'),
+      };
+    }
+    if (indoorOverheating && tempC < indoorRefC - 1.0 && tempC > 12.0) {
+      return {
+        close: false,
+        recommendedMask: 0,
+        reason: 'Refrescar noche',
+        kind: 'none',
+        hotClosedWeight: 0,
+        coldClosedWeight: 0,
+        facades: buildUniformFacades(settings, false, 'none', 'Refrescar'),
+      };
+    }
+    if (indoorCool && tempC <= indoorRefC - 2.0) {
+      return {
+        close: true,
+        recommendedMask: settings.facadeMask,
+        reason: 'Frío nocturno',
+        kind: 'cold',
+        hotClosedWeight: 0,
+        coldClosedWeight: 1,
+        facades: buildUniformFacades(settings, true, 'cold', 'Frío nocturno'),
       };
     }
     if (warmDay || prevWasHot) {
@@ -667,8 +783,8 @@ export function evaluateBlinds(
     };
   }
 
-  // Daytime: extreme ambient heat closes all blinds
-  if (tempC >= hotC - h) {
+  // Daytime: extreme ambient heat closes all blinds (unless indoor is somehow hotter and shaded)
+  if (tempC >= hotC - h && (!hasIndoorTemp || tempC >= indoorRefC - 1.0)) {
     return {
       close: true,
       recommendedMask: settings.facadeMask,
@@ -685,15 +801,6 @@ export function evaluateBlinds(
   const weighted = hasWeightedFacadeCounts(counts);
   const glazing = windowThermalParams(settings.insulation);
 
-  // Seasonal/adaptive indoor reference temperature (EN 16798-1 / summer setpoint)
-  const activeComfortC = effectiveIndoorComfortC(
-    settings.comfortTargetC,
-    settings.summerComfortTargetC,
-    settings.hvacMode,
-    input.runningMeanC,
-    input.dayMaxC,
-  );
-
   // Astronomical vertical irradiance on each configured facade (weighted by window counts & overhang shading)
   const solar = evaluateFacadesSolar(
     input.timestamp,
@@ -708,19 +815,23 @@ export function evaluateBlinds(
     settings.insulation,
   );
 
-  // Direct solar shading threshold depends on expected daily overheating and glazing g-value
+  // Direct solar shading threshold depends on expected daily overheating, indoor sensor and glazing g-value
   let baseSolarMinTempC = hotC - 4.0;
   if (effectiveWarmthC >= 26.5) {
     const warmRatio = Math.max(0, Math.min(1, (effectiveWarmthC - 26.5) / 4.5));
     const solarTempRamp = 22.0 - 3.5 * warmRatio;
     baseSolarMinTempC = Math.min(baseSolarMinTempC, solarTempRamp);
   }
+  if (indoorOverheating) {
+    // House is already overheating inside: block direct solar gain even on cool sunny days
+    baseSolarMinTempC = Math.min(baseSolarMinTempC, 15.0);
+  }
 
   // Scale incident irradiance trigger inversely with glazing deltaG to hold constant transmitted flux
   const fluxScaledSolarTrig = baseVertSolarTrig * (0.57 / glazing.deltaG);
   const skyClearness = solar.dniWm2 > 0 ? Math.min(1, solar.dniWm2 / 800.0) : 0.0;
   const iEqShaded = equilibriumSolarIrradianceWm2(
-    activeComfortC,
+    indoorRefC,
     tempC,
     settings.insulation,
     1.0,
@@ -825,15 +936,18 @@ export function evaluateBlinds(
     const diffuseShare =
       f.totalWm2 > 0 ? Math.max(0, Math.min(1, (f.diffuseWm2 + f.reflectedWm2) / f.totalWm2)) : 1.0;
     const iEqFacade = equilibriumSolarIrradianceWm2(
-      activeComfortC,
+      indoorRefC,
       tempC,
       settings.insulation,
       diffuseShare,
       f.directWm2 > 20 ? 0.5 * skyClearness : skyClearness,
     );
 
-    // Passive solar heating only when the day is NOT warm/overheating
-    if (!warmDay && tempC < activeComfortC && f.totalWm2 >= Math.max(120.0, iEqFacade * 1.5)) {
+    // Passive solar heating only when the day is NOT warm/overheating and indoor isn't already warm
+    const wantsSolarHeat =
+      !indoorOverheating &&
+      (indoorCool || (!warmDay && tempC < activeComfortC));
+    if (wantsSolarHeat && f.totalWm2 >= Math.max(120.0, iEqFacade * 1.5)) {
       solarGainOpenWeight += f.weight;
       facadeDecisions.push({
         bitIndex: f.bitIndex,
@@ -1340,6 +1454,7 @@ function evaluateWindowAdvice(
   activeComfortC: number,
   pulsePlan: VentPulsePlan,
   sessionsDone: number,
+  indoor: ResolvedIndoor,
 ): void {
   const { hardRainMm, windUrgKmh } = weatherThresholds(settings.weatherSensitivity);
   const comfortLo = Math.min(settings.comfortTargetC - 2.5, activeComfortC - 2.5);
@@ -1347,12 +1462,36 @@ function evaluateWindowAdvice(
     settings.hvacMode === 'free' ? activeComfortC + 2.0 : activeComfortC + 1.5;
 
   const psych = computePsychrometrics(cur.tempC, cur.humidityPct);
-  const humidForCooling =
-    settings.hvacMode === 'ac'
+  const hasFreshIndoor = indoor.fresh;
+  const humidForCooling = hasFreshIndoor
+    ? settings.hvacMode === 'ac'
+      ? psych.enthalpyKjKg > indoor.enthalpyKjKg - 1.0 || psych.dewPointC > 18.0
+      : psych.enthalpyKjKg > indoor.enthalpyKjKg + 1.5 ||
+        psych.dewPointC > Math.max(19.0, indoor.dewPointC - 0.5)
+    : settings.hvacMode === 'ac'
       ? psych.dewPointC > 17.5 || psych.enthalpyKjKg > 54.0
       : psych.dewPointC > 19.0 || psych.enthalpyKjKg > 58.0;
   const humidUncomfortable =
     settings.hvacMode === 'ac' ? psych.dewPointC > 18.0 : psych.dewPointC > 19.0;
+
+  // Closed-loop indoor moisture & CO2 demand-controlled metrics
+  const outdoorDries =
+    hasFreshIndoor && psych.humidityRatioGkg <= indoor.humidityRatioGkg - 1.2;
+  const outdoorHumidifies =
+    hasFreshIndoor && psych.humidityRatioGkg > indoor.humidityRatioGkg + 1.0;
+  const highIndoorHumidity = hasFreshIndoor && indoor.humidityPct >= 68.0 && outdoorDries;
+  const dampIndoorGuard = hasFreshIndoor && indoor.humidityPct >= 62.0 && outdoorHumidifies;
+
+  const hasFreshCo2 = hasFreshIndoor && indoor.co2Ppm !== undefined;
+  const co2Urgent = hasFreshCo2 && indoor.co2Ppm! >= 1200;
+  const co2Elevated = hasFreshCo2 && indoor.co2Ppm! >= 1000;
+  const co2FreshEnoughToStop =
+    hasFreshCo2 &&
+    indoor.co2Ppm! <= 700 &&
+    advice.openSessionMin >= 5 &&
+    indoor.humidityPct < 65.0;
+  const co2AlreadyFresh =
+    hasFreshCo2 && indoor.co2Ppm! < 650 && indoor.humidityPct < 60.0;
 
   const rainingHard =
     cur.precipMm >= hardRainMm ||
@@ -1366,6 +1505,7 @@ function evaluateWindowAdvice(
     cur.tempC >= comfortLo &&
     cur.tempC <= comfortHi &&
     !humidUncomfortable &&
+    !dampIndoorGuard &&
     !rainingHard &&
     !windyUrgent &&
     !badAirNow &&
@@ -1394,17 +1534,36 @@ function evaluateWindowAdvice(
   // Keep free-cooling active past summer sunrise (minimum daily temperature occurs ~06:45-08:30)
   const freeCoolingWindow = !cur.isDay || minOfDay >= 21 * 60 || isEarlyMorning;
 
-  const freeCoolingNow =
+  let freeCoolingNow = false;
+  if (
     settings.freeCoolingEnabled &&
-    houseHotForFreeCooling &&
-    freeCoolingWindow &&
-    cur.tempC <= effectiveFreeCoolMaxC &&
     cur.tempC >= 16.0 &&
     !humidForCooling &&
     !rainingHard &&
     !windyUrgent &&
     !badAirNow &&
-    !highPollenNow;
+    !highPollenNow
+  ) {
+    if (hasFreshIndoor) {
+      const coolThreshold = Math.min(activeComfortC, settings.summerComfortTargetC);
+      const indoorNeedsCooling =
+        indoor.tempC >= coolThreshold + 0.5 ||
+        (houseHotForFreeCooling && indoor.tempC > settings.comfortTargetC + 0.5);
+      const indoorTooCool = indoor.tempC <= Math.min(activeComfortC - 0.5, settings.comfortTargetC + 0.5);
+      const deltaReq = state.windowsOpen ? 1.0 : 1.5;
+      const outsideCoolsInside = cur.tempC <= indoor.tempC - deltaReq;
+      const daytimeOverheatedCool =
+        indoor.tempC >= settings.summerComfortTargetC + 1.5 && cur.tempC <= indoor.tempC - 2.0;
+      freeCoolingNow =
+        !indoorTooCool &&
+        indoorNeedsCooling &&
+        outsideCoolsInside &&
+        (freeCoolingWindow || daytimeOverheatedCool);
+    } else {
+      freeCoolingNow =
+        houseHotForFreeCooling && freeCoolingWindow && cur.tempC <= effectiveFreeCoolMaxC;
+    }
+  }
 
   const coldShockLimit = Math.min(WINTER_VENT_TARGET_MIN, pulsePlan.pulseTargetMin);
   const heatShockLimit = Math.min(HEAT_VENT_TARGET_MIN, pulsePlan.pulseTargetMin);
@@ -1438,7 +1597,30 @@ function evaluateWindowAdvice(
     if (freeCoolingNow) {
       advice.windowAction = 'OpenComfortable';
       advice.windowHeadline = 'Refresco';
-      advice.windowDetail = `Deja abiertas · ${cur.tempC.toFixed(1)} °C`;
+      advice.windowDetail = hasFreshIndoor
+        ? `Int ${indoor.tempC.toFixed(1)}° → Ext ${cur.tempC.toFixed(1)}°`
+        : `Deja abiertas · ${cur.tempC.toFixed(1)} °C`;
+      return;
+    }
+    // Closed-loop CO2 early close: air is already fresh and outdoor air isn't comfortable -> save energy
+    if (co2FreshEnoughToStop && !comfortableNow) {
+      advice.windowAction = 'CloseNow';
+      advice.windowHeadline = '¡CIERRA!';
+      advice.windowDetail = `CO₂ OK (${indoor.co2Ppm} ppm) · ${advice.openSessionMin}m`;
+      return;
+    }
+    // Closed-loop CO2 demand extension (capped at 15 min in extreme cold/heat)
+    const extremeTempNow = cur.tempC <= 4.0 || cur.tempC >= settings.blindsDayHotC;
+    if (co2Elevated && (!extremeTempNow || advice.openSessionMin < 15)) {
+      advice.windowAction = 'KeepOpen';
+      advice.windowHeadline = `CO₂ ${indoor.co2Ppm}`;
+      advice.windowDetail = `Sigue ventilando · ${advice.openSessionMin} min`;
+      return;
+    }
+    if (highIndoorHumidity && (!extremeTempNow || advice.openSessionMin < coldShockLimit + 4)) {
+      advice.windowAction = 'KeepOpen';
+      advice.windowHeadline = `Hum. ${Math.round(indoor.humidityPct)}%`;
+      advice.windowDetail = `Secando aire · ${advice.openSessionMin} min`;
       return;
     }
     if (advice.remainingVentMin <= 0) {
@@ -1453,6 +1635,8 @@ function evaluateWindowAdvice(
           advice.windowDetail = `Listo (${advice.ventilatedTodayMin}m) · Hace frío`;
         } else if (cur.tempC > comfortHi) {
           advice.windowDetail = `Listo (${advice.ventilatedTodayMin}m) · Hace calor`;
+        } else if (dampIndoorGuard) {
+          advice.windowDetail = `Listo (${advice.ventilatedTodayMin}m) · Humedad ext.`;
         } else if (humidUncomfortable) {
           advice.windowDetail = `Listo (${advice.ventilatedTodayMin}m) · Humedad alta`;
         } else {
@@ -1504,12 +1688,31 @@ function evaluateWindowAdvice(
 
   // Windows are CLOSED.
   const sleepingNow = isNightSleepNow(now, state, settings);
+  const safeToOpenNow = !rainingHard && !windyUrgent && !badAirNow;
+
+  // Closed-loop urgent CO2 or high-humidity demand triggers (override daily timer)
+  if (co2Urgent && !sleepingNow && safeToOpenNow) {
+    advice.windowAction = 'OpenNow';
+    advice.windowHeadline = '¡ABRE!';
+    advice.windowDetail = `CO₂ alto (${indoor.co2Ppm} ppm) · Ventila`;
+    return;
+  }
+
+  if (highIndoorHumidity && !sleepingNow && safeToOpenNow) {
+    advice.windowAction = 'OpenNow';
+    advice.windowHeadline = '¡ABRE!';
+    advice.windowDetail = `Hum. int. ${Math.round(indoor.humidityPct)}% · Secar aire`;
+    return;
+  }
+
   if (freeCoolingNow && !sleepingNow) {
     advice.windowAction = 'FreeCoolOpen';
     advice.windowHeadline = '¡ABRE!';
-    advice.windowDetail = isEarlyMorning
-      ? `Refresco mañana · ${cur.tempC.toFixed(1)} °C`
-      : `Refresco noche · ${cur.tempC.toFixed(1)} °C`;
+    advice.windowDetail = hasFreshIndoor
+      ? `Refresco ${indoor.tempC.toFixed(1)}°→${cur.tempC.toFixed(1)}°`
+      : isEarlyMorning
+        ? `Refresco mañana · ${cur.tempC.toFixed(1)} °C`
+        : `Refresco noche · ${cur.tempC.toFixed(1)} °C`;
     return;
   }
 
@@ -1523,6 +1726,14 @@ function evaluateWindowAdvice(
     } else {
       advice.windowDetail = 'Objetivo diario cumplido';
     }
+    return;
+  }
+
+  // If CO2 sensor confirms indoor air is already very fresh and outdoor air is thermally costly, skip nagging
+  if (co2AlreadyFresh && !comfortableNow) {
+    advice.windowAction = 'WaitToday';
+    advice.windowHeadline = 'Aire OK';
+    advice.windowDetail = `CO₂ ${indoor.co2Ppm} ppm · Sin necesidad`;
     return;
   }
 
@@ -1970,6 +2181,8 @@ export function evaluateClimateAdvice(
     todayComfortC,
   );
 
+  const indoor = resolveIndoorTelemetry(state, now);
+
   evaluateWindowAdvice(
     cur,
     todayThermal,
@@ -1980,6 +2193,7 @@ export function evaluateClimateAdvice(
     todayComfortC,
     todayPulsePlan,
     sessionsDone,
+    indoor,
   );
 
   const lastMask = resolveLastBlindsClosedMask(state, settings.facadeMask);
@@ -1994,6 +2208,7 @@ export function evaluateClimateAdvice(
       dayMaxC: todayThermal.todayMaxC,
       prevDayMaxC: todayThermal.prevDayMaxC,
       runningMeanC: todayThermal.runningMeanC,
+      ...(indoor.fresh ? { indoorTempC: indoor.tempC } : {}),
       prevClosed: state.lastBlindsClosed,
       prevClosedMask: lastMask,
     },

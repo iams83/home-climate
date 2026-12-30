@@ -29,6 +29,7 @@ import {
   renderBlindsIcon,
   renderCloudIcon,
   renderGearIcon,
+  renderIndoorIcon,
   renderRefreshIcon,
   renderWarningIcon,
   renderWeatherIcon,
@@ -736,7 +737,8 @@ class HomeClimateApp extends LitElement {
       }
     };
 
-    return html`
+    const ind = view.indoor;
+    const exteriorCard = html`
       <section
         class="card current-card clickable-card"
         role="button"
@@ -749,6 +751,7 @@ class HomeClimateApp extends LitElement {
           ? html`
               ${renderWeatherIcon(cur.icon)}
               <div>
+                ${ind.available ? html`<div class="panel-kicker">Exterior</div>` : nothing}
                 <div class="temp-main ${tempClass(cur.tempC)}">${cur.tempC.toFixed(1)}°C</div>
                 <div class="temp-sub">
                   Sens. ${Math.round(cur.apparentC)}° · Fachadas: ${cur.facadesText}
@@ -775,6 +778,41 @@ class HomeClimateApp extends LitElement {
             `
           : html`<div class="action-detail">Previsión meteorológica no disponible todavía.</div>`}
       </section>
+    `;
+
+    const indoorCard = ind.available
+      ? html`
+          <section class="card indoor-card ${ind.fresh ? '' : 'stale'}">
+            ${renderIndoorIcon(ind.fresh)}
+            <div>
+              <div class="panel-kicker ${ind.fresh ? '' : 'stale'}">
+                Interior${ind.source ? ` · ${ind.source}` : ''} · ${ind.ageText}${ind.fresh ? '' : ' (antiguo)'}
+              </div>
+              <div class="temp-main ${tempClass(ind.tempC ?? 21)}">
+                ${(ind.tempC ?? 0).toFixed(1)}°C
+              </div>
+              <div class="temp-sub">
+                ${ind.dewPointC !== null ? `Rocío ${ind.dewPointC.toFixed(1)}° · ` : ''}${ind.fresh
+                  ? 'Activo en cálculos'
+                  : 'Solo referencia (>45m)'}
+              </div>
+            </div>
+            <div class="current-right">
+              <div class="current-desc">${ind.humidityPct ?? 0}% HR</div>
+              ${ind.co2Ppm !== null
+                ? html`<span
+                    class="aq-pill ${ind.co2Ppm >= 1400 ? 'alert' : ind.co2Ppm >= 1000 ? 'warn' : ''}"
+                  >
+                    CO₂ ${ind.co2Ppm} ppm (${ind.co2Label})
+                  </span>`
+                : html`<div class="current-meta">Sin sensor CO₂</div>`}
+            </div>
+          </section>
+        `
+      : nothing;
+
+    return html`
+      ${ind.available ? html`<div class="current-split">${exteriorCard}${indoorCard}</div>` : exteriorCard}
 
       <div class="grid-two">
         <article class="action-card tone-${win.tone}">
@@ -942,6 +980,7 @@ class HomeClimateApp extends LitElement {
   private renderServerInfo(view: RenderView) {
     const apiBase = this.context.client.apiBase.replace(/\/$/, '');
     const guitionJsonUrl = `${globalThis.location.origin}${apiBase}/product/profiles/${encodeURIComponent(view.profile.id)}/view`;
+    const indoorPostUrl = `${globalThis.location.origin}${apiBase}/product/profiles/${encodeURIComponent(view.profile.id)}/indoor`;
     return html`
       <div class="view-bar">
         <span class="view-title">Servidor</span>
@@ -960,7 +999,10 @@ class HomeClimateApp extends LitElement {
         </div>
         <div class="guition-box" style="margin-top:0.5rem">
           Endpoint JSON compartido (Web + Guition):<br />
-          <code>${guitionJsonUrl}</code>
+          <code>${guitionJsonUrl}</code><br /><br />
+          Endpoint sensor interior (<code>POST</code> JSON):<br />
+          <code>${indoorPostUrl}</code><br />
+          <code>{"tempC": 21.5, "humidityPct": 48, "co2Ppm": 720}</code>
         </div>
         <div class="settings-footer">
           <button

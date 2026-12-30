@@ -8,6 +8,7 @@ import {
   climateSettingsSchema,
   defaultClimateSettings,
   geocodeResponseSchema,
+  indoorReadingInputSchema,
   normalizeProfileId,
   profileActionSchema,
   renderViewSchema,
@@ -298,6 +299,45 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
           now,
         );
         return renderAndSync(saved, forceRefresh);
+      },
+    );
+
+    context.routes.register(
+      {
+        method: 'post',
+        path: '/profiles/{profile}/indoor',
+        access: 'public',
+        description:
+          'Actualiza telemetría interior desde un sensor externo (temperatura, humedad y CO2 opcional)',
+        input: indoorReadingInputSchema,
+        output: renderViewSchema,
+      },
+      async ({ params, input }) => {
+        const id = requireProfileId(params.profile);
+        const now = nowSec();
+        const cleanSource = input.source?.trim();
+        const saved = await store.saveState(
+          id,
+          ({ state }) => {
+            const indoor = {
+              tempC: Math.round(input.tempC * 10) / 10,
+              humidityPct: Math.round(input.humidityPct * 10) / 10,
+              ...(typeof input.co2Ppm === 'number'
+                ? { co2Ppm: Math.round(input.co2Ppm) }
+                : {}),
+              updatedAt: now,
+              ...(cleanSource ? { source: cleanSource } : {}),
+            };
+            return {
+              state: {
+                ...state,
+                indoor,
+              },
+            };
+          },
+          now,
+        );
+        return renderAndSync(saved, false);
       },
     );
   };

@@ -20,7 +20,8 @@ Aplicación web y servicio JSON centralizado basado en `web-template` que trasla
   - `GET /profiles/{profile}/view` (`?refresh=1` opcional) — JSON completo de renderizado compartido entre la web y la Guition (`home_climate_web`).
   - `GET /profiles/{profile}/config` — lectura de `config.json`.
   - `PUT /profiles/{profile}/config` — creación/actualización de configuración fija.
-  - `POST /profiles/{profile}/actions` — acciones (`toggle_windows`, `toggle_blinds`, `wake_early`, `clear_early_wake`, `reset_today_vent`, `reset_defaults`, `refresh_weather`).
+  - `POST /profiles/{profile}/actions` — acciones (`toggle_windows`, `toggle_blinds`, `toggle_blinds_facade`, `sync_blinds`, `wake_early`, `clear_early_wake`, `reset_today_vent`, `reset_defaults`, `refresh_weather`).
+  - `POST /profiles/{profile}/indoor` — telemetría interior desde dispositivo externo (`tempC`, `humidityPct`, `co2Ppm` opcional, `source` opcional), usada en lazo cerrado mientras tenga ≤ 45 min de antigüedad.
   - `GET /cities` — ciudades predefinidas y zonas horarias comunes.
   - `GET /geocode?q=...` — búsqueda de ciudades vía Open-Meteo Geocoding.
 

@@ -374,6 +374,29 @@ export function clampClimateSettings(
   return s;
 }
 
+export const indoorSensorStateSchema = z
+  .object({
+    tempC: z.number().finite().min(-20).max(60),
+    humidityPct: z.number().finite().min(0).max(100),
+    co2Ppm: z.number().int().min(300).max(10000).optional(),
+    updatedAt: z.number().int().nonnegative(),
+    source: z.string().trim().max(32).optional(),
+  })
+  .strict();
+
+export type IndoorSensorState = z.infer<typeof indoorSensorStateSchema>;
+
+export const indoorReadingInputSchema = z
+  .object({
+    tempC: z.number().finite().min(-20).max(60),
+    humidityPct: z.number().finite().min(0).max(100),
+    co2Ppm: z.number().finite().min(300).max(10000).nullable().optional(),
+    source: z.string().trim().max(32).optional(),
+  })
+  .strict();
+
+export type IndoorReadingInput = z.infer<typeof indoorReadingInputSchema>;
+
 export const homeStateSchema = z
   .object({
     schemaVersion: z.literal(1).default(1),
@@ -390,6 +413,7 @@ export const homeStateSchema = z
     earlyWakeMin: z.number().int().min(-1).max(1439).default(-1),
     lastBlindsClosed: z.boolean().default(false),
     lastBlindsClosedMask: z.number().int().min(0).max(255).optional(),
+    indoor: indoorSensorStateSchema.optional(),
     updatedAt: z.number().int().nonnegative().default(0),
   })
   .strict();
@@ -583,6 +607,22 @@ export const renderViewSchema = z
             warning: z.boolean(),
           })
           .strict(),
+      })
+      .strict(),
+    indoor: z
+      .object({
+        available: z.boolean(),
+        fresh: z.boolean(),
+        tempC: z.number().nullable(),
+        humidityPct: z.number().nullable(),
+        dewPointC: z.number().nullable(),
+        co2Ppm: z.number().int().nullable(),
+        co2Label: z.string(),
+        co2Warning: z.boolean(),
+        updatedAt: z.number().int(),
+        ageSec: z.number().int(),
+        ageText: z.string(),
+        source: z.string(),
       })
       .strict(),
     windows: z
