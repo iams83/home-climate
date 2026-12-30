@@ -39,6 +39,8 @@ function emptyForecast(): WeatherForecast {
       windKmh: 0,
       precipMm: 0,
       radiationWm2: 0,
+      dniWm2: -1,
+      dhiWm2: -1,
       weatherCode: -1,
       isDay: true,
       timestamp: 0,
@@ -93,6 +95,8 @@ function parseForecastJson(raw: unknown, tzIana: string, nowSec: number): Weathe
     windKmh: wind,
     precipMm: typeof curObj.precipitation === 'number' ? curObj.precipitation : 0,
     radiationWm2: 0,
+    dniWm2: -1,
+    dhiWm2: -1,
     weatherCode: Math.trunc(code),
     isDay: typeof curObj.is_day === 'number' ? curObj.is_day !== 0 : true,
     timestamp: Math.trunc(ts),
@@ -103,17 +107,26 @@ function parseForecastJson(raw: unknown, tzIana: string, nowSec: number): Weathe
   };
 
   if (!min15 || !Array.isArray(min15.time) || !Array.isArray(min15.temperature_2m)) return undefined;
-  const count = Math.min(min15.time.length, 192);
-  if (count < 8) return undefined;
+  const totalSlots = Math.min(min15.time.length, 600);
+  if (totalSlots < 8) return undefined;
+
+  // Keep slots from 26h before nowSec (covers full today + tomorrow even with past_days=3)
+  // while keeping all slots when the response already contains <= 200 entries.
+  const keepFromTs = totalSlots > 200 ? nowSec - 26 * 3600 : 0;
 
   let prevTemp = current.tempC;
   let prevHum = current.humidityPct;
   let prevWind = current.windKmh;
   let prevRad = 0;
+  let prevDni = -1;
+  let prevDhi = -1;
   let prevCode = current.weatherCode >= 0 ? current.weatherCode : 0;
 
+  const hasDni = Array.isArray(min15.direct_normal_irradiance);
+  const hasDhi = Array.isArray(min15.diffuse_radiation);
+
   const slots: ForecastSlot[] = [];
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < totalSlots; i++) {
     const t = min15.time[i];
     if (typeof t !== 'number' || t < 1577836800) continue;
     const tempR = readNum(min15.temperature_2m, i, prevTemp);
@@ -121,8 +134,20 @@ function parseForecastJson(raw: unknown, tzIana: string, nowSec: number): Weathe
     const precipR = readNum(min15.precipitation, i, 0);
     const windR = readNum(min15.wind_speed_10m, i, prevWind);
     const radR = readNum(min15.shortwave_radiation, i, prevRad);
+    const dniR = hasDni ? readNum(min15.direct_normal_irradiance, i, prevDni) : { ok: false, value: -1 };
+    const dhiR = hasDhi ? readNum(min15.diffuse_radiation, i, prevDhi) : { ok: false, value: -1 };
     const codeRaw = Array.isArray(min15.weather_code) ? min15.weather_code[i] : undefined;
     const slotCode = typeof codeRaw === 'number' ? Math.trunc(codeRaw) : prevCode;
+
+    prevTemp = tempR.value;
+    prevHum = humR.value;
+    prevWind = windR.value;
+    prevRad = radR.value;
+    prevDni = dniR.value;
+    prevDhi = dhiR.value;
+    prevCode = slotCode;
+
+    if (t < keepFromTs) continue;
 
     slots.push({
       timestamp: Math.trunc(t),
@@ -131,16 +156,12 @@ function parseForecastJson(raw: unknown, tzIana: string, nowSec: number): Weathe
       precipMm: precipR.value,
       windKmh: windR.value,
       radiationWm2: radR.value,
+      dniWm2: hasDni ? dniR.value : -1,
+      dhiWm2: hasDhi ? dhiR.value : -1,
       weatherCode: slotCode,
       europeanAqi: -1,
       pollenMax: -1,
     });
-
-    prevTemp = tempR.value;
-    prevHum = humR.value;
-    prevWind = windR.value;
-    prevRad = radR.value;
-    prevCode = slotCode;
   }
 
   if (slots.length < 8) return undefined;
@@ -152,7 +173,7 @@ function parseForecastJson(raw: unknown, tzIana: string, nowSec: number): Weathe
     Array.isArray(daily.temperature_2m_max) &&
     Array.isArray(daily.temperature_2m_min)
   ) {
-    const dCount = Math.min(daily.time.length, 2);
+    const dCount = Math.min(daily.time.length, 7);
     for (let i = 0; i < dCount; i++) {
       const t = daily.time[i];
       const hi = daily.temperature_2m_max[i];
@@ -256,9 +277,9 @@ export class WeatherService {
     const forecastUrl =
       `https://api.open-meteo.com/v1/forecast?latitude=${settings.latitude.toFixed(4)}&longitude=${settings.longitude.toFixed(4)}` +
       '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation,is_day' +
-      '&minutely_15=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code,shortwave_radiation' +
+      '&minutely_15=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code,shortwave_radiation,direct_normal_irradiance,diffuse_radiation' +
       '&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset' +
-      `&forecast_days=2&temperature_unit=celsius&wind_speed_unit=kmh&timeformat=unixtime&timezone=${tzEncoded}`;
+      `&past_days=3&forecast_days=2&temperature_unit=celsius&wind_speed_unit=kmh&timeformat=unixtime&timezone=${tzEncoded}`;
 
     const rawForecast = await this.fetchJson(forecastUrl);
     const nowSec = Math.floor(this.nowMs() / 1000);

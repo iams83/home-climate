@@ -803,6 +803,140 @@ export const appStyles = css`
     color: #ecfdf5;
   }
 
+  .facade-counts-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.55rem;
+  }
+
+  .facade-count-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.5rem;
+    border-radius: 9px;
+    background: var(--card-alt);
+    border: 1px solid var(--border);
+    font-size: 0.84rem;
+  }
+
+  .facade-count-name {
+    font-weight: 700;
+    color: var(--cyan);
+    min-width: 1.5rem;
+  }
+
+  .facade-count-val {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    min-width: 1.4rem;
+    text-align: center;
+  }
+
+  .facade-step-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .facade-step-btn:hover:not(:disabled) {
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+
+  .facade-step-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .facade-toggles {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .facade-toggle-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.42rem 0.65rem;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--card-alt);
+    color: var(--text);
+    font-size: 0.82rem;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .facade-toggle-btn:hover:not(:disabled) {
+    border-color: var(--cyan);
+  }
+
+  .facade-toggle-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .facade-toggle-left {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+  }
+
+  .facade-toggle-state {
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .facade-toggle-badge {
+    font-size: 0.75rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .facade-toggle-btn.synced {
+    background: var(--green-dark);
+    border-color: rgba(34, 197, 94, 0.45);
+  }
+
+  .facade-toggle-btn.synced .facade-toggle-badge {
+    color: #86efac;
+  }
+
+  .facade-toggle-btn.need-hot,
+  .facade-toggle-btn.need-open {
+    background: var(--amber-dark);
+    border-color: rgba(245, 158, 11, 0.55);
+  }
+
+  .facade-toggle-btn.need-hot .facade-toggle-badge,
+  .facade-toggle-btn.need-open .facade-toggle-badge {
+    color: #fde68a;
+  }
+
+  .facade-toggle-btn.need-cold {
+    background: var(--cold-dark);
+    border-color: rgba(96, 165, 250, 0.55);
+  }
+
+  .facade-toggle-btn.need-cold .facade-toggle-badge {
+    color: #bfdbfe;
+  }
+
   .search-results {
     display: flex;
     flex-direction: column;

@@ -8,12 +8,13 @@ import {
 import {
   aqiLabelEs,
   canTriggerEarlyWake,
-  dayMaxForKey,
+  computeThermalContext,
   evaluateBlinds,
   evaluateClimateAdvice,
   isDaylightAt,
   isEarlyWakeActive,
   isNightSleepNow,
+  resolveBlindsClosedMask,
   resolveCurrentWeather,
   weatherDescriptionEs,
   weatherIconKey,
@@ -50,14 +51,17 @@ function windowTone(action: WindowAction): Tone {
   }
 }
 
-function blindsUi(action: BlindsAction): { tone: Tone; headline: string } {
+function blindsUi(
+  action: BlindsAction,
+  statusLabel: 'ABIERTAS' | 'CERRADAS' | 'PARCIAL',
+): { tone: Tone; headline: string } {
   switch (action) {
     case 'CloseNow':
       return { tone: 'warn', headline: '¡CIERRA!' };
     case 'OpenNow':
       return { tone: 'warn', headline: '¡ABRE!' };
     case 'SyncedClosed':
-      return { tone: 'ok', headline: 'Cerradas' };
+      return { tone: 'ok', headline: statusLabel === 'PARCIAL' ? 'En orden' : 'Cerradas' };
     case 'SyncedOpen':
       return { tone: 'ok', headline: 'Abiertas' };
     default:
@@ -69,7 +73,7 @@ export function buildRenderView(
   profile: LoadedProfile,
   forecast: WeatherForecast,
   nowSec: number,
-): { view: RenderView; nextLastBlindsClosed: boolean } {
+): { view: RenderView; nextLastBlindsClosed: boolean; nextLastBlindsClosedMask: number } {
   const { settings, state } = profile;
   const tz = settings.tzIana;
   const advice = evaluateClimateAdvice(forecast, state, settings, nowSec);
@@ -95,7 +99,7 @@ export function buildRenderView(
     forecast.days.find((d) => d.valid && d.dayKey === todayKey) ??
     forecast.days.find((d) => d.valid);
 
-  const facadesText = formatFacadeMaskEs(settings.facadeMask);
+  const facadesText = formatFacadeMaskEs(settings.facadeMask, settings.facadeCounts);
 
   // Build today's 24h chart (00:00 -> 23:45, 96 slots of 15 min) with hatched past until current time
   let chart: RenderView['chart'] = {
@@ -137,7 +141,9 @@ export function buildRenderView(
           ? advice.bestRemainingToday
           : advice.bestToday;
 
+      const todayThermal = computeThermalContext(todayKey, forecast, cur.tempC);
       let simClosed = advice.recommendedBlindsClosed;
+      let simMask = advice.recommendedBlindsMask;
       const points: RenderView['chart']['points'] = [];
       for (let idx = 0; idx < 96; idx++) {
         const s = todaySlots.get(idx);
@@ -153,21 +159,28 @@ export function buildRenderView(
         }
 
         const isDay = isDaylightAt(s.timestamp, forecast, tz);
-        const dayMax = dayMaxForKey(todayKey, forecast, s.tempC);
         const blinds = evaluateBlinds(
-          s.tempC,
-          s.radiationWm2,
-          isDay,
-          idx * 15,
-          dayMax,
-          simClosed,
+          {
+            timestamp: s.timestamp,
+            tempC: s.tempC,
+            radiationWm2: s.radiationWm2,
+            dniWm2: s.dniWm2,
+            dhiWm2: s.dhiWm2,
+            isDay,
+            dayMaxC: todayThermal.todayMaxC,
+            prevDayMaxC: todayThermal.prevDayMaxC,
+            runningMeanC: todayThermal.runningMeanC,
+            prevClosed: simClosed,
+            prevClosedMask: simMask,
+          },
           settings,
         );
         simClosed = blinds.close;
+        simMask = blinds.recommendedMask;
 
         let shade: 'past' | 'none' | 'cold' | 'hot' | 'vent' = 'none';
         if (blinds.close) {
-          shade = s.tempC >= settings.blindsDayHotC - 4 ? 'hot' : 'cold';
+          shade = blinds.kind === 'hot' ? 'hot' : 'cold';
         }
         if (ventWin.valid && s.timestamp >= ventWin.start && s.timestamp < ventWin.end) {
           shade = 'vent';
@@ -190,17 +203,48 @@ export function buildRenderView(
     }
   }
 
-  // Build 7-row forecast (every 2 hours = 8 slots) + summary lines
+  // Build 7-row forecast (every 2 hours = 8 slots) advancing hysteresis every 15 min
   const forecastRows: RenderView['forecast']['rows'] = [];
   if (forecast.available && forecast.slots.length > 0) {
     let startIdx = 0;
-    while (startIdx < forecast.slots.length && forecast.slots[startIdx]!.timestamp < nowSec) {
+    while (startIdx < forecast.slots.length && forecast.slots[startIdx]!.timestamp <= nowSec) {
       startIdx++;
     }
     let simClosed = advice.recommendedBlindsClosed;
+    let simMask = advice.recommendedBlindsMask;
+    let simCursor = startIdx;
     for (let row = 0; row < 7; row++) {
       const idx = startIdx + row * 8;
       if (idx >= forecast.slots.length) break;
+
+      // Advance hysteresis step-by-step (15 min) so forecast rows stay aligned with chart & nextChange
+      let blindsClose = simClosed;
+      while (simCursor <= idx) {
+        const step = forecast.slots[simCursor]!;
+        const stepDayKey = localDayKey(step.timestamp, tz);
+        const stepThermal = computeThermalContext(stepDayKey, forecast, step.tempC);
+        const d = evaluateBlinds(
+          {
+            timestamp: step.timestamp,
+            tempC: step.tempC,
+            radiationWm2: step.radiationWm2,
+            dniWm2: step.dniWm2,
+            dhiWm2: step.dhiWm2,
+            isDay: isDaylightAt(step.timestamp, forecast, tz),
+            dayMaxC: stepThermal.todayMaxC,
+            prevDayMaxC: stepThermal.prevDayMaxC,
+            runningMeanC: stepThermal.runningMeanC,
+            prevClosed: simClosed,
+            prevClosedMask: simMask,
+          },
+          settings,
+        );
+        simClosed = d.close;
+        simMask = d.recommendedMask;
+        blindsClose = d.close;
+        simCursor++;
+      }
+
       const s = forecast.slots[idx]!;
       let metaText = `${Math.round(s.radiationWm2)} W`;
       let metaTone: 'muted' | 'info' | 'warn' = 'muted';
@@ -211,18 +255,6 @@ export function buildRenderView(
         metaText = `AQI ${s.europeanAqi}`;
         metaTone = 'warn';
       }
-      const isDay = isDaylightAt(s.timestamp, forecast, tz);
-      const dayMax = dayMaxForKey(localDayKey(s.timestamp, tz), forecast, s.tempC);
-      const blinds = evaluateBlinds(
-        s.tempC,
-        s.radiationWm2,
-        isDay,
-        localMinutesOfDay(s.timestamp, tz),
-        dayMax,
-        simClosed,
-        settings,
-      );
-      simClosed = blinds.close;
 
       forecastRows.push({
         ts: s.timestamp,
@@ -232,8 +264,8 @@ export function buildRenderView(
         description: weatherDescriptionEs(s.weatherCode),
         metaText,
         metaTone,
-        blindsClose: blinds.close,
-        blindsLabel: blinds.close ? 'CERRAR' : 'ABRIR',
+        blindsClose,
+        blindsLabel: blindsClose ? 'CERRAR' : 'ABRIR',
       });
     }
   }
@@ -249,7 +281,30 @@ export function buildRenderView(
     ? `Fachadas: ${facadesText} · AQI ${cur.europeanAqi} (${aqiLabelEs(cur.europeanAqi)}) · Polen ${Math.round(cur.pollenMax)}`
     : `Fachadas: ${facadesText} · Zona: ${tz}`;
 
-  const blindsVisual = blindsUi(advice.blindsAction);
+  const actualBlindsMask = resolveBlindsClosedMask(state, settings.facadeMask);
+  const allBlindsClosed =
+    settings.facadeMask !== 0
+      ? (actualBlindsMask & settings.facadeMask) === settings.facadeMask
+      : state.blindsClosed;
+  const anyBlindsClosed = settings.facadeMask !== 0 ? actualBlindsMask !== 0 : state.blindsClosed;
+  const blindsStatusLabel: 'ABIERTAS' | 'CERRADAS' | 'PARCIAL' = allBlindsClosed
+    ? 'CERRADAS'
+    : anyBlindsClosed
+      ? 'PARCIAL'
+      : 'ABIERTAS';
+
+  const recMixed =
+    settings.facadeMask !== 0 &&
+    advice.recommendedBlindsMask !== 0 &&
+    advice.recommendedBlindsMask !== settings.facadeMask;
+  const blindsButtonLabel: 'Abrir persianas' | 'Cerrar persianas' | 'Aplicar sugerencia' =
+    recMixed && actualBlindsMask !== advice.recommendedBlindsMask
+      ? 'Aplicar sugerencia'
+      : allBlindsClosed
+        ? 'Abrir persianas'
+        : 'Cerrar persianas';
+
+  const blindsVisual = blindsUi(advice.blindsAction, blindsStatusLabel);
   const progressPct = Math.min(100, Math.round((advice.ventilatedTodayMin * 100) / targetMin));
 
   const view: RenderView = {
@@ -321,8 +376,8 @@ export function buildRenderView(
       buttonLabel: state.windowsOpen ? 'Cerrar ventanas' : 'Abrir ventanas',
     },
     blinds: {
-      isClosed: state.blindsClosed,
-      statusLabel: state.blindsClosed ? 'CERRADAS' : 'ABIERTAS',
+      isClosed: allBlindsClosed,
+      statusLabel: blindsStatusLabel,
       recommendedClosed: advice.recommendedBlindsClosed,
       action: advice.blindsAction,
       tone: blindsVisual.tone,
@@ -332,7 +387,8 @@ export function buildRenderView(
       hasNextChange: advice.hasNextBlindsChange,
       nextChangeAt: advice.nextBlindsChangeAt,
       nextClosed: advice.nextBlindsClosed,
-      buttonLabel: state.blindsClosed ? 'Abrir persianas' : 'Cerrar persianas',
+      buttonLabel: blindsButtonLabel,
+      facades: advice.blindsFacades,
     },
     chart,
     forecast: {
@@ -349,5 +405,11 @@ export function buildRenderView(
     state,
   };
 
-  return { view, nextLastBlindsClosed: advice.valid ? advice.recommendedBlindsClosed : state.lastBlindsClosed };
+  return {
+    view,
+    nextLastBlindsClosed: advice.valid ? advice.recommendedBlindsClosed : state.lastBlindsClosed,
+    nextLastBlindsClosedMask: advice.valid
+      ? advice.recommendedBlindsMask
+      : (state.lastBlindsClosedMask ?? 0),
+  };
 }

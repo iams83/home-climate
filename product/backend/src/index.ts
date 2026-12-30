@@ -21,9 +21,12 @@ import {
 } from '@web-template-project/extension-api/backend';
 import {
   clearEarlyWake,
+  evaluateClimateAdvice,
   resetTodayVentilation,
+  syncBlindsToMask,
   syncDayRollover,
   toggleBlinds,
+  toggleBlindsFacade,
   toggleWindows,
   triggerEarlyWake,
 } from './advisor.js';
@@ -81,10 +84,19 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
       let stateDirty = syncDayRollover(stateCopy, now, profile.settings.tzIana);
       const forecast = await weather.getForecast(profile.settings, forceRefresh);
       const workingProfile: LoadedProfile = { ...profile, state: stateCopy };
-      const { view, nextLastBlindsClosed } = buildRenderView(workingProfile, forecast, now);
+      const { view, nextLastBlindsClosed, nextLastBlindsClosedMask } = buildRenderView(
+        workingProfile,
+        forecast,
+        now,
+      );
 
-      if (profile.exists && nextLastBlindsClosed !== stateCopy.lastBlindsClosed) {
+      if (
+        profile.exists &&
+        (nextLastBlindsClosed !== stateCopy.lastBlindsClosed ||
+          nextLastBlindsClosedMask !== stateCopy.lastBlindsClosedMask)
+      ) {
         stateCopy.lastBlindsClosed = nextLastBlindsClosed;
+        stateCopy.lastBlindsClosedMask = nextLastBlindsClosedMask;
         stateDirty = true;
       }
       if (profile.exists && stateDirty) {
@@ -181,6 +193,9 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
             const merged: ClimateSettings = clampClimateSettings({
               ...settings,
               ...input,
+              ...(input.facadeMask !== undefined && input.facadeCounts === undefined
+                ? { facadeCounts: undefined }
+                : {}),
               tzIana: nextTzIana,
               tzPosix: nextTzPosix,
             });
@@ -192,7 +207,7 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
               merged.pollenAlertEnabled !== settings.pollenAlertEnabled;
             return {
               settings: merged,
-              state: { ...state, lastBlindsClosed: false },
+              state: { ...state, lastBlindsClosed: false, lastBlindsClosedMask: 0 },
             };
           },
           now,
@@ -219,6 +234,28 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
           return renderAndSync(profile, true);
         }
 
+        if (input.action === 'sync_blinds') {
+          const loaded = await store.load(id);
+          const forecast = await weather.getForecast(loaded.settings, false);
+          const advice = evaluateClimateAdvice(forecast, loaded.state, loaded.settings, now);
+          const saved = await store.saveState(
+            id,
+            ({ settings, state }) => {
+              const nextState = { ...state };
+              syncBlindsToMask(
+                nextState,
+                now,
+                settings.facadeMask,
+                advice.recommendedBlindsMask,
+                advice.recommendedBlindsClosed,
+              );
+              return { state: nextState };
+            },
+            now,
+          );
+          return renderAndSync(saved, false);
+        }
+
         let forceRefresh = false;
         const saved = await store.saveState(
           id,
@@ -229,7 +266,12 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
                 toggleWindows(nextState, now, settings.tzIana);
                 return { state: nextState };
               case 'toggle_blinds':
-                toggleBlinds(nextState, now);
+                toggleBlinds(nextState, now, settings.facadeMask);
+                return { state: nextState };
+              case 'toggle_blinds_facade':
+                if (typeof input.facadeBit === 'number') {
+                  toggleBlindsFacade(nextState, now, settings.facadeMask, input.facadeBit);
+                }
                 return { state: nextState };
               case 'wake_early':
                 triggerEarlyWake(nextState, now, settings.tzIana);
@@ -243,6 +285,7 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
               case 'reset_defaults':
                 forceRefresh = true;
                 nextState.lastBlindsClosed = false;
+                nextState.lastBlindsClosedMask = 0;
                 return {
                   settings: defaultClimateSettings(),
                   state: nextState,

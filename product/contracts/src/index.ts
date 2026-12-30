@@ -95,10 +95,58 @@ export function countFacades(mask: number): number {
   return count;
 }
 
-export function formatFacadeMaskEs(mask: number): string {
+export function normalizeFacadeCounts(mask: number, counts?: readonly number[]): number[] {
+  const out = [0, 0, 0, 0, 0, 0, 0, 0];
+  if (Array.isArray(counts) && counts.length === 8) {
+    for (let i = 0; i < 8; i++) {
+      const v = counts[i];
+      out[i] = typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(20, Math.trunc(v))) : 0;
+    }
+    // Enforce MAX_FACADES by keeping the orientations with most windows
+    const active = out
+      .map((count, idx) => ({ idx, count }))
+      .filter((x) => x.count > 0);
+    if (active.length > MAX_FACADES) {
+      active.sort((a, b) => b.count - a.count || a.idx - b.idx);
+      const keep = new Set(active.slice(0, MAX_FACADES).map((x) => x.idx));
+      for (let i = 0; i < 8; i++) {
+        if (!keep.has(i)) out[i] = 0;
+      }
+    }
+    return out;
+  }
+
+  let kept = 0;
+  for (let i = 0; i < 8 && kept < MAX_FACADES; i++) {
+    if ((mask & (1 << i)) !== 0) {
+      out[i] = 1;
+      kept++;
+    }
+  }
+  return out;
+}
+
+export function facadeMaskFromCounts(counts: readonly number[]): number {
+  let mask = 0;
+  for (let i = 0; i < 8; i++) {
+    if ((counts[i] ?? 0) > 0) mask |= 1 << i;
+  }
+  return mask;
+}
+
+export function hasWeightedFacadeCounts(counts?: readonly number[]): boolean {
+  if (!Array.isArray(counts) || counts.length !== 8) return false;
+  return counts.some((c) => c > 1);
+}
+
+export function formatFacadeMaskEs(mask: number, counts?: readonly number[]): string {
+  const weighted = hasWeightedFacadeCounts(counts);
   const parts: string[] = [];
   for (let i = 0; i < 8; i++) {
-    if ((mask & (1 << i)) !== 0) parts.push(FACADE_NAMES_ES[i]!);
+    if ((mask & (1 << i)) !== 0) {
+      const n = counts?.[i] ?? 1;
+      parts.push(weighted ? `${n}${FACADE_NAMES_ES[i]!}` : FACADE_NAMES_ES[i]!);
+    }
   }
   return parts.length ? parts.join('/') : 'Sin sol';
 }
@@ -116,6 +164,10 @@ export const climateSettingsSchema = z
     tzIana: z.string().trim().min(1).max(48).default('UTC'),
     tzPosix: z.string().trim().min(1).max(64).default('UTC0'),
     facadeMask: z.number().int().min(0).max(255).default(FACADE_BITS.NE | FACADE_BITS.NW),
+    facadeCounts: z
+      .array(z.number().int().min(0).max(20))
+      .length(8)
+      .optional(),
     daylightPriority: z.number().int().min(0).max(2).default(0),
     insulation: z.number().int().min(0).max(2).default(1),
     ventStartMin: z.number().int().min(0).max(1439).default(8 * 60 + 30),
@@ -126,7 +178,7 @@ export const climateSettingsSchema = z
     freeCoolingEnabled: z.boolean().default(true),
     freeCoolingMaxC: z.number().int().min(18).max(25).default(22),
     comfortTargetC: z.number().int().min(18).max(24).default(21),
-    blindsNightColdC: z.number().int().min(0).max(18).default(11),
+    blindsNightColdC: z.number().int().min(0).max(18).default(15),
     blindsDayColdC: z.number().int().min(DAY_COLD_OFF).max(10).default(2),
     blindsDayHotC: z.number().int().min(24).max(36).default(29),
     weatherSensitivity: z.number().int().min(0).max(2).default(1),
@@ -150,6 +202,7 @@ export const climateSettingsInputSchema = z
     tzIana: z.string().trim().min(1).max(48).optional(),
     tzPosix: z.string().trim().min(1).max(64).optional(),
     facadeMask: z.number().int().min(0).max(255).optional(),
+    facadeCounts: z.array(z.number().int().min(0).max(20)).length(8).optional(),
     daylightPriority: z.number().int().min(0).max(2).optional(),
     insulation: z.number().int().min(0).max(2).optional(),
     ventStartMin: z.number().int().min(0).max(1439).optional(),
@@ -184,6 +237,7 @@ export function defaultClimateSettings(): ClimateSettings {
     tzIana: 'UTC',
     tzPosix: 'UTC0',
     facadeMask: FACADE_BITS.NE | FACADE_BITS.NW,
+    facadeCounts: [0, 1, 0, 0, 0, 0, 0, 1],
     daylightPriority: 0,
     insulation: 1,
     ventStartMin: 8 * 60 + 30,
@@ -194,7 +248,7 @@ export function defaultClimateSettings(): ClimateSettings {
     freeCoolingEnabled: true,
     freeCoolingMaxC: 22,
     comfortTargetC: 21,
-    blindsNightColdC: 11,
+    blindsNightColdC: 15,
     blindsDayColdC: 2,
     blindsDayHotC: 29,
     weatherSensitivity: 1,
@@ -225,6 +279,7 @@ export function clampClimateSettings(
     tzIana: (input.tzIana ?? '').trim().slice(0, 48) || 'UTC',
     tzPosix: (input.tzPosix ?? '').trim().slice(0, 64) || resolveTzPosix((input.tzIana ?? '').trim() || 'UTC', 'UTC0'),
     facadeMask: (Number.isInteger(input.facadeMask) ? input.facadeMask! : FACADE_BITS.NE | FACADE_BITS.NW) & 0xff,
+    facadeCounts: undefined,
     daylightPriority: input.daylightPriority === 1 || input.daylightPriority === 2 ? input.daylightPriority : 0,
     insulation: input.insulation === 0 || input.insulation === 2 ? input.insulation : 1,
     ventStartMin: Number.isInteger(input.ventStartMin) ? input.ventStartMin! : 8 * 60 + 30,
@@ -235,7 +290,7 @@ export function clampClimateSettings(
     freeCoolingEnabled: input.freeCoolingEnabled ?? true,
     freeCoolingMaxC: Number.isInteger(input.freeCoolingMaxC) ? input.freeCoolingMaxC! : 22,
     comfortTargetC: Number.isInteger(input.comfortTargetC) ? input.comfortTargetC! : 21,
-    blindsNightColdC: Number.isInteger(input.blindsNightColdC) ? input.blindsNightColdC! : 11,
+    blindsNightColdC: Number.isInteger(input.blindsNightColdC) ? input.blindsNightColdC! : 15,
     blindsDayColdC: Number.isInteger(input.blindsDayColdC) ? input.blindsDayColdC! : 2,
     blindsDayHotC: Number.isInteger(input.blindsDayHotC) ? input.blindsDayHotC! : 29,
     weatherSensitivity: input.weatherSensitivity === 0 || input.weatherSensitivity === 2 ? input.weatherSensitivity : 1,
@@ -248,16 +303,22 @@ export function clampClimateSettings(
     updatedAt: Number.isInteger(input.updatedAt) && input.updatedAt! >= 0 ? input.updatedAt! : 0,
   };
 
-  if (countFacades(s.facadeMask) > MAX_FACADES) {
-    let trimmed = 0;
-    let kept = 0;
-    for (let i = 0; i < 8 && kept < MAX_FACADES; i++) {
-      if ((s.facadeMask & (1 << i)) !== 0) {
-        trimmed |= 1 << i;
-        kept++;
+  if (Array.isArray(input.facadeCounts) && input.facadeCounts.length === 8) {
+    s.facadeCounts = normalizeFacadeCounts(s.facadeMask, input.facadeCounts);
+    s.facadeMask = facadeMaskFromCounts(s.facadeCounts);
+  } else {
+    if (countFacades(s.facadeMask) > MAX_FACADES) {
+      let trimmed = 0;
+      let kept = 0;
+      for (let i = 0; i < 8 && kept < MAX_FACADES; i++) {
+        if ((s.facadeMask & (1 << i)) !== 0) {
+          trimmed |= 1 << i;
+          kept++;
+        }
       }
+      s.facadeMask = trimmed;
     }
-    s.facadeMask = trimmed;
+    s.facadeCounts = normalizeFacadeCounts(s.facadeMask);
   }
 
   s.ventStartMin = Math.max(5 * 60, Math.min(14 * 60, s.ventStartMin));
@@ -288,10 +349,12 @@ export const homeStateSchema = z
     ventilatedTodaySec: z.number().int().nonnegative().default(0),
     ventilatedDayKey: z.number().int().nonnegative().default(0),
     blindsClosed: z.boolean().default(false),
+    blindsClosedMask: z.number().int().min(0).max(255).optional(),
     blindsChangedAt: z.number().int().nonnegative().default(0),
     earlyWakeDayKey: z.number().int().nonnegative().default(0),
     earlyWakeMin: z.number().int().min(-1).max(1439).default(-1),
     lastBlindsClosed: z.boolean().default(false),
+    lastBlindsClosedMask: z.number().int().min(0).max(255).optional(),
     updatedAt: z.number().int().nonnegative().default(0),
   })
   .strict();
@@ -306,10 +369,12 @@ export function defaultHomeState(): HomeState {
     ventilatedTodaySec: 0,
     ventilatedDayKey: 0,
     blindsClosed: false,
+    blindsClosedMask: 0,
     blindsChangedAt: 0,
     earlyWakeDayKey: 0,
     earlyWakeMin: -1,
     lastBlindsClosed: false,
+    lastBlindsClosedMask: 0,
     updatedAt: 0,
   };
 }
@@ -319,16 +384,20 @@ export const profileActionSchema = z
     action: z.enum([
       'toggle_windows',
       'toggle_blinds',
+      'toggle_blinds_facade',
+      'sync_blinds',
       'wake_early',
       'clear_early_wake',
       'reset_today_vent',
       'reset_defaults',
       'refresh_weather',
     ]),
+    facadeBit: z.number().int().min(0).max(7).optional(),
   })
   .strict();
 
-export type ProfileAction = z.infer<typeof profileActionSchema>['action'];
+export type ProfileActionInput = z.infer<typeof profileActionSchema>;
+export type ProfileAction = ProfileActionInput['action'];
 
 export const windowActionSchema = z.enum([
   'NoData',
@@ -378,6 +447,20 @@ export const chartPointSchema = z
     shade: z.enum(['past', 'none', 'cold', 'hot', 'vent']),
   })
   .strict();
+
+export const blindFacadeAdviceSchema = z
+  .object({
+    bitIndex: z.number().int().min(0).max(7),
+    name: z.string(),
+    count: z.number().int().min(1).max(20),
+    isClosed: z.boolean(),
+    close: z.boolean(),
+    kind: z.enum(['none', 'hot', 'cold']),
+    reason: z.string(),
+  })
+  .strict();
+
+export type BlindFacadeAdvice = z.infer<typeof blindFacadeAdviceSchema>;
 
 export const forecastRowSchema = z
   .object({
@@ -484,7 +567,7 @@ export const renderViewSchema = z
     blinds: z
       .object({
         isClosed: z.boolean(),
-        statusLabel: z.enum(['ABIERTAS', 'CERRADAS']),
+        statusLabel: z.enum(['ABIERTAS', 'CERRADAS', 'PARCIAL']),
         recommendedClosed: z.boolean(),
         action: blindsActionSchema,
         tone: toneSchema,
@@ -494,7 +577,12 @@ export const renderViewSchema = z
         hasNextChange: z.boolean(),
         nextChangeAt: z.number().int(),
         nextClosed: z.boolean(),
-        buttonLabel: z.enum(['Abrir persianas', 'Cerrar persianas']),
+        buttonLabel: z.enum([
+          'Abrir persianas',
+          'Cerrar persianas',
+          'Aplicar sugerencia',
+        ]),
+        facades: z.array(blindFacadeAdviceSchema),
       })
       .strict(),
     chart: z

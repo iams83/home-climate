@@ -7,8 +7,10 @@ import {
   FACADE_NAMES_ES,
   MAX_FACADES,
   countFacades,
+  facadeMaskFromCounts,
   formatFacadeMaskEs,
   geocodeResponseSchema,
+  normalizeFacadeCounts,
   normalizeProfileId,
   renderViewSchema,
   resolveTzPosix,
@@ -293,7 +295,7 @@ class HomeClimateApp extends LitElement {
     }
   }
 
-  private async runAction(action: ProfileAction) {
+  private async runAction(action: ProfileAction, extra?: { facadeBit?: number }) {
     if (!this.profileId || this.busy) return;
     this.busy = true;
     this.notice = undefined;
@@ -302,7 +304,7 @@ class HomeClimateApp extends LitElement {
         `product/profiles/${encodeURIComponent(this.profileId)}/actions`,
         {
           method: 'POST',
-          body: { action },
+          body: { action, ...(extra?.facadeBit !== undefined ? { facadeBit: extra.facadeBit } : {}) },
           schema: renderViewSchema,
         },
       );
@@ -335,6 +337,7 @@ class HomeClimateApp extends LitElement {
         tzIana: target.tzIana,
         tzPosix: target.tzPosix,
         facadeMask: target.facadeMask,
+        facadeCounts: normalizeFacadeCounts(target.facadeMask, target.facadeCounts),
         daylightPriority: target.daylightPriority,
         insulation: target.insulation,
         ventStartMin: target.ventStartMin,
@@ -401,15 +404,36 @@ class HomeClimateApp extends LitElement {
 
   private toggleFacade(bitIndex: number) {
     if (!this.draft) return;
+    const counts = normalizeFacadeCounts(this.draft.facadeMask, this.draft.facadeCounts);
     const bit = 1 << bitIndex;
     const on = (this.draft.facadeMask & bit) !== 0;
     if (on) {
-      this.updateDraft({ facadeMask: this.draft.facadeMask & ~bit });
+      counts[bitIndex] = 0;
+      this.updateDraft({
+        facadeMask: facadeMaskFromCounts(counts),
+        facadeCounts: counts,
+      });
     } else if (countFacades(this.draft.facadeMask) < MAX_FACADES) {
-      this.updateDraft({ facadeMask: this.draft.facadeMask | bit });
+      counts[bitIndex] = Math.max(1, counts[bitIndex] ?? 1);
+      this.updateDraft({
+        facadeMask: facadeMaskFromCounts(counts),
+        facadeCounts: counts,
+      });
     } else {
       this.notice = { kind: 'info', text: `Máximo ${MAX_FACADES} fachadas simultáneas.` };
     }
+  }
+
+  private adjustFacadeCount(bitIndex: number, delta: number) {
+    if (!this.draft) return;
+    const counts = normalizeFacadeCounts(this.draft.facadeMask, this.draft.facadeCounts);
+    const current = counts[bitIndex] ?? 0;
+    if (current <= 0) return;
+    counts[bitIndex] = Math.max(1, Math.min(20, current + delta));
+    this.updateDraft({
+      facadeMask: facadeMaskFromCounts(counts),
+      facadeCounts: counts,
+    });
   }
 
   private exportConfigJson() {
@@ -440,6 +464,11 @@ class HomeClimateApp extends LitElement {
         ...(typeof parsed.tzIana === 'string' ? { tzIana: parsed.tzIana } : {}),
         ...(typeof parsed.tzPosix === 'string' ? { tzPosix: parsed.tzPosix } : {}),
         ...(typeof parsed.facadeMask === 'number' ? { facadeMask: parsed.facadeMask } : {}),
+        ...(Array.isArray(parsed.facadeCounts) &&
+        parsed.facadeCounts.length === 8 &&
+        parsed.facadeCounts.every((x) => typeof x === 'number')
+          ? { facadeCounts: parsed.facadeCounts as number[] }
+          : {}),
         ...(typeof parsed.daylightPriority === 'number'
           ? { daylightPriority: parsed.daylightPriority }
           : {}),
@@ -775,12 +804,42 @@ class HomeClimateApp extends LitElement {
                 <div class="action-detail" style="text-align:left">${bl.reason}</div>
               </div>
             </div>
+            ${bl.facades.length > 1 || bl.facades.some((f) => f.count > 1)
+              ? html`<div class="facade-toggles">
+                  ${bl.facades.map((f) => {
+                    const synced = f.isClosed === f.close;
+                    const cls = synced
+                      ? 'synced'
+                      : f.close
+                        ? f.kind === 'cold'
+                          ? 'need-cold'
+                          : 'need-hot'
+                        : 'need-open';
+                    const stateText = f.isClosed ? 'Cerradas' : 'Abiertas';
+                    const actionText = synced ? 'OK' : f.close ? 'Cerrar' : 'Abrir';
+                    return html`<button
+                      type="button"
+                      class="facade-toggle-btn ${cls}"
+                      title="${f.name}: ${f.reason}. Pulsa para marcar como ${f.isClosed ? 'abiertas' : 'cerradas'}."
+                      ?disabled=${this.busy || (!view.profile.exists && !view.profileLimit.canCreate)}
+                      @click=${() => this.runAction('toggle_blinds_facade', { facadeBit: f.bitIndex })}
+                    >
+                      <span class="facade-toggle-left">
+                        <strong>${f.count > 1 ? `${f.count}× ` : ''}${f.name}</strong>
+                        <span class="facade-toggle-state">${stateText}</span>
+                      </span>
+                      <span class="facade-toggle-badge">${synced ? '✓ ' : '→ '}${actionText}</span>
+                    </button>`;
+                  })}
+                </div>`
+              : nothing}
             <div class="action-detail">${bl.nextChangeText}</div>
             <button
               class="btn btn-block ${blBtnClass}"
               type="button"
               ?disabled=${this.busy || (!view.profile.exists && !view.profileLimit.canCreate)}
-              @click=${() => this.runAction('toggle_blinds')}
+              @click=${() =>
+                this.runAction(bl.buttonLabel === 'Aplicar sugerencia' ? 'sync_blinds' : 'toggle_blinds')}
             >
               ${bl.buttonLabel}
             </button>
@@ -1099,8 +1158,8 @@ class HomeClimateApp extends LitElement {
 
                 <div class="field full">
                   <label>
-                    Fachadas con sol (${countFacades(d.facadeMask)}/${MAX_FACADES} ·
-                    ${formatFacadeMaskEs(d.facadeMask)})
+                    Fachadas y nº de ventanas (${countFacades(d.facadeMask)}/${MAX_FACADES} ·
+                    ${formatFacadeMaskEs(d.facadeMask, d.facadeCounts)})
                   </label>
                   <div class="facade-grid">
                     ${FACADE_NAMES_ES.map(
@@ -1115,6 +1174,41 @@ class HomeClimateApp extends LitElement {
                       `,
                     )}
                   </div>
+                  ${(() => {
+                    const counts = normalizeFacadeCounts(d.facadeMask, d.facadeCounts);
+                    const active = FACADE_NAMES_ES.map((name, idx) => ({
+                      name,
+                      idx,
+                      count: counts[idx] ?? 0,
+                    })).filter((item) => (d.facadeMask & (1 << item.idx)) !== 0 && item.count > 0);
+                    if (!active.length) return nothing;
+                    return html`<div class="facade-counts-row">
+                      ${active.map(
+                        (item) => html`<div class="facade-count-chip">
+                          <span class="facade-count-name">${item.name}</span>
+                          <button
+                            class="facade-step-btn"
+                            type="button"
+                            aria-label="Menos ventanas en ${item.name}"
+                            ?disabled=${item.count <= 1}
+                            @click=${() => this.adjustFacadeCount(item.idx, -1)}
+                          >
+                            −
+                          </button>
+                          <span class="facade-count-val">${item.count}</span>
+                          <button
+                            class="facade-step-btn"
+                            type="button"
+                            aria-label="Más ventanas en ${item.name}"
+                            ?disabled=${item.count >= 20}
+                            @click=${() => this.adjustFacadeCount(item.idx, 1)}
+                          >
+                            +
+                          </button>
+                        </div>`,
+                      )}
+                    </div>`;
+                  })()}
                 </div>
 
                 <div class="field">
@@ -1214,7 +1308,7 @@ class HomeClimateApp extends LitElement {
                     />
                   </div>
                   <div class="field">
-                    <label for="v-target">Objetivo diario (5-60 min · en frío baja a 8 min)</label>
+                    <label for="v-target">Objetivo diario (5-60 min · 8m frío / 10m ola calor)</label>
                     <input
                       id="v-target"
                       type="number"
