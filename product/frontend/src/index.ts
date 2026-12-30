@@ -1067,13 +1067,13 @@ class HomeClimateApp extends LitElement {
                     />
                   </div>
                   <div class="field">
-                    <label for="v-target">Objetivo diario (10-60 min)</label>
+                    <label for="v-target">Objetivo diario (5-60 min · en frío baja a 8 min)</label>
                     <input
                       id="v-target"
                       type="number"
-                      min="10"
+                      min="5"
                       max="60"
-                      step="5"
+                      step="1"
                       .value=${String(d.ventTargetMin)}
                       @input=${(e: Event) =>
                         this.updateDraft({

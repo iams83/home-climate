@@ -214,7 +214,8 @@ export function buildRenderView(
 
   const startHm = formatMinutesHm(advice.effectiveVentStartTodayMin);
   const endHm = formatMinutesHm(advice.effectiveVentEndTodayMin);
-  const todayLine = `Hoy (${startHm}-${endHm}): vent. ${advice.ventilatedTodayMin}/${settings.ventTargetMin}m · Obj ${advice.targetTempC.toFixed(1)}°`;
+  const targetMin = Math.max(1, advice.effectiveVentTargetMin);
+  const todayLine = `Hoy (${startHm}-${endHm}): vent. ${advice.ventilatedTodayMin}/${targetMin}m · Obj ${advice.targetTempC.toFixed(1)}°`;
   const tomorrowLine = advice.bestTomorrow.valid
     ? `Mañana mejor ventilar: ${formatHm(advice.bestTomorrow.start, tz)} - ${formatHm(advice.bestTomorrow.end, tz)} (${advice.bestTomorrow.meanTempC.toFixed(1)} °C)`
     : 'Mañana: sin previsión todavía';
@@ -223,7 +224,6 @@ export function buildRenderView(
     : `Fachadas: ${facadesText} · Zona: ${tz}`;
 
   const blindsVisual = blindsUi(advice.blindsAction);
-  const targetMin = Math.max(1, settings.ventTargetMin);
   const progressPct = Math.min(100, Math.round((advice.ventilatedTodayMin * 100) / targetMin));
 
   const view: RenderView = {
@@ -288,7 +288,7 @@ export function buildRenderView(
       headline: advice.windowHeadline,
       detail: advice.windowDetail,
       ventilatedTodayMin: advice.ventilatedTodayMin,
-      ventTargetMin: settings.ventTargetMin,
+      ventTargetMin: targetMin,
       openSessionMin: advice.openSessionMin,
       remainingVentMin: advice.remainingVentMin,
       progressPct,

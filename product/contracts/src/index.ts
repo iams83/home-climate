@@ -122,7 +122,7 @@ export const climateSettingsSchema = z
     ventEndMin: z.number().int().min(0).max(1439).default(23 * 60),
     weekendVentStartMin: z.number().int().min(0).max(1439).default(9 * 60 + 30),
     weekendVentEndMin: z.number().int().min(0).max(1439).default(23 * 60),
-    ventTargetMin: z.number().int().min(10).max(60).default(30),
+    ventTargetMin: z.number().int().min(5).max(60).default(30),
     freeCoolingEnabled: z.boolean().default(true),
     freeCoolingMaxC: z.number().int().min(18).max(25).default(22),
     comfortTargetC: z.number().int().min(18).max(24).default(21),
@@ -156,7 +156,7 @@ export const climateSettingsInputSchema = z
     ventEndMin: z.number().int().min(0).max(1439).optional(),
     weekendVentStartMin: z.number().int().min(0).max(1439).optional(),
     weekendVentEndMin: z.number().int().min(0).max(1439).optional(),
-    ventTargetMin: z.number().int().min(10).max(60).optional(),
+    ventTargetMin: z.number().int().min(5).max(60).optional(),
     freeCoolingEnabled: z.boolean().optional(),
     freeCoolingMaxC: z.number().int().min(18).max(25).optional(),
     comfortTargetC: z.number().int().min(18).max(24).optional(),
@@ -266,7 +266,7 @@ export function clampClimateSettings(
   s.weekendVentStartMin = Math.max(5 * 60, Math.min(14 * 60, s.weekendVentStartMin));
   s.weekendVentEndMin = Math.max(s.weekendVentStartMin + 60, Math.min(23 * 60 + 30, s.weekendVentEndMin));
 
-  s.ventTargetMin = Math.max(10, Math.min(60, s.ventTargetMin));
+  s.ventTargetMin = Math.max(5, Math.min(60, s.ventTargetMin));
   s.freeCoolingMaxC = Math.max(18, Math.min(25, s.freeCoolingMaxC));
 
   s.comfortTargetC = Math.max(18, Math.min(24, s.comfortTargetC));

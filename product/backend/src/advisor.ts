@@ -77,6 +77,7 @@ export type ClimateAdvice = {
   earlyWakeActiveToday: boolean;
   effectiveVentStartTodayMin: number;
   effectiveVentEndTodayMin: number;
+  effectiveVentTargetMin: number;
   windowAction: WindowAction;
   ventilatedTodayMin: number;
   openSessionMin: number;
@@ -178,6 +179,17 @@ export function aqiLabelEs(aqi: number): string {
   if (aqi < 60) return 'Mod.';
   if (aqi < 80) return 'Malo';
   return 'Muy malo';
+}
+
+export const WINTER_VENT_TARGET_MIN = 8;
+
+export function dynamicVentTargetMin(dayMaxC: number, settings: ClimateSettings): number {
+  const configured = settings.ventTargetMin;
+  if (configured <= WINTER_VENT_TARGET_MIN) return configured;
+  if (dayMaxC <= 13.0) return WINTER_VENT_TARGET_MIN;
+  if (dayMaxC >= 18.0) return configured;
+  const ratio = (dayMaxC - 13.0) / 5.0;
+  return Math.round(WINTER_VENT_TARGET_MIN + ratio * (configured - WINTER_VENT_TARGET_MIN));
 }
 
 export function dynamicTargetTemp(dayMaxC: number, settings: ClimateSettings): number {
@@ -730,7 +742,7 @@ function evaluateWindowAdvice(
       }
       return;
     }
-    if (cur.tempC <= 4.0 && advice.openSessionMin >= 15) {
+    if (cur.tempC <= 4.0 && advice.openSessionMin >= Math.min(WINTER_VENT_TARGET_MIN, advice.effectiveVentTargetMin)) {
       advice.windowAction = 'CloseNow';
       advice.windowHeadline = '¡CIERRA! Frío';
       advice.windowDetail = `Llevas ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
@@ -743,7 +755,7 @@ function evaluateWindowAdvice(
       return;
     }
     advice.windowAction = 'KeepOpen';
-    advice.windowHeadline = `Abiertas ${advice.ventilatedTodayMin}/${settings.ventTargetMin}m`;
+    advice.windowHeadline = `Abiertas ${advice.ventilatedTodayMin}/${advice.effectiveVentTargetMin}m`;
     advice.windowDetail = `Cierra en ${advice.remainingVentMin} min`;
     return;
   }
@@ -869,6 +881,7 @@ export function evaluateClimateAdvice(
     earlyWakeActiveToday: isEarlyWakeActive(todayKey, state),
     effectiveVentStartTodayMin: todayStartMin,
     effectiveVentEndTodayMin: todayEndMin,
+    effectiveVentTargetMin: settings.ventTargetMin,
     windowAction: 'NoData',
     ventilatedTodayMin: 0,
     openSessionMin: 0,
@@ -898,6 +911,7 @@ export function evaluateClimateAdvice(
   const tomorrowMaxC = dayMaxForKey(tomorrowKey, forecast, todayMaxC);
 
   advice.targetTempC = dynamicTargetTemp(todayMaxC, settings);
+  advice.effectiveVentTargetMin = dynamicVentTargetMin(todayMaxC, settings);
 
   const baseSec = state.ventilatedDayKey === todayKey ? state.ventilatedTodaySec : 0;
   let sessionSec = 0;
@@ -905,17 +919,19 @@ export function evaluateClimateAdvice(
     sessionSec = Math.min(now - state.windowsChangedAt, 12 * 3600);
   }
   const totalSec = baseSec + sessionSec;
-  const targetSec = settings.ventTargetMin * 60;
+  const targetSec = advice.effectiveVentTargetMin * 60;
 
   advice.ventilatedTodayMin = Math.floor(totalSec / 60);
   advice.openSessionMin = Math.floor(sessionSec / 60);
   advice.remainingVentMin = totalSec >= targetSec ? 0 : Math.ceil((targetSec - totalSec) / 60);
 
-  const fullSlots = Math.max(1, Math.min(4, Math.ceil(settings.ventTargetMin / 15)));
+  const fullSlots = Math.max(1, Math.min(4, Math.ceil(advice.effectiveVentTargetMin / 15)));
   const remSlots =
     advice.remainingVentMin > 0
       ? Math.max(1, Math.min(4, Math.ceil(advice.remainingVentMin / 15)))
       : fullSlots;
+  const tomorrowTargetMin = dynamicVentTargetMin(tomorrowMaxC, settings);
+  const tomorrowSlots = Math.max(1, Math.min(4, Math.ceil(tomorrowTargetMin / 15)));
 
   const { startMin: tomStartMin, endMin: tomEndMin } = scheduleForTimestamp(
     tomorrowRef,
@@ -948,7 +964,7 @@ export function evaluateClimateAdvice(
     forecast,
     tomorrowKey,
     0,
-    fullSlots,
+    tomorrowSlots,
     tomorrowTargetC,
     tomStartMin,
     tomEndMin,

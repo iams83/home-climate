@@ -11,7 +11,7 @@ const { definition } = require('../../definition/index.cjs');
 // Fixed UTC instant: 2026-07-15 10:00:00 UTC (Wednesday)
 const BASE_NOW_SEC = Math.floor(Date.UTC(2026, 6, 15, 10, 0, 0) / 1000);
 
-function buildMockForecastResponse(startEpochSec) {
+function buildMockForecastResponse(startEpochSec, { winter = false } = {}) {
   const times = [];
   const temps = [];
   const hums = [];
@@ -23,7 +23,9 @@ function buildMockForecastResponse(startEpochSec) {
   for (let i = 0; i < 192; i++) {
     const ts = firstSlot + i * 15 * 60;
     const hourUtc = new Date(ts * 1000).getUTCHours();
-    const temp = 18 + Math.sin(((hourUtc - 6) / 24) * Math.PI * 2) * 8;
+    const temp = winter
+      ? 7 + Math.sin(((hourUtc - 6) / 24) * Math.PI * 2) * 3.5
+      : 18 + Math.sin(((hourUtc - 6) / 24) * Math.PI * 2) * 8;
     times.push(ts);
     temps.push(Math.round(temp * 10) / 10);
     hums.push(48);
@@ -32,13 +34,13 @@ function buildMockForecastResponse(startEpochSec) {
     codes.push(0);
     rads.push(hourUtc >= 7 && hourUtc <= 19 ? 450 : 0);
   }
-  const day0 = Math.floor(Date.UTC(2026, 6, 15, 0, 0, 0) / 1000);
-  const day1 = Math.floor(Date.UTC(2026, 6, 16, 0, 0, 0) / 1000);
+  const day0 = Math.floor(startEpochSec / 86400) * 86400;
+  const day1 = day0 + 86400;
   return {
     current: {
       time: startEpochSec,
-      temperature_2m: 22.4,
-      apparent_temperature: 22.0,
+      temperature_2m: winter ? 8.5 : 22.4,
+      apparent_temperature: winter ? 7.8 : 22.0,
       relative_humidity_2m: 46,
       wind_speed_10m: 9.5,
       precipitation: 0,
@@ -56,8 +58,8 @@ function buildMockForecastResponse(startEpochSec) {
     },
     daily: {
       time: [day0, day1],
-      temperature_2m_max: [29.0, 27.5],
-      temperature_2m_min: [15.0, 14.5],
+      temperature_2m_max: winter ? [10.5, 11.0] : [29.0, 27.5],
+      temperature_2m_min: winter ? [3.5, 4.0] : [15.0, 14.5],
       sunrise: [day0 + 5 * 3600, day1 + 5 * 3600],
       sunset: [day0 + 20 * 3600, day1 + 20 * 3600],
     },
@@ -92,11 +94,11 @@ function buildMockAirQualityResponse(startEpochSec) {
   };
 }
 
-function createMockFetcher(getNowSec) {
+function createMockFetcher(getNowSec, options = {}) {
   return async (url) => {
     const u = String(url);
     if (u.startsWith('https://api.open-meteo.com/v1/forecast')) {
-      return Response.json(buildMockForecastResponse(getNowSec()));
+      return Response.json(buildMockForecastResponse(getNowSec(), options));
     }
     if (u.startsWith('https://air-quality-api.open-meteo.com/v1/air-quality')) {
       return Response.json(buildMockAirQualityResponse(getNowSec()));
@@ -119,7 +121,7 @@ function createMockFetcher(getNowSec) {
   };
 }
 
-async function createHarness(initialNowSec = BASE_NOW_SEC) {
+async function createHarness(initialNowSec = BASE_NOW_SEC, options = {}) {
   let nowSec = initialNowSec;
   const storage = new Map();
   const routes = [];
@@ -139,7 +141,7 @@ async function createHarness(initialNowSec = BASE_NOW_SEC) {
   };
 
   const backend = createHomeClimateBackend({
-    fetcher: createMockFetcher(() => nowSec),
+    fetcher: createMockFetcher(() => nowSec, options),
     nowMs: () => nowSec * 1000,
   });
 
@@ -316,6 +318,28 @@ test('home-climate: límite máximo de 10 perfiles bloquea el 11º pero permite 
     input: { comfortTargetC: 23 },
   });
   assert.equal(updated1.settings.comfortTargetC, 23);
+});
+
+test('home-climate: en invierno (días fríos) sugiere 8 minutos de ventilación en lugar de 30', async (t) => {
+  const winterNow = Math.floor(Date.UTC(2026, 11, 30, 12, 0, 0) / 1000);
+  const h = await createHarness(winterNow, { winter: true });
+  t.after(() => h.close());
+
+  const view = await h.call('get', '/profiles/{profile}/view', { params: { profile: 'invierno' } });
+  assert.equal(view.settings.ventTargetMin, 30);
+  assert.equal(view.windows.ventTargetMin, 8);
+  assert.equal(view.windows.remainingVentMin, 8);
+  assert.match(view.forecast.todayLine, /0\/8m/);
+
+  // Opening windows and waiting 8 minutes completes daily target and prompts to close
+  await h.call('post', '/profiles/{profile}/actions', {
+    params: { profile: 'invierno' },
+    input: { action: 'toggle_windows' },
+  });
+  h.setNowSec(winterNow + 8 * 60);
+  const after8 = await h.call('get', '/profiles/{profile}/view', { params: { profile: 'invierno' } });
+  assert.equal(after8.windows.remainingVentMin, 0);
+  assert.equal(after8.windows.action, 'CloseNow');
 });
 
 test('home-climate: definición y configuración restringen destinos a local y dinahosting sin AWS', () => {
