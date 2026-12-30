@@ -116,8 +116,8 @@ export function buildRenderView(
 
     if (todaySlots.size >= 4) {
       const nowSlotIdx = Math.max(0, Math.min(95, Math.floor(localMinutesOfDay(nowSec, tz) / 15)));
-      let minT = Infinity;
-      let maxT = -Infinity;
+      let minT = todaySummary ? todaySummary.minTempC : Infinity;
+      let maxT = todaySummary ? todaySummary.maxTempC : -Infinity;
       for (const [idx, s] of todaySlots.entries()) {
         if (idx < nowSlotIdx) continue;
         if (s.tempC < minT) minT = s.tempC;

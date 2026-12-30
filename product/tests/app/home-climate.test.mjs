@@ -215,6 +215,8 @@ test('home-climate: perfil nuevo trabaja en UTC por defecto sin crear ficheros h
   assert.equal(initial.current.available, true);
   assert.equal(initial.chart.available, true);
   assert.equal(initial.chart.points.length, 96);
+  assert.ok(initial.chart.minTempC <= initial.current.todayMinC);
+  assert.ok(initial.chart.maxTempC >= initial.current.todayMaxC);
   assert.equal(initial.chart.points[0].hm, '00:00');
   assert.equal(initial.chart.points[0].shade, 'past');
   assert.equal(initial.chart.points[39].shade, 'past');
