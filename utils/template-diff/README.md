@@ -28,7 +28,7 @@ También puede ejecutarse directamente con `node utils/template-diff/compare.mjs
 
 | Ámbito | Comportamiento |
 | --- | --- |
-| **Áreas de núcleo por defecto** | `apps/`, `packages/`, `modules/`, `infra/`, `scripts/`, `docker/`, `utils/`, `tests/`, `scaffolds/`, `docs/` y los ficheros raíz `AGENTS.md`, `README.md`, `package.json`, `start.cjs`, `.prettierignore`, `.gitignore`. |
+| **Áreas de núcleo por defecto** | `apps/`, `packages/`, `modules/`, `infra/`, `scripts/`, `docker/`, `utils/`, `tests/`, `scaffolds/`, `docs/` y los ficheros raíz `AGENTS.md`, `package.json`, `start.cjs`, `.prettierignore`, `.gitignore` (`README.md` y `LICENSE` quedan excluidos para que cada fork describa su propio proyecto). |
 | **`config/`** | Excluida por defecto porque los forks pueden ajustar montajes y destinos; inclúyela explícitamente con `--include-config` o `--only config`. |
 | **Negocio del fork** | Excluido: `product/` y carpetas de datos del producto nunca se comparan. |
 | **Artefactos generados** | Excluidos: `node_modules/`, `dist/`, `.generated/`, `release/`, `cdk.out/`, `coverage/`, `*.tsbuildinfo`, `.git/`. |

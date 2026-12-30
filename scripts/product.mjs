@@ -87,6 +87,8 @@ export async function checkBoundaries(directory = root, { coreDevelopment = fals
       '.',
       ':(exclude)product/**',
       ':(exclude)package-lock.json',
+      ':(exclude)README.md',
+      ':(exclude)LICENSE',
       ...localApplications.map((name) => `:(exclude)${name}/**`),
     ],
     { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },

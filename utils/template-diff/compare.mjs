@@ -19,7 +19,6 @@ export const CORE_DIRECTORIES = Object.freeze([
 
 export const CORE_ROOT_FILES = Object.freeze([
   'AGENTS.md',
-  'README.md',
   'package.json',
   'start.cjs',
   '.prettierignore',

@@ -42,6 +42,8 @@ test('template-diff: carpetas idénticas devuelven equal=true y excluyen product
   const b = await createFakeTemplate(base, 'fork');
 
   // Diferencias en ámbitos excluidos no deben aparecer.
+  await writeFile(join(b, 'README.md'), '# Fork README\n');
+  await writeFile(join(b, 'LICENSE'), 'Apache License 2.0\n');
   await mkdir(join(b, 'product/backend/src'), { recursive: true });
   await writeFile(join(b, 'product/backend/src/index.ts'), 'export const forkOnly = 1;\n');
   await mkdir(join(b, 'apps/backend/dist'), { recursive: true });
