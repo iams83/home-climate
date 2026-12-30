@@ -1,0 +1,6 @@
+services:
+  files:
+    provider: local
+    directory: .local/files
+  apiKeys:
+    provider: none

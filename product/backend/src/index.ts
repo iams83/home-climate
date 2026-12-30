@@ -1,0 +1,263 @@
+import {
+  CITY_PRESETS,
+  COMMON_TIMEZONES,
+  DEFAULT_MAX_PROFILES,
+  citiesResponseSchema,
+  clampClimateSettings,
+  climateSettingsInputSchema,
+  climateSettingsSchema,
+  defaultClimateSettings,
+  geocodeResponseSchema,
+  normalizeProfileId,
+  profileActionSchema,
+  renderViewSchema,
+  resolveTzPosix,
+  type ClimateSettings,
+} from '@project/contracts';
+import {
+  ProductHttpError,
+  type ProductBackend,
+  type ProductBackendContext,
+} from '@web-template-project/extension-api/backend';
+import {
+  clearEarlyWake,
+  resetTodayVentilation,
+  syncDayRollover,
+  toggleBlinds,
+  toggleWindows,
+  triggerEarlyWake,
+} from './advisor.js';
+import { ProfileStore, type LoadedProfile } from './profile-store.js';
+import { isValidIanaTimeZone } from './timezone.js';
+import { buildRenderView } from './view-builder.js';
+import { WeatherService } from './weather-service.js';
+
+type ServerConfig = {
+  maxProfiles?: number;
+  weatherCacheSeconds?: number;
+  weatherRetrySeconds?: number;
+  openMeteoTimeoutMs?: number;
+};
+
+export type HomeClimateBackendOverrides = {
+  fetcher?: typeof fetch;
+  nowMs?: () => number;
+};
+
+function requireProfileId(raw: string | undefined): string {
+  const id = normalizeProfileId(raw ?? '');
+  if (!id) throw new ProductHttpError(400, 'PROFILE_ID_INVALID');
+  return id;
+}
+
+export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides = {}): ProductBackend {
+  return (context: ProductBackendContext) => {
+    if (!context.capabilities.files) {
+      throw new Error('HOME_CLIMATE_FILES_REQUIRED');
+    }
+    const serverConfig = (context.configuration.server ?? {}) as ServerConfig;
+    const nowMs = overrides.nowMs ?? (() => Date.now());
+    const nowSec = () => Math.floor(nowMs() / 1000);
+
+    const store = new ProfileStore(
+      context.files,
+      serverConfig.maxProfiles ?? DEFAULT_MAX_PROFILES,
+    );
+    const weather = new WeatherService({
+      cacheSeconds: serverConfig.weatherCacheSeconds ?? 900,
+      retrySeconds: serverConfig.weatherRetrySeconds ?? 60,
+      timeoutMs: serverConfig.openMeteoTimeoutMs ?? 10000,
+      fetcher: overrides.fetcher,
+      nowMs,
+    });
+
+    context.onDispose(() => {
+      weather.clear();
+    });
+
+    async function renderAndSync(profile: LoadedProfile, forceRefresh = false) {
+      const now = nowSec();
+      const stateCopy = { ...profile.state };
+      let stateDirty = syncDayRollover(stateCopy, now, profile.settings.tzIana);
+      const forecast = await weather.getForecast(profile.settings, forceRefresh);
+      const workingProfile: LoadedProfile = { ...profile, state: stateCopy };
+      const { view, nextLastBlindsClosed } = buildRenderView(workingProfile, forecast, now);
+
+      if (profile.exists && nextLastBlindsClosed !== stateCopy.lastBlindsClosed) {
+        stateCopy.lastBlindsClosed = nextLastBlindsClosed;
+        stateDirty = true;
+      }
+      if (profile.exists && stateDirty) {
+        await store.persistStateIfExists(profile.id, stateCopy, now);
+        view.state = { ...stateCopy, updatedAt: now };
+        view.profile.stateUpdatedAt = now;
+      }
+      return view;
+    }
+
+    context.routes.register(
+      {
+        method: 'get',
+        path: '/cities',
+        access: 'public',
+        description: 'Lista de ciudades predefinidas y zonas horarias comunes',
+        output: citiesResponseSchema,
+      },
+      () => ({
+        cities: [...CITY_PRESETS],
+        timezones: [...COMMON_TIMEZONES],
+      }),
+    );
+
+    context.routes.register(
+      {
+        method: 'get',
+        path: '/geocode',
+        access: 'public',
+        description: 'Búsqueda de ciudades y coordenadas vía Open-Meteo Geocoding',
+        output: geocodeResponseSchema,
+      },
+      async ({ query }) => {
+        const q = (query.q ?? '').trim();
+        if (q.length < 2) return { results: [] };
+        return { results: await weather.searchCities(q) };
+      },
+    );
+
+    context.routes.register(
+      {
+        method: 'get',
+        path: '/profiles/{profile}/view',
+        access: 'public',
+        description: 'JSON completo de renderizado compartido entre web y Guition',
+        output: renderViewSchema,
+      },
+      async ({ params, query }) => {
+        const id = requireProfileId(params.profile);
+        const profile = await store.load(id);
+        const forceRefresh = query.refresh === '1' || query.refresh === 'true';
+        return renderAndSync(profile, forceRefresh);
+      },
+    );
+
+    context.routes.register(
+      {
+        method: 'get',
+        path: '/profiles/{profile}/config',
+        access: 'public',
+        description: 'Configuración fija del perfil (config.json)',
+        output: climateSettingsSchema,
+      },
+      async ({ params }) => {
+        const id = requireProfileId(params.profile);
+        const profile = await store.load(id);
+        return profile.settings;
+      },
+    );
+
+    context.routes.register(
+      {
+        method: 'put',
+        path: '/profiles/{profile}/config',
+        access: 'public',
+        description: 'Crea o actualiza la configuración fija del perfil (máx. 10 perfiles)',
+        input: climateSettingsInputSchema,
+        output: renderViewSchema,
+      },
+      async ({ params, input }) => {
+        const id = requireProfileId(params.profile);
+        if (input.tzIana !== undefined && !isValidIanaTimeZone(input.tzIana)) {
+          throw new ProductHttpError(400, 'INVALID_TIMEZONE');
+        }
+        const now = nowSec();
+        let locationChanged = false;
+        const saved = await store.saveConfig(
+          id,
+          ({ settings, state }) => {
+            const nextTzIana = input.tzIana ?? settings.tzIana;
+            const nextTzPosix =
+              input.tzPosix ??
+              (input.tzIana !== undefined ? resolveTzPosix(nextTzIana, 'UTC0') : settings.tzPosix);
+            const merged: ClimateSettings = clampClimateSettings({
+              ...settings,
+              ...input,
+              tzIana: nextTzIana,
+              tzPosix: nextTzPosix,
+            });
+            locationChanged =
+              Math.abs(merged.latitude - settings.latitude) > 0.001 ||
+              Math.abs(merged.longitude - settings.longitude) > 0.001 ||
+              merged.tzIana !== settings.tzIana ||
+              merged.airQualityEnabled !== settings.airQualityEnabled ||
+              merged.pollenAlertEnabled !== settings.pollenAlertEnabled;
+            return {
+              settings: merged,
+              state: { ...state, lastBlindsClosed: false },
+            };
+          },
+          now,
+        );
+        return renderAndSync(saved, locationChanged);
+      },
+    );
+
+    context.routes.register(
+      {
+        method: 'post',
+        path: '/profiles/{profile}/actions',
+        access: 'public',
+        description: 'Ejecuta una acción de estado del hogar y devuelve el JSON de renderizado',
+        input: profileActionSchema,
+        output: renderViewSchema,
+      },
+      async ({ params, input }) => {
+        const id = requireProfileId(params.profile);
+        const now = nowSec();
+
+        if (input.action === 'refresh_weather') {
+          const profile = await store.load(id);
+          return renderAndSync(profile, true);
+        }
+
+        let forceRefresh = false;
+        const saved = await store.saveState(
+          id,
+          ({ settings, state }) => {
+            const nextState = { ...state };
+            switch (input.action) {
+              case 'toggle_windows':
+                toggleWindows(nextState, now, settings.tzIana);
+                return { state: nextState };
+              case 'toggle_blinds':
+                toggleBlinds(nextState, now);
+                return { state: nextState };
+              case 'wake_early':
+                triggerEarlyWake(nextState, now, settings.tzIana);
+                return { state: nextState };
+              case 'clear_early_wake':
+                clearEarlyWake(nextState);
+                return { state: nextState };
+              case 'reset_today_vent':
+                resetTodayVentilation(nextState, now, settings.tzIana);
+                return { state: nextState };
+              case 'reset_defaults':
+                forceRefresh = true;
+                nextState.lastBlindsClosed = false;
+                return {
+                  settings: defaultClimateSettings(),
+                  state: nextState,
+                  saveConfigToo: true,
+                };
+              default:
+                return { state: nextState };
+            }
+          },
+          now,
+        );
+        return renderAndSync(saved, forceRefresh);
+      },
+    );
+  };
+}
+
+export const createProductBackend: ProductBackend = createHomeClimateBackend();

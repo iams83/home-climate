@@ -1,0 +1,20 @@
+project:
+  name: home-climate
+destinations:
+  local:
+    enable: true
+  dinahosting:
+    enable: true
+  aws:
+    enable: false
+product:
+  configVersion: 1
+  public:
+    title: Clima Hogar
+    maxProfiles: 10
+  server:
+    maxProfiles: 10
+    weatherCacheSeconds: 900
+    weatherRetrySeconds: 60
+    openMeteoTimeoutMs: 10000
+  secrets: {}

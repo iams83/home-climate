@@ -1,0 +1,9 @@
+{
+  "mode": "product",
+  "templateApi": 2,
+  "sourceRevision": "85e9e45e38ea52abfcbb476235b05cbdd925bbcf",
+  "acceptedRevision": "85e9e45e38ea52abfcbb476235b05cbdd925bbcf",
+  "suites": [
+    "app"
+  ]
+}

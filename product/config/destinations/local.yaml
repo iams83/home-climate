@@ -1,0 +1,10 @@
+services:
+  files:
+    provider: local
+    directory: '${paths.privateDir}/files'
+  database:
+    provider: none
+  auth:
+    provider: none
+  apiKeys:
+    provider: none

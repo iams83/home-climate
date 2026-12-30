@@ -1,0 +1,4 @@
+infrastructure:
+  aws:
+    repository:
+      name: home-climate

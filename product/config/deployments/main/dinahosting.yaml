@@ -1,0 +1,12 @@
+app:
+  homeDir: /REPLACE_PASSENGER_HOME/home-climate
+  publicUrl: https://example.invalid/home-climate
+services:
+  database:
+    provider: none
+  auth:
+    provider: none
+infrastructure:
+  provider: sftp_copy
+  sftp:
+    url: sftp://REPLACE_USER@example.invalid:22/REPLACE_SFTP_HOME/home-climate

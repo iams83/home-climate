@@ -1,0 +1,2 @@
+app:
+  publicUrl: https://${project.name}.${config.infrastructure.aws.dns.zoneName}

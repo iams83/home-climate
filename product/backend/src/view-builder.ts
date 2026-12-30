@@ -1,0 +1,327 @@
+import {
+  formatFacadeMaskEs,
+  type BlindsAction,
+  type RenderView,
+  type Tone,
+  type WindowAction,
+} from '@project/contracts';
+import {
+  aqiLabelEs,
+  canTriggerEarlyWake,
+  dayMaxForKey,
+  evaluateBlinds,
+  evaluateClimateAdvice,
+  isDaylightAt,
+  isEarlyWakeActive,
+  isNightSleepNow,
+  resolveCurrentWeather,
+  weatherDescriptionEs,
+  weatherIconKey,
+  type WeatherForecast,
+} from './advisor.js';
+import type { LoadedProfile } from './profile-store.js';
+import {
+  formatDateDm,
+  formatHm,
+  formatMinutesHm,
+  isWeekendAt,
+  localDayKey,
+  localMinutesOfDay,
+} from './timezone.js';
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function windowTone(action: WindowAction): Tone {
+  switch (action) {
+    case 'OpenNow':
+    case 'FreeCoolOpen':
+    case 'DoneToday':
+      return 'ok';
+    case 'KeepOpen':
+    case 'OpenComfortable':
+      return 'info';
+    case 'CloseNow':
+      return 'alert';
+    default:
+      return 'neutral';
+  }
+}
+
+function blindsUi(action: BlindsAction): { tone: Tone; headline: string } {
+  switch (action) {
+    case 'CloseNow':
+      return { tone: 'alert', headline: '¡CIERRA!' };
+    case 'OpenNow':
+      return { tone: 'ok', headline: '¡ABRE!' };
+    case 'SyncedClosed':
+      return { tone: 'cold', headline: 'Cerradas' };
+    case 'SyncedOpen':
+      return { tone: 'ok', headline: 'Abiertas' };
+    default:
+      return { tone: 'neutral', headline: 'Sin datos' };
+  }
+}
+
+export function buildRenderView(
+  profile: LoadedProfile,
+  forecast: WeatherForecast,
+  nowSec: number,
+): { view: RenderView; nextLastBlindsClosed: boolean } {
+  const { settings, state } = profile;
+  const tz = settings.tzIana;
+  const advice = evaluateClimateAdvice(forecast, state, settings, nowSec);
+  const cur = forecast.available
+    ? resolveCurrentWeather(forecast, nowSec, tz)
+    : forecast.current;
+
+  const todayKey = localDayKey(nowSec, tz);
+  const baseStart = isWeekendAt(nowSec, tz) ? settings.weekendVentStartMin : settings.ventStartMin;
+  const cutoff = Math.max(baseStart, settings.nightSleepEnabled ? settings.sleepEndMin : 0);
+
+  let earlyWake: RenderView['header']['earlyWake'] = { mode: 'hidden', label: '' };
+  if (canTriggerEarlyWake(nowSec, state, settings)) {
+    earlyWake = { mode: 'trigger', label: 'Desperté' };
+  } else if (isEarlyWakeActive(todayKey, state) && localMinutesOfDay(nowSec, tz) < cutoff) {
+    earlyWake = { mode: 'active', label: `Hoy ${formatMinutesHm(state.earlyWakeMin)}` };
+  }
+
+  const stale =
+    forecast.available && (!forecast.lastFetchOk || nowSec - forecast.fetchedAt > 45 * 60);
+
+  const todaySummary =
+    forecast.days.find((d) => d.valid && d.dayKey === todayKey) ??
+    forecast.days.find((d) => d.valid);
+
+  const facadesText = formatFacadeMaskEs(settings.facadeMask);
+
+  // Build 24h chart (up to 96 15-min points) with precomputed blinds/vent shading
+  let chart: RenderView['chart'] = {
+    available: false,
+    minTempC: 0,
+    maxTempC: 0,
+    points: [],
+  };
+  if (forecast.available && forecast.slots.length >= 8) {
+    const startTs = nowSec - 15 * 60;
+    const selected = forecast.slots.filter((s) => s.timestamp >= startTs).slice(0, 96);
+    if (selected.length >= 4) {
+      let minT = Infinity;
+      let maxT = -Infinity;
+      for (const s of selected) {
+        if (s.tempC < minT) minT = s.tempC;
+        if (s.tempC > maxT) maxT = s.tempC;
+      }
+      if (maxT - minT < 4.0) {
+        const mid = (maxT + minT) * 0.5;
+        minT = mid - 2.0;
+        maxT = mid + 2.0;
+      }
+
+      const ventWin =
+        advice.remainingVentMin > 0 && advice.bestRemainingToday.valid
+          ? advice.bestRemainingToday
+          : advice.bestTomorrow;
+
+      let simClosed = advice.recommendedBlindsClosed;
+      const points: RenderView['chart']['points'] = [];
+      for (const s of selected) {
+        const isDay = isDaylightAt(s.timestamp, forecast, tz);
+        const dayMax = dayMaxForKey(localDayKey(s.timestamp, tz), forecast, s.tempC);
+        const blinds = evaluateBlinds(
+          s.tempC,
+          s.radiationWm2,
+          isDay,
+          localMinutesOfDay(s.timestamp, tz),
+          dayMax,
+          simClosed,
+          settings,
+        );
+        simClosed = blinds.close;
+
+        let shade: 'none' | 'cold' | 'hot' | 'vent' = 'none';
+        if (blinds.close) {
+          shade = s.tempC >= settings.blindsDayHotC - 4 ? 'hot' : 'cold';
+        }
+        if (ventWin.valid && s.timestamp >= ventWin.start && s.timestamp < ventWin.end) {
+          shade = 'vent';
+        }
+
+        points.push({
+          ts: s.timestamp,
+          hm: formatHm(s.timestamp, tz),
+          tempC: round1(s.tempC),
+          shade,
+        });
+      }
+      chart = {
+        available: true,
+        minTempC: round1(minT),
+        maxTempC: round1(maxT),
+        points,
+      };
+    }
+  }
+
+  // Build 7-row forecast (every 2 hours = 8 slots) + summary lines
+  const forecastRows: RenderView['forecast']['rows'] = [];
+  if (forecast.available && forecast.slots.length > 0) {
+    let startIdx = 0;
+    while (startIdx < forecast.slots.length && forecast.slots[startIdx]!.timestamp < nowSec) {
+      startIdx++;
+    }
+    let simClosed = advice.recommendedBlindsClosed;
+    for (let row = 0; row < 7; row++) {
+      const idx = startIdx + row * 8;
+      if (idx >= forecast.slots.length) break;
+      const s = forecast.slots[idx]!;
+      let metaText = `${Math.round(s.radiationWm2)} W`;
+      let metaTone: 'muted' | 'info' | 'warn' = 'muted';
+      if (s.precipMm > 0.05) {
+        metaText = `${s.precipMm.toFixed(1)}mm`;
+        metaTone = 'info';
+      } else if (s.europeanAqi >= 60 && settings.airQualityEnabled) {
+        metaText = `AQI ${s.europeanAqi}`;
+        metaTone = 'warn';
+      }
+      const isDay = isDaylightAt(s.timestamp, forecast, tz);
+      const dayMax = dayMaxForKey(localDayKey(s.timestamp, tz), forecast, s.tempC);
+      const blinds = evaluateBlinds(
+        s.tempC,
+        s.radiationWm2,
+        isDay,
+        localMinutesOfDay(s.timestamp, tz),
+        dayMax,
+        simClosed,
+        settings,
+      );
+      simClosed = blinds.close;
+
+      forecastRows.push({
+        ts: s.timestamp,
+        hm: formatHm(s.timestamp, tz),
+        tempC: round1(s.tempC),
+        weatherCode: s.weatherCode,
+        description: weatherDescriptionEs(s.weatherCode),
+        metaText,
+        metaTone,
+        blindsClose: blinds.close,
+        blindsLabel: blinds.close ? 'CERRAR' : 'ABRIR',
+      });
+    }
+  }
+
+  const startHm = formatMinutesHm(advice.effectiveVentStartTodayMin);
+  const endHm = formatMinutesHm(advice.effectiveVentEndTodayMin);
+  const todayLine = `Hoy (${startHm}-${endHm}): vent. ${advice.ventilatedTodayMin}/${settings.ventTargetMin}m · Obj ${advice.targetTempC.toFixed(1)}°`;
+  const tomorrowLine = advice.bestTomorrow.valid
+    ? `Mañana mejor ventilar: ${formatHm(advice.bestTomorrow.start, tz)} - ${formatHm(advice.bestTomorrow.end, tz)} (${advice.bestTomorrow.meanTempC.toFixed(1)} °C)`
+    : 'Mañana: sin previsión todavía';
+  const houseLine = cur.airQualityValid
+    ? `Fachadas: ${facadesText} · AQI ${cur.europeanAqi} (${aqiLabelEs(cur.europeanAqi)}) · Polen ${Math.round(cur.pollenMax)}`
+    : `Fachadas: ${facadesText} · Zona: ${tz}`;
+
+  const blindsVisual = blindsUi(advice.blindsAction);
+  const targetMin = Math.max(1, settings.ventTargetMin);
+  const progressPct = Math.min(100, Math.round((advice.ventilatedTodayMin * 100) / targetMin));
+
+  const view: RenderView = {
+    schemaVersion: 1,
+    generatedAt: nowSec,
+    profile: {
+      id: profile.id,
+      exists: profile.exists,
+      configUpdatedAt: settings.updatedAt,
+      stateUpdatedAt: state.updatedAt,
+    },
+    profileLimit: {
+      count: profile.profileCount,
+      max: profile.maxProfiles,
+      canCreate: profile.exists || profile.profileCount < profile.maxProfiles,
+    },
+    header: {
+      cityName: settings.cityName,
+      tzIana: tz,
+      dateText: formatDateDm(nowSec, tz),
+      clockText: formatHm(nowSec, tz),
+      stale,
+      earlyWake,
+      nightSleep: {
+        enabled: settings.nightSleepEnabled,
+        activeNow: isNightSleepNow(nowSec, state, settings),
+        wakeSec: settings.nightWakeSec,
+      },
+    },
+    current: {
+      available: forecast.available,
+      fetchedAt: forecast.fetchedAt,
+      tempC: round1(cur.tempC),
+      apparentC: round1(cur.apparentC),
+      humidityPct: Math.round(cur.humidityPct),
+      windKmh: round1(cur.windKmh),
+      precipMm: round1(cur.precipMm),
+      radiationWm2: Math.round(cur.radiationWm2),
+      weatherCode: cur.weatherCode,
+      description: weatherDescriptionEs(cur.weatherCode),
+      icon: weatherIconKey(cur.weatherCode, cur.isDay),
+      isDay: cur.isDay,
+      facadesText,
+      todayMinC: todaySummary ? round1(todaySummary.minTempC) : null,
+      todayMaxC: todaySummary ? round1(todaySummary.maxTempC) : null,
+      sunriseText: todaySummary && todaySummary.sunrise > 0 ? formatHm(todaySummary.sunrise, tz) : '--:--',
+      sunsetText: todaySummary && todaySummary.sunset > 0 ? formatHm(todaySummary.sunset, tz) : '--:--',
+      airQuality: {
+        valid: cur.airQualityValid && (settings.airQualityEnabled || settings.pollenAlertEnabled),
+        aqi: cur.europeanAqi,
+        label: aqiLabelEs(cur.europeanAqi),
+        pm25: round1(cur.pm25),
+        pollenMax: Math.round(cur.pollenMax),
+        warning: cur.europeanAqi >= 60 || cur.pollenMax >= 50,
+      },
+    },
+    windows: {
+      isOpen: state.windowsOpen,
+      statusLabel: state.windowsOpen ? 'ABIERTAS' : 'CERRADAS',
+      action: advice.windowAction,
+      tone: windowTone(advice.windowAction),
+      headline: advice.windowHeadline,
+      detail: advice.windowDetail,
+      ventilatedTodayMin: advice.ventilatedTodayMin,
+      ventTargetMin: settings.ventTargetMin,
+      openSessionMin: advice.openSessionMin,
+      remainingVentMin: advice.remainingVentMin,
+      progressPct,
+      buttonLabel: state.windowsOpen ? 'Cerrar ventanas' : 'Abrir ventanas',
+    },
+    blinds: {
+      isClosed: state.blindsClosed,
+      statusLabel: state.blindsClosed ? 'CERRADAS' : 'ABIERTAS',
+      recommendedClosed: advice.recommendedBlindsClosed,
+      action: advice.blindsAction,
+      tone: blindsVisual.tone,
+      headline: blindsVisual.headline,
+      reason: advice.blindsReason,
+      nextChangeText: advice.blindsNextChange,
+      hasNextChange: advice.hasNextBlindsChange,
+      nextChangeAt: advice.nextBlindsChangeAt,
+      nextClosed: advice.nextBlindsClosed,
+      buttonLabel: state.blindsClosed ? 'Marcar abiertas' : 'Marcar cerradas',
+    },
+    chart,
+    forecast: {
+      available: forecast.available,
+      rows: forecastRows,
+      todayLine,
+      tomorrowLine,
+      houseLine,
+      targetTempC: round1(advice.targetTempC),
+      effectiveVentStartText: startHm,
+      effectiveVentEndText: endHm,
+    },
+    settings,
+    state,
+  };
+
+  return { view, nextLastBlindsClosed: advice.valid ? advice.recommendedBlindsClosed : state.lastBlindsClosed };
+}
