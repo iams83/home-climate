@@ -711,51 +711,51 @@ function evaluateWindowAdvice(
   if (state.windowsOpen) {
     if (rainingHard) {
       advice.windowAction = 'CloseNow';
-      advice.windowHeadline = '¡CIERRA! Llueve';
-      advice.windowDetail = `Abiertas ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
+      advice.windowHeadline = '¡CIERRA!';
+      advice.windowDetail = `Llueve · ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
       return;
     }
     if (windyUrgent) {
       advice.windowAction = 'CloseNow';
-      advice.windowHeadline = '¡CIERRA! Viento';
-      advice.windowDetail = `Rachas ${cur.windKmh.toFixed(0)} km/h · ${advice.openSessionMin} min`;
+      advice.windowHeadline = '¡CIERRA!';
+      advice.windowDetail = `Viento ${cur.windKmh.toFixed(0)} km/h · ${advice.openSessionMin} min`;
       return;
     }
     if (freeCoolingNow) {
       advice.windowAction = 'OpenComfortable';
-      advice.windowHeadline = 'Refresco noche';
+      advice.windowHeadline = 'Refresco';
       advice.windowDetail = `Deja abiertas · ${cur.tempC.toFixed(1)} °C`;
       return;
     }
     if (advice.remainingVentMin <= 0) {
       if (comfortableNow) {
         advice.windowAction = 'OpenComfortable';
-        advice.windowHeadline = `${advice.ventilatedTodayMin}m OK · Confort`;
-        advice.windowDetail = 'Puedes dejarlas abiertas';
+        advice.windowHeadline = `${advice.ventilatedTodayMin}m OK`;
+        advice.windowDetail = 'Confort · Puedes dejarlas';
       } else {
         advice.windowAction = 'CloseNow';
-        advice.windowHeadline = '¡CIERRA VENTANAS!';
+        advice.windowHeadline = '¡CIERRA!';
         advice.windowDetail =
           cur.tempC < comfortLo
-            ? `Listo (${advice.ventilatedTodayMin} m) · Hace frío`
-            : `Listo (${advice.ventilatedTodayMin} m) · Hace calor`;
+            ? `Listo (${advice.ventilatedTodayMin}m) · Hace frío`
+            : `Listo (${advice.ventilatedTodayMin}m) · Hace calor`;
       }
       return;
     }
     if (cur.tempC <= 4.0 && advice.openSessionMin >= Math.min(WINTER_VENT_TARGET_MIN, advice.effectiveVentTargetMin)) {
       advice.windowAction = 'CloseNow';
-      advice.windowHeadline = '¡CIERRA! Frío';
-      advice.windowDetail = `Llevas ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
+      advice.windowHeadline = '¡CIERRA!';
+      advice.windowDetail = `Frío · ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
       return;
     }
     if (cur.tempC >= settings.blindsDayHotC && advice.openSessionMin >= 10) {
       advice.windowAction = 'CloseNow';
-      advice.windowHeadline = '¡CIERRA! Calor';
-      advice.windowDetail = `Llevas ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
+      advice.windowHeadline = '¡CIERRA!';
+      advice.windowDetail = `Calor · ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
       return;
     }
     advice.windowAction = 'KeepOpen';
-    advice.windowHeadline = `Abiertas ${advice.ventilatedTodayMin}/${advice.effectiveVentTargetMin}m`;
+    advice.windowHeadline = `${advice.ventilatedTodayMin}/${advice.effectiveVentTargetMin} min`;
     advice.windowDetail = `Cierra en ${advice.remainingVentMin} min`;
     return;
   }
@@ -763,14 +763,14 @@ function evaluateWindowAdvice(
   // Windows are CLOSED.
   if (freeCoolingNow) {
     advice.windowAction = 'FreeCoolOpen';
-    advice.windowHeadline = 'Refresca noche';
-    advice.windowDetail = `Abre esta noche · ${cur.tempC.toFixed(1)} °C`;
+    advice.windowHeadline = '¡ABRE!';
+    advice.windowDetail = `Refresco noche · ${cur.tempC.toFixed(1)} °C`;
     return;
   }
 
   if (advice.remainingVentMin <= 0) {
     advice.windowAction = 'DoneToday';
-    advice.windowHeadline = `Ventilado ${advice.ventilatedTodayMin}m`;
+    advice.windowHeadline = `Listo ${advice.ventilatedTodayMin}m`;
     if (advice.bestTomorrow.valid) {
       const s = formatHm(advice.bestTomorrow.start, settings.tzIana);
       const e = formatHm(advice.bestTomorrow.end, settings.tzIana);
@@ -791,11 +791,11 @@ function evaluateWindowAdvice(
 
   if (insideTodayBest || insideRemaining) {
     advice.windowAction = 'OpenNow';
-    advice.windowHeadline = '¡VENTILA AHORA!';
+    advice.windowHeadline = '¡ABRE!';
     const warn = shortWarningTag(chosen);
     advice.windowDetail = warn
-      ? `Faltan ${advice.remainingVentMin}m · ${chosen.meanTempC.toFixed(1)}° (${warn})`
-      : `Abrir ${advice.remainingVentMin} min · ${chosen.meanTempC.toFixed(1)} °C`;
+      ? `Ventila ${advice.remainingVentMin}m · ${chosen.meanTempC.toFixed(1)}° (${warn})`
+      : `Ventila ${advice.remainingVentMin} min · ${chosen.meanTempC.toFixed(1)} °C`;
     return;
   }
 
@@ -803,7 +803,7 @@ function evaluateWindowAdvice(
     advice.windowAction = 'WaitToday';
     const s = formatHm(advice.bestRemainingToday.start, settings.tzIana);
     const e = formatHm(advice.bestRemainingToday.end, settings.tzIana);
-    advice.windowHeadline = `${s} - ${e}`;
+    advice.windowHeadline = `${s}-${e}`;
     const warn = shortWarningTag(advice.bestRemainingToday);
     if (warn) {
       advice.windowDetail = `${advice.bestRemainingToday.meanTempC.toFixed(1)} °C · Aviso ${warn}`;
@@ -821,10 +821,10 @@ function evaluateWindowAdvice(
   if (advice.bestTomorrow.valid) {
     const s = formatHm(advice.bestTomorrow.start, settings.tzIana);
     const e = formatHm(advice.bestTomorrow.end, settings.tzIana);
-    advice.windowHeadline = `Mañ. ${s}-${e}`;
-    advice.windowDetail = `Previsto ${advice.bestTomorrow.meanTempC.toFixed(1)} °C`;
+    advice.windowHeadline = `Mañ. ${s}`;
+    advice.windowDetail = `${s}-${e} · Previsto ${advice.bestTomorrow.meanTempC.toFixed(1)} °C`;
   } else {
-    advice.windowHeadline = 'Fuera de horario';
+    advice.windowHeadline = 'En espera';
     advice.windowDetail = 'Siguiente día pendiente';
   }
 }

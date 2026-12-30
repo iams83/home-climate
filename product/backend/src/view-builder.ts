@@ -37,13 +37,14 @@ function windowTone(action: WindowAction): Tone {
   switch (action) {
     case 'OpenNow':
     case 'FreeCoolOpen':
-    case 'DoneToday':
-      return 'ok';
+    case 'CloseNow':
+      return 'warn';
     case 'KeepOpen':
     case 'OpenComfortable':
-      return 'info';
-    case 'CloseNow':
-      return 'alert';
+    case 'DoneToday':
+    case 'WaitToday':
+    case 'WaitTomorrow':
+      return 'ok';
     default:
       return 'neutral';
   }
@@ -52,11 +53,11 @@ function windowTone(action: WindowAction): Tone {
 function blindsUi(action: BlindsAction): { tone: Tone; headline: string } {
   switch (action) {
     case 'CloseNow':
-      return { tone: 'alert', headline: '¡CIERRA!' };
+      return { tone: 'warn', headline: '¡CIERRA!' };
     case 'OpenNow':
-      return { tone: 'ok', headline: '¡ABRE!' };
+      return { tone: 'warn', headline: '¡ABRE!' };
     case 'SyncedClosed':
-      return { tone: 'cold', headline: 'Cerradas' };
+      return { tone: 'ok', headline: 'Cerradas' };
     case 'SyncedOpen':
       return { tone: 'ok', headline: 'Abiertas' };
     default:

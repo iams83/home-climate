@@ -27,7 +27,9 @@ import {
   renderCloudIcon,
   renderGearIcon,
   renderRefreshIcon,
+  renderWarningIcon,
   renderWeatherIcon,
+  renderWindowIcon,
   tempClass,
 } from './icons.js';
 import { appStyles } from './styles.js';
@@ -649,14 +651,25 @@ class HomeClimateApp extends LitElement {
     const win = view.windows;
     const bl = view.blinds;
     const winBtnClass =
-      win.tone === 'alert'
-        ? 'btn-alert'
-        : win.tone === 'ok'
-          ? 'btn-ok'
-          : win.tone === 'info'
-            ? 'btn-info'
+      win.tone === 'warn'
+        ? 'btn-amber'
+        : win.tone === 'alert'
+          ? 'btn-alert'
+          : win.tone === 'ok'
+            ? 'btn-ok'
+            : win.tone === 'info'
+              ? 'btn-info'
+              : '';
+    const blBtnClass =
+      bl.tone === 'warn'
+        ? 'btn-amber'
+        : bl.tone === 'alert'
+          ? 'btn-alert'
+          : bl.tone === 'ok'
+            ? 'btn-ok'
             : '';
-    const blBtnClass = bl.tone === 'alert' ? 'btn-alert' : bl.tone === 'ok' ? 'btn-ok' : '';
+    const winHasWarning = win.tone === 'warn' || win.tone === 'alert';
+    const blHasWarning = bl.tone === 'warn' || bl.tone === 'alert';
 
     const openForecast = () => {
       this.screen = 'forecast';
@@ -715,13 +728,21 @@ class HomeClimateApp extends LitElement {
             <span class="status-tag">${win.statusLabel}</span>
           </div>
           <div class="action-body">
-            <div>
-              <div class="action-headline tone-${win.tone}">${win.headline}</div>
-              <div class="action-detail">${win.detail}</div>
+            <div class="blinds-row">
+              ${renderWindowIcon(win.isOpen, win.tone)}
+              <div class="blinds-copy">
+                <div class="action-headline tone-${win.tone}">
+                  <span class="headline-row">
+                    ${winHasWarning ? renderWarningIcon() : nothing}
+                    <span>${win.headline}</span>
+                  </span>
+                </div>
+                <div class="action-detail" style="text-align:left">${win.detail}</div>
+              </div>
             </div>
             <div class="progress-track" title="${win.ventilatedTodayMin}/${win.ventTargetMin} min">
               <div
-                class="progress-fill ${win.tone === 'alert' ? 'alert' : ''}"
+                class="progress-fill ${win.tone === 'warn' ? 'warn' : win.tone === 'alert' ? 'alert' : ''}"
                 style="width: ${win.progressPct}%"
               ></div>
             </div>
@@ -745,7 +766,12 @@ class HomeClimateApp extends LitElement {
             <div class="blinds-row">
               ${renderBlindsIcon(bl.recommendedClosed, bl.tone)}
               <div class="blinds-copy">
-                <div class="action-headline tone-${bl.tone}">${bl.headline}</div>
+                <div class="action-headline tone-${bl.tone}">
+                  <span class="headline-row">
+                    ${blHasWarning ? renderWarningIcon() : nothing}
+                    <span>${bl.headline}</span>
+                  </span>
+                </div>
                 <div class="action-detail" style="text-align:left">${bl.reason}</div>
               </div>
             </div>

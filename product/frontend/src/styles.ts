@@ -380,6 +380,10 @@ export const appStyles = css`
     border-color: var(--cold);
   }
 
+  .action-card.tone-warn {
+    border-color: var(--amber);
+  }
+
   .action-card.tone-alert {
     border-color: var(--alert);
   }
@@ -405,6 +409,10 @@ export const appStyles = css`
 
   .action-card.tone-cold .action-head {
     background: var(--cold-dark);
+  }
+
+  .action-card.tone-warn .action-head {
+    background: var(--amber-dark);
   }
 
   .action-card.tone-alert .action-head {
@@ -445,8 +453,25 @@ export const appStyles = css`
     color: var(--cold);
   }
 
+  .action-headline.tone-warn {
+    color: var(--amber);
+  }
+
   .action-headline.tone-alert {
     color: var(--alert);
+  }
+
+  .headline-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .warn-icon {
+    width: 20px;
+    height: 20px;
+    color: var(--amber);
+    flex-shrink: 0;
   }
 
   .action-detail {
@@ -488,6 +513,10 @@ export const appStyles = css`
     height: 100%;
     background: var(--green);
     transition: width 0.25s ease;
+  }
+
+  .progress-fill.warn {
+    background: var(--amber);
   }
 
   .progress-fill.alert {

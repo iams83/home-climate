@@ -331,7 +331,7 @@ test('home-climate: en invierno (días fríos) sugiere 8 minutos de ventilación
   assert.equal(view.windows.remainingVentMin, 8);
   assert.match(view.forecast.todayLine, /0\/8m/);
 
-  // Opening windows and waiting 8 minutes completes daily target and prompts to close
+  // Opening windows and waiting 8 minutes completes daily target and prompts to close (warn/orange)
   await h.call('post', '/profiles/{profile}/actions', {
     params: { profile: 'invierno' },
     input: { action: 'toggle_windows' },
@@ -340,6 +340,14 @@ test('home-climate: en invierno (días fríos) sugiere 8 minutos de ventilación
   const after8 = await h.call('get', '/profiles/{profile}/view', { params: { profile: 'invierno' } });
   assert.equal(after8.windows.remainingVentMin, 0);
   assert.equal(after8.windows.action, 'CloseNow');
+  assert.equal(after8.windows.tone, 'warn');
+  assert.equal(after8.windows.headline, '¡CIERRA!');
+  // Closing windows brings them back into desired state (ok/green)
+  const closedAgain = await h.call('post', '/profiles/{profile}/actions', {
+    params: { profile: 'invierno' },
+    input: { action: 'toggle_windows' },
+  });
+  assert.equal(closedAgain.windows.tone, 'ok');
 });
 
 test('home-climate: definición y configuración restringen destinos a local y dinahosting sin AWS', () => {

@@ -84,13 +84,15 @@ export function renderWeatherIcon(icon: WeatherIcon) {
 
 export function renderBlindsIcon(closed: boolean, tone: string) {
   const accent =
-    tone === 'alert'
-      ? '#f43f5e'
-      : tone === 'ok'
-        ? '#22c55e'
-        : tone === 'cold'
-          ? '#60a5fa'
-          : '#38bdf8';
+    tone === 'warn'
+      ? '#f59e0b'
+      : tone === 'alert'
+        ? '#f43f5e'
+        : tone === 'ok'
+          ? '#22c55e'
+          : tone === 'cold'
+            ? '#60a5fa'
+            : '#38bdf8';
   const slats = closed ? [9, 14, 19, 24, 29, 34, 39] : [9, 14];
   return svg`<svg class="blinds-icon" viewBox="0 0 38 46" aria-hidden="true">
     <rect x="2" y="2" width="34" height="42" rx="3" fill="none" stroke="#64748b" stroke-width="2" />
@@ -104,6 +106,46 @@ export function renderBlindsIcon(closed: boolean, tone: string) {
               <line x1="17" y1="22" x2="31" y2="34" stroke="#facc15" stroke-width="2" stroke-linecap="round" />`
         : ''
     }
+  </svg>`;
+}
+
+export function renderWindowIcon(open: boolean, tone: string) {
+  const accent =
+    tone === 'warn'
+      ? '#f59e0b'
+      : tone === 'alert'
+        ? '#f43f5e'
+        : tone === 'ok'
+          ? '#22c55e'
+          : '#38bdf8';
+  return svg`<svg class="blinds-icon" viewBox="0 0 38 46" aria-hidden="true">
+    <rect x="2" y="2" width="34" height="40" rx="3" fill="none" stroke="#64748b" stroke-width="2" />
+    <rect x="1" y="41" width="36" height="3" rx="1" fill="#64748b" />
+    ${
+      open
+        ? svg`
+          <polygon points="4,4 13,8 13,38 4,40" fill="rgba(56,189,248,0.18)" stroke=${accent} stroke-width="2" />
+          <polygon points="34,4 25,8 25,38 34,40" fill="rgba(56,189,248,0.18)" stroke=${accent} stroke-width="2" />
+          <path d="M14 17c3-2 7-2 10 0" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" />
+          <path d="M13 24c4-2 8-2 12 0" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" />
+          <path d="M15 31c3-2 6-2 8 0" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" />
+        `
+        : svg`
+          <rect x="5" y="5" width="12" height="34" rx="1" fill="rgba(148,163,184,0.12)" stroke=${accent} stroke-width="1.8" />
+          <rect x="21" y="5" width="12" height="34" rx="1" fill="rgba(148,163,184,0.12)" stroke=${accent} stroke-width="1.8" />
+          <line x1="19" y1="3" x2="19" y2="41" stroke="#64748b" stroke-width="2" />
+          <line x1="15" y1="20" x2="15" y2="25" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" />
+          <line x1="23" y1="20" x2="23" y2="25" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" />
+        `
+    }
+  </svg>`;
+}
+
+export function renderWarningIcon() {
+  return svg`<svg class="warn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" fill="rgba(245,158,11,0.22)" />
+    <line x1="12" y1="9" x2="12" y2="13.5" />
+    <circle cx="12" cy="17" r="0.8" fill="currentColor" />
   </svg>`;
 }
 
