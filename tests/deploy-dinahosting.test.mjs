@@ -1707,7 +1707,7 @@ for (const trigger of ['retry-removal', 'run-plan'])
 
 for (const mode of ['run', 'run-plan', 'confirm'])
   test(`UI Dinahosting: renueva SFTP antes de ${mode} y conserva el progreso; el maestro bloqueado detiene la renovación`, async () => {
-    const step = mode === 'confirm' ? 'upload' : 'connect';
+    const step = mode === 'confirm' ? 'maintenance' : 'connect';
     const state = {
       csrf: 'fixture',
       selected: 'main',
@@ -2280,6 +2280,30 @@ test('UI Dinahosting: Ejecutar plan prepara runtime y se detiene ante la primera
   assert.ok(
     !environment.calls.some((call) => call.body.confirmation || call.body.step === 'upload'),
   );
+  // Al confirmar mantenimiento, el plan continúa directamente a upload y passenger sin volver a preguntar.
+  environment.state.comparison = { id: 'reviewed-plan-id', entries: [] };
+  environment.state.runtimeGeneration = {
+    generation: 'Gen12345',
+    runtimeFile: '/app/dev/.local/runtime/Gen12345/runtime.yaml',
+    keyEnv: 'WEB_TEMPLATE_SECRETS_KEY',
+    uploaded: false,
+  };
+  await ui.refreshDinahosting();
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  environment.onPost = ({ body }) => {
+    if (!body.step) return;
+    if (body.step === 'upload') environment.state.runtimeGeneration.uploaded = true;
+    environment.state.steps.find((step) => step.id === body.step).completed = { manual: false };
+    environment.state.job = { step: body.step, status: 'passed' };
+  };
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'confirm' } });
+  assert.deepEqual(
+    environment.calls.slice(8).map((call) => call.body.step),
+    ['maintenance', 'upload', 'passenger'],
+  );
+  assert.equal(environment.calls[8].body.confirmation, 'confirmed');
+  assert.equal(environment.calls[9].body.plan, 'reviewed-plan-id');
+  assert.equal(environment.calls[9].body.confirmation, undefined);
 });
 
 test('Dinahosting: valida destinos separados, producción y rutas sin traversal', () => {
@@ -2472,12 +2496,12 @@ test('Dinahosting: pasos reales, orden, confirmaciones, exclusión mutua y crede
   controller.launch('maintenance');
   state = await settle(controller);
   assert.equal(state.job.status, 'failed');
-  await run(controller, 'maintenance', { confirmation: 'confirmed' });
-  controller.launch('upload', { plan: 'wrong', confirmation: 'confirmed' });
+  await run(controller, 'maintenance', { confirmation: 'confirmed', plan });
+  controller.launch('upload', { plan: 'wrong' });
   state = await settle(controller);
   assert.equal(state.job.status, 'failed');
   assert.equal(memory.writes.length, 0);
-  state = await run(controller, 'upload', { plan, confirmation: 'confirmed' });
+  state = await run(controller, 'upload', { plan });
   assert.equal(memory.files.has('/app/dev/index.php'), false);
   assert.ok(
     state.logs.some((entry) => entry.text.includes('Extra eliminado y verificado: index.php')),

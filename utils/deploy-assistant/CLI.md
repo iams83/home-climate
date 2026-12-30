@@ -76,7 +76,7 @@ Los [destinos deshabilitados](../../docs/configuracion.md#destinos-habilitados) 
 ## Salida y seguimiento para agentes
 
 stdout es JSON por línea (`--json` también se acepta); `--help` devuelve texto. Tipos: `accepted`, `state`, `log`, `gap`, `result`, `error`.
-Salidas: **0** correcto/aceptado, **1** fallo/rechazo, **2** uso no válido, **3** intervención humana (`VAULT_LOCKED`, `VAULT_DIRTY`, `MISSING_SECRETS`, confirmación manual/Git/plataforma/upload o resultado sin confirmar), **130** interrupción.
+Salidas: **0** correcto/aceptado, **1** fallo/rechazo, **2** uso no válido, **3** intervención humana (`VAULT_LOCKED`, `VAULT_DIRTY`, `MISSING_SECRETS`, confirmación manual/Git/plataforma/remove o resultado sin confirmar), **130** interrupción.
 
 Guarda `session`/`after` para reanudar logs:
 
@@ -116,9 +116,10 @@ npm --silent run deploy -- plan
 npm --silent run deploy -- status --destination dinahosting
 npm --silent run deploy -- profile apply --destination dinahosting
 npm --silent run deploy -- plan update --destination dinahosting
-# Confirma subida con el ID del plan revisado:
-npm --silent run deploy -- run upload --destination dinahosting --confirmation confirmed --plan ID_COMPARACION --wait
-npm --silent run deploy -- run passenger --destination dinahosting --wait
+# Al pausar en Activar mantenimiento, confirma con el ID del plan revisado (autoriza subida SFTP y limpieza):
+npm --silent run deploy -- run maintenance --destination dinahosting --confirmation confirmed --plan ID_COMPARACION --wait
+# Reanuda el plan para subir por SFTP y configurar Passenger automáticamente:
+npm --silent run deploy -- plan update --destination dinahosting
 # Tras reiniciar Passenger en el panel:
 npm --silent run deploy -- run smoke --destination dinahosting --wait
 ```

@@ -108,6 +108,7 @@ let changeView: (view: 'config' | 'process') => void;
 let poll: ReturnType<typeof setTimeout>;
 let refreshInFlight: Promise<void> | undefined;
 let removalConfirmation: { plan: string; target: string; root: string } | undefined;
+let maintenancePlan: string | undefined;
 let gitConfirmation: { review: string; skip: boolean } | undefined;
 let runtimeKeyCleanupJob = '',
   runtimeKeyCleanupRequested = '',
@@ -280,8 +281,7 @@ const sequence = createPlanRunner({
       confirmDirtyGit();
       return 'Git tiene cambios. Confirma si quieres continuar con una versión que podría no ser trazable.';
     }
-    return data?.steps.find((s) => s.id === step.id)?.manual ||
-      ['upload', 'remove'].includes(step.id)
+    return data?.steps.find((s) => s.id === step.id)?.manual || step.id === 'remove'
       ? `Revisa y confirma «${step.title}» para continuar el plan.`
       : undefined;
   },
@@ -297,6 +297,7 @@ async function renewSftpAccess(id: string) {
     ![
       'connect',
       'compare',
+      'maintenance',
       'upload',
       'passenger',
       'block-http',
@@ -331,6 +332,11 @@ async function renewSftpAccess(id: string) {
 }
 async function executeStep(id: string) {
   await renewSftpAccess(id);
+  if (id === 'upload') {
+    const plan = data?.comparison?.id;
+    if (!plan) throw new Error('Compara el paquete y confirma mantenimiento antes de subir.');
+    return post('run', { step: id, plan });
+  }
   if (id === 'passenger') {
     const generation = data?.runtimeGeneration;
     if (!generation?.uploaded) throw new Error('Publica primero la generación del runtime.');
@@ -604,8 +610,9 @@ export async function dinahostingClick(button: HTMLButtonElement) {
       }
       return true;
     }
-    if (step.manual || ['upload', 'remove'].includes(step.id)) {
+    if (step.manual || step.id === 'remove') {
       removalConfirmation = undefined;
+      maintenancePlan = step.id === 'maintenance' ? data?.comparison?.id : undefined;
       if (step.id === 'remove') {
         if (!data?.removal?.usable) {
           error = 'Vuelve a enumerar el contenido SFTP antes de confirmar el borrado.';
@@ -619,7 +626,7 @@ export async function dinahostingClick(button: HTMLButtonElement) {
         };
       }
       const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
-      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p>El paso anterior ha actualizado y verificado .htaccess para esta generación. ${data!.process === 'install' ? 'Da de alta y arranca la aplicación desde el panel de Dinahosting.' : 'Reinicia la aplicación desde el panel de Dinahosting.'}</p><p>Runtime: <code>${escape(data!.runtimeGeneration.runtimeFile)}</code>. ${data!.process === 'install' ? 'Selecciona la raíz de la aplicación y start.cjs como entrada.' : 'Conserva el paquete y la generación anteriores para recuperación.'}</p>` : ''}${step.id === 'upload' ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built!.revision)}</p>` : ''}${step.id === 'maintenance' ? comparisonView() : step.id === 'remove' ? removalView() : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'remove' ? 'Confirmar y borrar todo el contenido SFTP' : step.id === 'upload' ? 'Confirmar y subir por SFTP' : step.id === 'restart' ? (data!.process === 'install' ? 'He dado de alta y arrancado la aplicación' : 'He reiniciado la aplicación') : 'He realizado estas tareas'}</button></div>`;
+      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p>El paso anterior ha actualizado y verificado .htaccess para esta generación. ${data!.process === 'install' ? 'Da de alta y arranca la aplicación desde el panel de Dinahosting.' : 'Reinicia la aplicación desde el panel de Dinahosting.'}</p><p>Runtime: <code>${escape(data!.runtimeGeneration.runtimeFile)}</code>. ${data!.process === 'install' ? 'Selecciona la raíz de la aplicación y start.cjs como entrada.' : 'Conserva el paquete y la generación anteriores para recuperación.'}</p>` : ''}${step.id === 'maintenance' ? `${target() && data!.built ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built.revision)}</p>` : ''}${comparisonView()}` : step.id === 'remove' ? removalView() : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'remove' ? 'Confirmar y borrar todo el contenido SFTP' : step.id === 'maintenance' ? 'Confirmar mantenimiento y subir por SFTP' : step.id === 'restart' ? (data!.process === 'install' ? 'He dado de alta y arrancado la aplicación' : 'He reiniciado la aplicación') : 'He realizado estas tareas'}</button></div>`;
       dialog.showModal();
     } else {
       try {
@@ -654,13 +661,16 @@ export async function dinahostingClick(button: HTMLButtonElement) {
       return true;
     }
     const deletion = selectedStep === 'remove';
+    const maintenance = selectedStep === 'maintenance';
     const reviewed = removalConfirmation;
+    const reviewedPlan = maintenancePlan;
     const plan = deletion
       ? reviewed?.plan
-      : selectedStep === 'upload'
-        ? data!.comparison?.id
+      : maintenance
+        ? reviewedPlan || data!.comparison?.id
         : undefined;
     removalConfirmation = undefined;
+    maintenancePlan = undefined;
     try {
       await renewSftpAccess(selectedStep);
       if (
@@ -675,7 +685,7 @@ export async function dinahostingClick(button: HTMLButtonElement) {
         throw new Error(
           'Cambió el inventario de borrado. Vuelve a enumerar y revisar antes de confirmar.',
         );
-      if (selectedStep === 'upload' && (!plan || data!.comparison?.id !== plan))
+      if (maintenance && (!plan || data!.comparison?.id !== plan))
         throw new Error('Cambió el plan de subida. Compara el paquete y confirma de nuevo.');
       const confirmed = await post('run', {
         step: selectedStep,
