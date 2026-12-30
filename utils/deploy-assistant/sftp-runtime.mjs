@@ -321,7 +321,7 @@ async function extraRemoteFiles(sftp, target, expectedPaths) {
   return extras;
 }
 export async function comparePackage(sftp, target, manifest, progress = () => {}) {
-  await safeRemote(sftp, target.remoteDir, 'd');
+  const rootType = await safeRemote(sftp, target.remoteDir, 'd');
   const entries = [];
   const expectedPaths = new Set(manifest.files.map((file) => file.path));
   for (const file of manifest.files) {
@@ -339,7 +339,10 @@ export async function comparePackage(sftp, target, manifest, progress = () => {}
     entries.push({ path: file.path, size: file.size, action, previous });
     progress(entries.length, manifest.files.length);
   }
-  entries.push(...(await extraRemoteFiles(sftp, target, expectedPaths)));
+  const currentRootType = await safeRemote(sftp, target.remoteDir, 'd');
+  if (currentRootType !== rootType)
+    fail('La carpeta remota cambió durante la comparación. Repite el chequeo SFTP.');
+  if (currentRootType) entries.push(...(await extraRemoteFiles(sftp, target, expectedPaths)));
   return entries;
 }
 export async function removeExtraFiles(sftp, target, manifest, reviewed, progress = () => {}) {
