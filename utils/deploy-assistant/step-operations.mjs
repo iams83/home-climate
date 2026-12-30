@@ -95,7 +95,7 @@ const dinahosting = {
   maintenance: [
     'Tarea manual en el panel: comprobar Node/Passenger, HTTPS, base y usuario SQL propios con InnoDB, permisos de datos, retorno OAuth, rutas y variables privadas de este entorno.',
     'Conservar fuera del destino copias recuperables del paquete anterior, la base de datos, los ficheros de usuario y las generaciones anteriores. El asistente registra tu confirmación; no crea esas copias.',
-    'Después, detener Passenger o activar mantenimiento y revisar el plan de archivos. Esta confirmación autoriza eliminar los extras enumerados después de subir y verificar el paquete. La sustitución del paquete completo no es atómica.',
+    'Después, detener Passenger o activar mantenimiento y revisar el plan de archivos. Esta confirmación autoriza subir el paquete por SFTP y eliminar después los extras enumerados tras verificar la subida. La sustitución del paquete completo no es atómica.',
     'Mantener el sitio detenido ante fallos hasta completar la publicación o restaurar la copia anterior.',
   ],
   upload: [

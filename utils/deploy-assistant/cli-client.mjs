@@ -400,6 +400,13 @@ export class AssistantClient {
       if (!(before.process === 'uninstall' && target?.hasCredentials))
         await this.applyProfile(destination, { renew: true });
     }
+    if (
+      destination === 'dinahosting' &&
+      (step === 'maintenance' || step === 'upload') &&
+      body.plan === undefined &&
+      before.comparison?.id
+    )
+      body.plan = before.comparison.id;
     if (destination === 'dinahosting' && step === 'passenger') {
       if (!before.runtimeGeneration?.uploaded)
         throw new CliError('Publica primero la generación del runtime.');
@@ -704,7 +711,7 @@ export class AssistantClient {
           status: 'done',
           skipped: snapshot.steps.filter((s) => s.completed?.skipped).map((s) => s.id),
         };
-      if (step.manual || ['upload', 'remove'].includes(step.id))
+      if (step.manual || step.id === 'remove')
         throw new CliError('El plan espera la revisión y confirmación de este paso.', 3, {
           destination,
           step,

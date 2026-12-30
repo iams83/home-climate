@@ -100,7 +100,7 @@ const definitions = {
     checks: [
       'Node, Passenger, HTTPS, base, OAuth y rutas verificados',
       'Variables privadas preparadas; copias de paquete, base y datos conservadas',
-      'Sitio detenido o en mantenimiento; plan de archivos revisado y limpieza posterior autorizada',
+      'Sitio detenido o en mantenimiento; plan de archivos revisado y subida/limpieza autorizadas',
     ],
     command: 'Panel Dinahosting · comprobar hosting y copias · detener aplicación / mantenimiento',
     manual: true,
@@ -108,7 +108,7 @@ const definitions = {
   upload: {
     title: 'Subir el paquete por SFTP',
     description:
-      'Envía y verifica primero los archivos nuevos o modificados de release/node. Después vuelve a comprobar y elimina los ficheros/enlaces públicos extra autorizados en Activar mantenimiento. Finalmente publica el runtime y su sobre cifrado en la generación preparada.',
+      'Envía y verifica primero los archivos nuevos o modificados de release/node autorizados en Activar mantenimiento. Después vuelve a comprobar y elimina los ficheros/enlaces públicos extra autorizados. Finalmente publica el runtime y su sobre cifrado en la generación preparada.',
     checks: ['Mantenimiento y limpieza autorizados', 'Plan vigente', 'Paquete copiado y verificado', 'Extras eliminados y verificados'],
     command: 'SFTP · put y SHA-256 · revalidar extras · delete y verificar',
   },
@@ -845,6 +845,17 @@ export function createDinahostingController({
     if (definitions[id]?.manual) {
       if (body.confirmation !== 'confirmed')
         throw new LocalError('Revisa las tareas manuales y confirma antes de continuar.');
+      if (id === 'maintenance') {
+        if (
+          !comparison ||
+          comparison.digest !== current.digest ||
+          !completed.has('compare') ||
+          completed.get('compare')?.skipped ||
+          (body.plan !== undefined && comparison.id !== body.plan)
+        )
+          throw new LocalError('Compara el paquete antes de confirmar mantenimiento y subida.');
+        comparison.authorized = true;
+      }
       if (id === 'restart' && branchManaged && !target().runtime?.uploaded)
         throw new LocalError(
           'Publica la configuración y el sobre del runtime antes de activar Passenger.',
@@ -946,13 +957,13 @@ export function createDinahostingController({
       if (target().runtime) await verifyRuntime?.(target().runtime.generation);
       if (
         !comparison ||
-        comparison.id !== body.plan ||
+        !comparison.authorized ||
+        (body.plan !== undefined && comparison.id !== body.plan) ||
         comparison.digest !== current.digest ||
         !completed.has('compare') ||
         completed.get('compare')?.skipped ||
         !completed.has('maintenance') ||
-        completed.get('maintenance')?.skipped ||
-        body.confirmation !== 'confirmed'
+        completed.get('maintenance')?.skipped
       )
         throw new LocalError('Confirma mantenimiento y revisa el plan de subida vigente.');
       const reviewed = comparison.entries;
