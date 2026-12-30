@@ -13,6 +13,7 @@ import {
   validateTarget,
   packageManifest,
   comparePackage,
+  removeExtraFiles,
   uploadPackage,
   connectOptions,
   defaultSftp,
@@ -2433,6 +2434,28 @@ test('Dinahosting: invalida plan con cambios remotos del mismo tamaño y bloquea
   assert.equal(memory.writes.length, 0);
   memory.links.add('/app/dev/config');
   await assert.rejects(comparePackage(memory.client, settings, manifest), /enlace/);
+});
+test('Dinahosting: primera instalación permite comparar, subir y cerrar limpieza cuando remoteDir todavía no existe', async () => {
+  const { manifest } = await bundle(),
+    memory = memorySftp();
+  memory.dirs.delete('/app/dev');
+  const plan = await comparePackage(memory.client, settings, manifest);
+  assert.equal(plan.length, manifest.files.length);
+  assert.ok(plan.every((entry) => entry.action === 'create'));
+  assert.equal(await uploadPackage(memory.client, settings, manifest, plan), manifest.files.length);
+  const cleanup = await removeExtraFiles(memory.client, settings, manifest, plan);
+  assert.deepEqual(cleanup.deleted, []);
+  assert.deepEqual(cleanup.failures, []);
+  assert.ok(cleanup.entries.every((entry) => entry.action === 'same'));
+
+  const racing = memorySftp();
+  racing.dirs.delete('/app/dev');
+  await assert.rejects(
+    comparePackage(racing.client, settings, manifest, () => {
+      racing.dirs.add('/app/dev');
+    }),
+    /carpeta remota cambió/,
+  );
 });
 test('Dinahosting: pasos reales, orden, confirmaciones, exclusión mutua y credenciales fuera de snapshots/comandos', async (t) => {
   const { controller, memory, calls } = await controllerFixture(t);
