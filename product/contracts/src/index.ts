@@ -494,7 +494,7 @@ export const renderViewSchema = z
         hasNextChange: z.boolean(),
         nextChangeAt: z.number().int(),
         nextClosed: z.boolean(),
-        buttonLabel: z.enum(['Marcar abiertas', 'Marcar cerradas']),
+        buttonLabel: z.enum(['Abrir persianas', 'Cerrar persianas']),
       })
       .strict(),
     chart: z

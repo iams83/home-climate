@@ -332,7 +332,7 @@ export function buildRenderView(
       hasNextChange: advice.hasNextBlindsChange,
       nextChangeAt: advice.nextBlindsChangeAt,
       nextClosed: advice.nextBlindsClosed,
-      buttonLabel: state.blindsClosed ? 'Marcar abiertas' : 'Marcar cerradas',
+      buttonLabel: state.blindsClosed ? 'Abrir persianas' : 'Cerrar persianas',
     },
     chart,
     forecast: {
