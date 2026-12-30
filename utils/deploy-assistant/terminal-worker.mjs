@@ -8,12 +8,16 @@ const send = (message, done) => {
 const stop = () => {
   if (stopping) return;
   stopping = true;
+  if (!pty) {
+    process.exit(1);
+    return;
+  }
   try {
-    pty?.kill();
+    pty.kill();
   } catch {
     /* already exited */
   }
-  setTimeout(() => process.exit(1), 3000);
+  setTimeout(() => process.exit(1), 1000).unref();
 };
 process.on('disconnect', stop);
 process.on('SIGTERM', stop);
@@ -35,7 +39,10 @@ process.on('message', async (message) => {
   started = true;
   try {
     const { spawn } = await import('node-pty');
-    if (stopping) return;
+    if (stopping) {
+      process.exit(1);
+      return;
+    }
     pty = spawn(message.file, message.args, {
       cwd: message.cwd,
       env: { ...message.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },

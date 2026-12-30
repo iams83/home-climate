@@ -7,7 +7,7 @@ import {
   renderStepOperations,
   type ConfigurationPaths,
 } from './local.js';
-import { unifiedSecret, unifiedSource } from './secret-source.js';
+import { unifiedSource } from './secret-source.js';
 import { createPlanRunner, isPlanRunning } from './plan-runner.js';
 import { obsoleteRuntimeKeyNames } from './runtime-key-cleanup.mjs';
 type Target = {
@@ -65,12 +65,15 @@ type State = {
     requiredSecrets: string[];
     paths?: ConfigurationPaths;
   };
-  comparison:
-    | null
-    | {
-        id: string;
-        entries: { path: string; size: number; action: string; type?: 'file' | 'link' }[];
-      };
+  comparison: null | {
+    id: string;
+    entries: {
+      path: string;
+      size: number;
+      action: 'create' | 'replace' | 'same' | 'extra';
+      type?: 'file' | 'link';
+    }[];
+  };
   removal?: null | {
     id: string;
     root: string;
@@ -105,6 +108,7 @@ let changeView: (view: 'config' | 'process') => void;
 let poll: ReturnType<typeof setTimeout>;
 let refreshInFlight: Promise<void> | undefined;
 let removalConfirmation: { plan: string; target: string; root: string } | undefined;
+let maintenancePlan: string | undefined;
 let gitConfirmation: { review: string; skip: boolean } | undefined;
 let runtimeKeyCleanupJob = '',
   runtimeKeyCleanupRequested = '',
@@ -167,12 +171,22 @@ async function cleanRuntimeKeys(next: State) {
         'Puedes retirar del almacén unificado las claves de los runtimes eliminados.';
       return;
     }
-    const removed = await source.removeSaved(names);
-    if (removed === null) {
-      runtimeKeyCleanupNotice =
-        'Desbloquea el almacén unificado y guarda los cambios pendientes para retirar las claves obsoletas.';
-      return;
+    const response = await fetch('/api/dinahosting/clean-runtime-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': next.csrf },
+      body: JSON.stringify({}),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      if (['VAULT_LOCKED', 'VAULT_DIRTY'].includes(result.code)) {
+        runtimeKeyCleanupNotice =
+          'Desbloquea el almacén unificado y guarda los cambios pendientes para retirar las claves obsoletas.';
+        return;
+      }
+      throw new Error(result.error || 'No se pudieron retirar las claves obsoletas.');
     }
+    const removed: number = result.removed || 0;
+    await source.sync();
     runtimeKeyCleanupJob = job;
     runtimeKeyCleanupComplete = true;
     runtimeKeyCleanupNotice =
@@ -267,8 +281,7 @@ const sequence = createPlanRunner({
       confirmDirtyGit();
       return 'Git tiene cambios. Confirma si quieres continuar con una versión que podría no ser trazable.';
     }
-    return data?.steps.find((s) => s.id === step.id)?.manual ||
-      ['upload', 'remove'].includes(step.id)
+    return data?.steps.find((s) => s.id === step.id)?.manual || step.id === 'remove'
       ? `Revisa y confirma «${step.title}» para continuar el plan.`
       : undefined;
   },
@@ -284,6 +297,7 @@ async function renewSftpAccess(id: string) {
     ![
       'connect',
       'compare',
+      'maintenance',
       'upload',
       'passenger',
       'block-http',
@@ -318,14 +332,17 @@ async function renewSftpAccess(id: string) {
 }
 async function executeStep(id: string) {
   await renewSftpAccess(id);
+  if (id === 'upload') {
+    const plan = data?.comparison?.id;
+    if (!plan) throw new Error('Compara el paquete y confirma mantenimiento antes de subir.');
+    return post('run', { step: id, plan });
+  }
   if (id === 'passenger') {
     const generation = data?.runtimeGeneration;
     if (!generation?.uploaded) throw new Error('Publica primero la generación del runtime.');
-    const passwordName = `launcher.runtime.dinahosting.${target()?.environment}.${generation.generation}.password`;
     return post('run', {
       step: id,
       generation: generation.generation,
-      password: unifiedSecret(passwordName),
     });
   }
   if (id === 'runtime') {
@@ -376,7 +393,7 @@ function comparisonView() {
   if (!rows) return '';
   const count = (action: string) => rows.filter((e) => e.action === action).length;
   const extraCount = count('extra');
-  return `<section class="panel dh-comparison"><div class="panel-heading"><span>Plan de subida y revisión SFTP</span><span>${count('create')} nuevos · ${count('replace')} reemplazos · ${count('same')} iguales · ${extraCount} extra</span></div><div class="dh-file-list"><table class="history-table"><thead><tr><th>Archivo</th><th>Acción</th><th>Bytes</th></tr></thead><tbody>${rows.map((e) => `<tr><td><code>${escape(e.path)}</code></td><td><span class="badge ${e.action === 'same' ? 'ok' : 'warn'}">${e.action === 'extra' ? (e.type === 'link' ? 'Enlace extra · revisar' : 'Fichero extra · revisar') : ({ create: 'Crear', replace: 'Reemplazar', same: 'Sin cambios' }[e.action] || '')}</span></td><td>${e.size}</td></tr>`).join('')}</tbody></table></div>${extraCount ? `<p class="notice production" role="status">Se detectaron ${extraCount} ficheros o enlaces públicos fuera del paquete. La confirmación de Activar mantenimiento autoriza su eliminación después de verificar la subida.</p>` : '<p class="workflow-note">No se encontraron ficheros públicos fuera del paquete.</p>'}<p class="workflow-note">La comprobación solo enumera nombres y tamaños: no descarga ni borra extras. Excluye rutas ocultas/privadas (incluido .local), el directorio configurado de ficheros si está dentro de la carpeta de aplicación, datos, secretos, tmp/ de Passenger y carpetas comunes de usuario (uploads, photos, fotos, images, media, storage).</p></section>`;
+  return `<section class="panel dh-comparison"><div class="panel-heading"><span>Plan de subida y revisión SFTP</span><span>${count('create')} nuevos · ${count('replace')} reemplazos · ${count('same')} iguales · ${extraCount} extra</span></div><div class="dh-file-list"><table class="history-table"><thead><tr><th>Archivo</th><th>Acción</th><th>Bytes</th></tr></thead><tbody>${rows.map((e) => `<tr><td><code>${escape(e.path)}</code></td><td><span class="badge ${e.action === 'same' ? 'ok' : 'warn'}">${e.action === 'extra' ? (e.type === 'link' ? 'Enlace extra · revisar' : 'Fichero extra · revisar') : { create: 'Crear', replace: 'Reemplazar', same: 'Sin cambios' }[e.action] || ''}</span></td><td>${e.size}</td></tr>`).join('')}</tbody></table></div>${extraCount ? `<p class="notice production" role="status">Se detectaron ${extraCount} ficheros o enlaces públicos fuera del paquete. La confirmación de Activar mantenimiento autoriza su eliminación después de verificar la subida.</p>` : '<p class="workflow-note">No se encontraron ficheros públicos fuera del paquete.</p>'}<p class="workflow-note">La comprobación solo enumera nombres y tamaños: no descarga ni borra extras. Excluye rutas ocultas/privadas (incluido .local), el directorio configurado de ficheros si está dentro de la carpeta de aplicación, datos, secretos, tmp/ de Passenger y carpetas comunes de usuario (uploads, photos, fotos, images, media, storage).</p></section>`;
 }
 function removalView() {
   const plan = data?.removal;
@@ -501,7 +518,7 @@ export async function dinahostingClick(button: HTMLButtonElement) {
     try {
       const name = `launcher.runtime.dinahosting.${target()?.environment}.${generation.generation}.password`;
       const output = document.querySelector<HTMLElement>('[data-runtime-key-value]');
-      if (output) output.textContent = unifiedSecret(name);
+      if (output) output.textContent = await unifiedSource().reveal(name);
     } catch (cause) {
       error = (cause as Error).message;
       redraw();
@@ -593,8 +610,9 @@ export async function dinahostingClick(button: HTMLButtonElement) {
       }
       return true;
     }
-    if (step.manual || ['upload', 'remove'].includes(step.id)) {
+    if (step.manual || step.id === 'remove') {
       removalConfirmation = undefined;
+      maintenancePlan = step.id === 'maintenance' ? data?.comparison?.id : undefined;
       if (step.id === 'remove') {
         if (!data?.removal?.usable) {
           error = 'Vuelve a enumerar el contenido SFTP antes de confirmar el borrado.';
@@ -608,7 +626,7 @@ export async function dinahostingClick(button: HTMLButtonElement) {
         };
       }
       const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
-      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p>El paso anterior ha actualizado y verificado .htaccess para esta generación. ${data!.process === 'install' ? 'Da de alta y arranca la aplicación desde el panel de Dinahosting.' : 'Reinicia la aplicación desde el panel de Dinahosting.'}</p><p>Runtime: <code>${escape(data!.runtimeGeneration.runtimeFile)}</code>. ${data!.process === 'install' ? 'Selecciona la raíz de la aplicación y start.cjs como entrada.' : 'Conserva el paquete y la generación anteriores para recuperación.'}</p>` : ''}${step.id === 'upload' ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built!.revision)}</p>` : ''}${step.id === 'maintenance' ? comparisonView() : step.id === 'remove' ? removalView() : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'remove' ? 'Confirmar y borrar todo el contenido SFTP' : step.id === 'upload' ? 'Confirmar y subir por SFTP' : step.id === 'restart' ? (data!.process === 'install' ? 'He dado de alta y arrancado la aplicación' : 'He reiniciado la aplicación') : 'He realizado estas tareas'}</button></div>`;
+      dialog.innerHTML = `<h2 id="modal-title">${escape(step.title)}</h2><p>${escape(step.description)}</p>${step.id === 'restart' && data!.runtimeGeneration ? `<p>El paso anterior ha actualizado y verificado .htaccess para esta generación. ${data!.process === 'install' ? 'Da de alta y arranca la aplicación desde el panel de Dinahosting.' : 'Reinicia la aplicación desde el panel de Dinahosting.'}</p><p>Runtime: <code>${escape(data!.runtimeGeneration.runtimeFile)}</code>. ${data!.process === 'install' ? 'Selecciona la raíz de la aplicación y start.cjs como entrada.' : 'Conserva el paquete y la generación anteriores para recuperación.'}</p>` : ''}${step.id === 'maintenance' ? `${target() && data!.built ? `<p><strong>${escape(target()!.name)}</strong> · ${escape(target()!.host)}${escape(target()!.remoteDir)}<br/>Rama ${escape(data!.checkout.branch)} · ${escape(data!.built.revision)}</p>` : ''}${comparisonView()}` : step.id === 'remove' ? removalView() : ''}<div class="dialog-actions"><button class="button quiet" data-close>Cancelar</button><button class="button primary" data-dinahosting-action="confirm">${step.id === 'remove' ? 'Confirmar y borrar todo el contenido SFTP' : step.id === 'maintenance' ? 'Confirmar mantenimiento y subir por SFTP' : step.id === 'restart' ? (data!.process === 'install' ? 'He dado de alta y arrancado la aplicación' : 'He reiniciado la aplicación') : 'He realizado estas tareas'}</button></div>`;
       dialog.showModal();
     } else {
       try {
@@ -643,13 +661,16 @@ export async function dinahostingClick(button: HTMLButtonElement) {
       return true;
     }
     const deletion = selectedStep === 'remove';
+    const maintenance = selectedStep === 'maintenance';
     const reviewed = removalConfirmation;
+    const reviewedPlan = maintenancePlan;
     const plan = deletion
       ? reviewed?.plan
-      : selectedStep === 'upload'
-        ? data!.comparison?.id
+      : maintenance
+        ? reviewedPlan || data!.comparison?.id
         : undefined;
     removalConfirmation = undefined;
+    maintenancePlan = undefined;
     try {
       await renewSftpAccess(selectedStep);
       if (
@@ -664,7 +685,7 @@ export async function dinahostingClick(button: HTMLButtonElement) {
         throw new Error(
           'Cambió el inventario de borrado. Vuelve a enumerar y revisar antes de confirmar.',
         );
-      if (selectedStep === 'upload' && (!plan || data!.comparison?.id !== plan))
+      if (maintenance && (!plan || data!.comparison?.id !== plan))
         throw new Error('Cambió el plan de subida. Compara el paquete y confirma de nuevo.');
       const confirmed = await post('run', {
         step: selectedStep,

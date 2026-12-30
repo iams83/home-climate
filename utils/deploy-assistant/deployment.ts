@@ -1,6 +1,14 @@
-import { unifiedSource, unifiedSecret, onSourceChanged } from './secret-source.js';
-import { resolvePreviewSecrets } from './configuration-preview.js';
+import { unifiedSource, onSourceChanged } from './secret-source.js';
 type Destination = 'local' | 'dinahosting' | 'aws';
+type VaultSummary = {
+  exists: boolean;
+  unlocked: boolean;
+  dirty: boolean;
+  unlockedAt: string | null;
+  expiresAt: string | null;
+  count: number;
+  webAuthorized: boolean;
+};
 type GitState = {
   branch: string;
   environment: 'dev' | 'main' | null;
@@ -10,12 +18,13 @@ type GitState = {
   root: string;
   configurationVersion?: number;
   enabledDestinations?: Destination[];
+  vault?: VaultSummary;
+  profiles?: Record<Destination, Record<string, string>>;
   branches: string[];
   dirty: boolean;
   changes: { staged: number; unstaged: number; untracked: number };
 };
 let state: GitState | undefined;
-let transient: Record<string, string> = {};
 const pendingApplications = new Set<Destination>();
 const applicationErrors = new Map<string, string>();
 let busy = false,
@@ -38,27 +47,8 @@ function scheduleApplications() {
     pendingApplications.add(destination);
   needsApply = pendingApplications.size > 0;
 }
-export function deploymentProfile(destination: Destination, env = environment()) {
-  const source = unifiedSource();
-  const base = prefix(destination, env);
-  const values = source.unlocked()
-    ? {
-        ...transient,
-        ...Object.fromEntries(
-          source
-            .names()
-            .filter((name) => name.startsWith(base))
-            .map((name) => [name, source.value(name)]),
-        ),
-      }
-    : transient;
-  const profile = Object.fromEntries(
-    Object.entries(values)
-      .filter(([name]) => name.startsWith(base) && name !== base + 'label')
-      .filter(([name]) => destination === 'aws' || name !== base + 'config.resourcesfile')
-      .map(([name, value]) => [name.slice(base.length), value]),
-  );
-  return profile;
+export function deploymentProfile(destination: Destination) {
+  return { ...(state?.profiles?.[destination] || {}) };
 }
 export async function deploymentRequest(path: string, body?: Record<string, string>) {
   const response = await fetch('/api/deployment/' + path, {
@@ -74,99 +64,27 @@ export async function deploymentRequest(path: string, body?: Record<string, stri
   if (!response.ok)
     throw Object.assign(new Error(result.error || 'No se pudo completar la solicitud.'), {
       status: response.status,
+      code: result.code,
     });
   return result;
 }
 const request = deploymentRequest;
-const transportProfile = (destination: Destination, values: Record<string, string>) =>
-  Object.fromEntries(
-    Object.entries(values).filter(
-      ([key]) =>
-        key === 'config.privatefile' ||
-        (destination === 'aws' &&
-          [
-            'config.resourcesfile',
-            'credentials.profile',
-            'credentials.rolearn',
-            'credentials.sessionname',
-          ].includes(key)) ||
-        (destination === 'dinahosting' && ['sftp.uri', 'sftp.fingerprint'].includes(key)),
-    ),
-  );
 async function apply(destination: Destination, renew = false) {
   if (!state?.environment) return;
-  if (destination === 'dinahosting' && !unifiedSource().unlocked())
-    throw new Error(
-      'Desbloquea el almacén unificado para aplicar el acceso SFTP. Se conservan la sesión y el progreso existentes.',
-    );
-  const context = state;
-  const values = { ...deploymentProfile(destination, context.environment!) };
-  // Connection credentials come exclusively from the selected YAML.
-  delete values['sftp.uri'];
-  delete values['sftp.fingerprint'];
-  let resolutionError = '';
-  if (destination === 'dinahosting') {
-    const response = await fetch('/api/configuration/connection', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf },
-      body: JSON.stringify({ destination, context: context.context }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'No se pudo cargar el acceso de despliegue.');
-    if (result.connection?.provider === 'sftp_copy') {
-      const resolved = resolvePreviewSecrets(result.connection.sftp, unifiedSecret);
-      if (resolved.errors.length) {
-        delete values['sftp.uri'];
-        const missing = Array.from(
-          new Set(
-            resolved.errors.flatMap((entry) =>
-              Array.from(entry.matchAll(/secret\.([a-zA-Z0-9_.-]+)/g), (match) =>
-                match[1]!.replace(/\.$/, ''),
-              ),
-            ),
-          ),
-        );
-        const fingerprint = result.connection.sftp.fingerprint;
-        const fingerprintSecret =
-          typeof fingerprint === 'string'
-            ? /^\$\{secret\.([^}]+)\}$/.exec(fingerprint)?.[1]
-            : undefined;
-        resolutionError = fingerprintSecret && missing.includes(fingerprintSecret)
-          ? `Falta «${fingerprintSecret}» en Secretos. En Configuración consulta la huella SFTP, contrástala con tu proveedor, guárdala con ese nombre en el almacén unificado y vuelve a aplicar el acceso.`
-          : missing.length
-            ? `Faltan en Secretos estas entradas del acceso SFTP: ${missing.map((name) => `«${name}»`).join(', ')}. Desbloquea el almacén unificado, créalas o corrígelas y vuelve a aplicar el acceso.`
-            : resolved.errors.join(' ');
-      } else {
-        const connection = resolved.value as {
-          url: string;
-          password?: string;
-          fingerprint?: string;
-        };
-        let url: URL;
-        try {
-          url = new URL(connection.url);
-        } catch {
-          throw new Error('infrastructure.sftp.url: la URL SFTP no es válida.');
-        }
-        if (connection.password !== undefined)
-          url.password = encodeURIComponent(connection.password);
-        values['sftp.uri'] = url.toString();
-        values['sftp.fingerprint'] = connection.fingerprint || '';
-      }
-    }
+  if (!unifiedSource().unlocked()) {
+    if (destination === 'dinahosting')
+      throw new Error(
+        'Desbloquea el almacén unificado para aplicar el acceso SFTP. Se conservan la sesión y el progreso existentes.',
+      );
+    return;
   }
-  if (state.context !== context.context)
-    throw new Error('Cambió el contexto durante la selección. Reaplica la configuración.');
-  if (destination === 'dinahosting' && !unifiedSource().unlocked())
-    throw new Error('El almacén se ha bloqueado. Desbloquéalo para aplicar el acceso SFTP.');
-  if (renew && resolutionError) throw new Error(resolutionError);
-  const applied = await request('profile', {
+  const context = state;
+  const applied = await request('profile/apply', {
     destination,
     context: context.context,
-    ...transportProfile(destination, values),
     ...(renew ? { renew: 'true' } : {}),
   });
-  if (resolutionError) throw new Error(resolutionError);
+  if (applied.profile && state?.profiles) state.profiles[destination] = applied.profile;
   if (destination === 'dinahosting' && applied.configured === false)
     throw new Error(
       'Falta el acceso SFTP: define infrastructure.provider: sftp_copy e infrastructure.sftp.url en el montaje de Dinahosting.',
@@ -231,17 +149,18 @@ export async function updateDeploymentProfile(
   updates: Record<string, string>,
   remove: string[] = [],
 ) {
-  const source = unifiedSource();
+  if (!state?.context) throw new Error('No hay un contexto de despliegue activo.');
+  const payload: Record<string, string> = {
+    destination,
+    context: state.context,
+  };
   for (const key of new Set([...Object.keys(updates), ...remove])) {
-    const name = prefix(destination) + key;
-    if (remove.includes(key) || !updates[key]) {
-      if (source.unlocked() && source.names().includes(name)) source.remove(name);
-      delete transient[name];
-    } else if (source.unlocked()) source.put(name, updates[key]);
-    else transient[name] = updates[key];
+    payload[key] = remove.includes(key) ? '' : updates[key] || '';
   }
   try {
-    await apply(destination);
+    const applied = await request('profile', payload);
+    if (applied.profile && state.profiles) state.profiles[destination] = applied.profile;
+    applicationErrors.delete(prefix(destination));
   } catch (cause) {
     applicationErrors.set(
       prefix(destination),
@@ -251,7 +170,7 @@ export async function updateDeploymentProfile(
   }
   pendingApplications.delete(destination);
   needsApply = pendingApplications.size > 0;
-  if (source.unlocked()) await source.save();
+  await unifiedSource().sync();
   changed();
 }
 export async function refreshDeployment() {
@@ -261,7 +180,14 @@ export async function refreshDeployment() {
     const sessionChanged = state && next.root === state.root && next.csrf !== state.csrf;
     const availabilityChanged =
       state && next.enabledDestinations?.join(',') !== state.enabledDestinations?.join(',');
+    const vaultChanged =
+      state &&
+      (state.vault?.unlocked !== next.vault?.unlocked ||
+        state.vault?.dirty !== next.vault?.dirty ||
+        state.vault?.expiresAt !== next.vault?.expiresAt ||
+        state.vault?.count !== next.vault?.count);
     state = next;
+    if (vaultChanged) await unifiedSource().sync();
     if (switched || sessionChanged || availabilityChanged) {
       scheduleApplications();
       changed(false);
@@ -322,7 +248,10 @@ export function setupDeployment(options: {
 }) {
   ({ redraw, changed, canSwitch, escape } = options);
   onSourceChanged(() => {
-    if (unifiedSource().unlocked()) scheduleApplications();
+    if (unifiedSource().unlocked()) {
+      scheduleApplications();
+      if (!busy) void applyAll();
+    }
   });
   document.addEventListener('submit', async (event) => {
     const form = event.target as HTMLFormElement;

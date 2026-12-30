@@ -1,15 +1,6 @@
 import { SecretVault } from './vault-model.mjs';
-import { setUnifiedSource, sourceChanged, unifiedSecret, unifiedSource } from './secret-source.js';
+import { setUnifiedSource, sourceChanged, unifiedSource } from './secret-source.js';
 import { deploymentContext, refreshDeployment } from './deployment.js';
-import { sealUnlockToken } from './unlock-token.mjs';
-
-const tokenDurations = [
-  { hours: 1, label: '1 hora' },
-  { hours: 4, label: '4 horas' },
-  { hours: 8, label: '8 horas' },
-  { hours: 72, label: '3 días' },
-  { hours: 168, label: '7 días' },
-];
 
 type FileHandle = {
   getFile(): Promise<File>;
@@ -22,6 +13,21 @@ type PickerOptions = {
 type SecretRequirement = { name: string; usages: { destination: string; environment: string }[] };
 type SecretInventory = { references?: SecretRequirement[]; referenceWarnings?: string[] };
 type SecretNode = { name?: string; children: Map<string, SecretNode> };
+type ServerVaultState = {
+  exists: boolean;
+  path: string;
+  reference: string;
+  version: string;
+  unlocked: boolean;
+  dirty: boolean;
+  unlockedAt: string | null;
+  expiresAt: string | null;
+  ttlMs: number;
+  count: number;
+  names: string[];
+  webAuthorized: boolean;
+};
+
 const unusedSecretLabel = 'No necesaria para el despliegue';
 declare global {
   interface Window {
@@ -29,21 +35,21 @@ declare global {
     showSaveFilePicker?: (options: PickerOptions) => Promise<FileHandle>;
   }
 }
+
 function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
   const local = source === 'local';
   const scope = source + ':' + targetId;
-  const endpoint = '/api/local';
-  let backing: { path: string; version: string; reference: string; exists: boolean } | undefined;
+  let serverState: ServerVaultState | undefined;
   let generation = 0;
   let csrf = '';
   let loadedEnvironment: 'dev' | 'main' = 'dev';
-  let openingPassword = '';
   let vault: SecretVault;
   let encoded = '',
     filename = '',
     selected = '',
     query = '',
-    message = '';
+    message = '',
+    revealedValue = '';
   let handle: FileHandle | undefined;
   let pendingDownload: { revision: number; encoded: string } | undefined;
   let pendingDiscard: ((confirmed: boolean) => void) | undefined;
@@ -65,6 +71,14 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       { description: 'Sobre de secretos cifrado', accept: { 'application/json': ['.json'] } },
     ],
   };
+
+  const isUnlocked = () => (local ? Boolean(serverState?.unlocked) : Boolean(vault?.unlocked));
+  const isWebAuthorized = () =>
+    local ? Boolean(serverState?.webAuthorized) : Boolean(vault?.unlocked);
+  const isDirty = () => (local ? Boolean(serverState?.dirty) : Boolean(vault?.dirty));
+  const entryNames = () =>
+    local ? (serverState?.names ?? []) : vault?.unlocked ? vault.names() : [];
+
   const action = (name: string, text: string, glyph: string, disabled = false, primary = false) =>
     `<button class="button ${primary ? 'primary' : 'quiet'}" data-vault-action="${name}" ${busy || disabled ? 'disabled' : ''}>${icon(glyph)}${text}</button>`;
   const errorText = (cause: unknown) =>
@@ -74,8 +88,70 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
   const refresh = () => {
     if (active() || source === 'local') redraw();
   };
+  const currentCsrf = () => csrf || deploymentContext()?.csrf || '';
+
+  async function vaultApi(path: string, body?: Record<string, unknown>) {
+    let token = currentCsrf();
+    if (!token) {
+      await refreshDeployment();
+      token = currentCsrf();
+    }
+    const response = await fetch('/api/vault/' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      cache: 'no-store',
+      headers: {
+        'X-CSRF-Token': token,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const result = await response.json();
+    if (!response.ok)
+      throw Object.assign(new Error(result.error || 'No se pudo completar la operación.'), {
+        status: response.status,
+        code: result.code,
+      });
+    return result;
+  }
+
+  function applyServerState(next: ServerVaultState) {
+    const changed =
+      !serverState ||
+      serverState.unlocked !== next.unlocked ||
+      serverState.dirty !== next.dirty ||
+      serverState.webAuthorized !== next.webAuthorized ||
+      serverState.expiresAt !== next.expiresAt ||
+      serverState.exists !== next.exists ||
+      serverState.names.join('\0') !== next.names.join('\0');
+    serverState = next;
+    filename = next.path
+      ? next.path.split(/[\\/]/).pop() || 'secrets.enc.json'
+      : 'secrets.enc.json';
+    if (
+      !next.unlocked ||
+      !next.webAuthorized ||
+      (selected && !next.names.includes(selected) && !requirements.has(selected))
+    ) {
+      revealed = false;
+      revealedValue = '';
+      if (!next.unlocked) {
+        selected = '';
+        query = '';
+        collapsedBranches.clear();
+      }
+    }
+    if (changed) sourceChanged();
+  }
+
+  async function syncServerState() {
+    if (!local) return;
+    const next: ServerVaultState = await vaultApi('state');
+    applyServerState(next);
+    refresh();
+  }
+
   const warnDiscard = async () => {
-    if (!vault.dirty) return true;
+    if (!isDirty()) return true;
     return new Promise<boolean>((resolve) => {
       pendingDiscard = resolve;
       show(
@@ -97,36 +173,16 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     const node = dialog.querySelector('.vault-form-error');
     if (node) node.textContent = text;
   };
-  async function tokenRequest(body: Record<string, unknown>) {
-    const response = await fetch('/api/deployment/tokens', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify(body),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'No se pudo gestionar el token.');
-    return result;
-  }
-  async function showTokens() {
-    const result = await tokenRequest({ action: 'list' });
-    show(
-      'Tokens CLI',
-      result.tokens.length
-        ? `<ul>${result.tokens.map((token: { id: string; expiresAt: string }) => `<li><code>${escape(token.id.slice(0, 12))}</code> · caduca ${escape(new Date(token.expiresAt).toLocaleString())} <button class="button quiet" type="button" data-vault-action="revoke-token" data-token-id="${escape(token.id)}">Revocar</button></li>`).join('')}</ul>`
-        : '<p>No hay tokens vigentes.</p>',
-      'tokens',
-      'Cerrar',
-    );
-  }
 
   function vaultContext() {
     return {
-      unlocked: vault?.unlocked || false,
-      dirty: vault?.dirty || false,
+      unlocked: isUnlocked(),
+      dirty: isDirty(),
       filename: filename || 'Sin fichero',
       busy,
-      path: backing?.path || '',
-      closed: !filename && !encoded && !vault?.unlocked && !busy,
+      path: serverState?.path || '',
+      expiresAt: serverState?.expiresAt || null,
+      closed: !filename && !encoded && !isUnlocked() && !busy,
     };
   }
   function requestedBy(name: string) {
@@ -143,7 +199,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     );
   }
   function missingRequirement(name: string) {
-    return local && requirements.has(name) && !vault.names().includes(name);
+    return local && requirements.has(name) && !entryNames().includes(name);
   }
   function unusedSecret(name: string) {
     return (
@@ -158,7 +214,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     referenceWarnings = metadata.referenceWarnings ?? [];
     referencesComplete = Boolean(metadata.references && !referenceWarnings.length);
   }
-  function renderEntries(storedNames = new Set(vault.names())) {
+  function renderEntries(storedNames = new Set(entryNames())) {
     const names = new Set([...storedNames, ...requirements.keys()]);
     const filter = query.toLowerCase();
     const tree = new Map<string, SecretNode>();
@@ -215,16 +271,16 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     );
   }
   function openTreeMenu(event: MouseEvent | KeyboardEvent) {
-    if (!active() || !vault.unlocked || busy || dialog.open) return;
+    if (!active() || !isUnlocked() || (local && !isWebAuthorized()) || busy || dialog.open) return;
     const row = (event.target as Element | null)?.closest<HTMLElement>(
       '.vault-list [data-vault-entry], .vault-list .vault-branch > summary',
     );
     if (!row) return;
     const branch = row.matches('summary') ? (row.parentElement as HTMLDetailsElement) : null;
     const path = branch?.dataset.vaultBranch ?? row.dataset.vaultEntry!;
-    const names = vault
-      .names()
-      .filter((name) => (branch ? name.startsWith(path + '.') : name === path));
+    const names = entryNames().filter((name) =>
+      branch ? name.startsWith(path + '.') : name === path,
+    );
     const menu = document.querySelector<HTMLElement>('#vault-tree-menu')!;
     event.preventDefault();
     lastActivity = Date.now();
@@ -235,7 +291,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       if (!button || button.disabled) return;
       click.stopPropagation();
       menu.hidePopover();
-      if (!row.isConnected || !active() || !vault.unlocked || busy) return;
+      if (!row.isConnected || !active() || !isUnlocked() || busy) return;
       if (button.dataset.treeAction === 'delete') confirmDeletion(path, names, Boolean(branch));
       else if (branch) branch.open = !branch.open;
     };
@@ -249,30 +305,47 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     menu.style.top = `${Math.max(4, Math.min(y, clientHeight - menu.offsetHeight - 4))}px`;
     (menu.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menu).focus();
   }
+
   function renderVault() {
-    const header = `<header class="workspace-heading"><div><span class="field-label">${local ? 'ALMACÉN UNIFICADO' : 'GESTOR DE SECRETOS'}</span><h1 class="vault-title">${escape(filename || 'Secretos locales')}</h1></div><div class="local-controls">${vault.unlocked ? `${action('save', local || handle ? 'Guardar fichero' : 'Guardar como…', 'file', false, true)}${action('save-as', 'Descargar copia', 'external')}${action('rekey', 'Cambiar contraseña', 'key')}${action('lock', 'Bloquear', 'lock')}` : ''}${local && backing?.exists ? action('create-token', 'Crear token', 'key', !vault.unlocked || vault.dirty) + action('tokens', 'Tokens CLI', 'key') : ''}${local ? action('refresh-references', 'Actualizar referencias', 'refresh') + action('reload-local', 'Recargar fichero', 'refresh') : action('close', 'Cerrar fichero', 'stop')}</div></header>`;
+    const unlocked = isUnlocked();
+    const webAuth = isWebAuthorized();
+    const dirty = isDirty();
+    const expiresLabel = serverState?.expiresAt
+      ? new Date(serverState.expiresAt).toLocaleTimeString('es-ES', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '';
+    const header = `<header class="workspace-heading"><div><span class="field-label">${local ? 'ALMACÉN UNIFICADO' : 'GESTOR DE SECRETOS'}</span><h1 class="vault-title">${escape(filename || 'Secretos locales')}</h1></div><div class="local-controls">${unlocked && webAuth ? `${action('save', local || handle ? 'Guardar fichero' : 'Guardar como…', 'file', false, true)}${action('save-as', 'Descargar copia', 'external')}${action('rekey', 'Cambiar contraseña', 'key')}${action('lock', 'Bloquear', 'lock')}` : unlocked && local ? action('unlock', 'Abrir en este navegador', 'key', false, true) + action('lock', 'Bloquear', 'lock') : ''}${local ? action('refresh-references', 'Actualizar referencias', 'refresh') + action('reload-local', 'Recargar fichero', 'refresh') : action('close', 'Cerrar fichero', 'stop')}</div></header>`;
     const status =
       (message ? `<div class="notice" role="status">${escape(message)}</div>` : '') +
-      (!local && vault.unlocked
+      (!local && unlocked
         ? `<div class="detail-actions">${action('copy-selected', 'Copiar entrada al unificado', 'key', !selected)}${action('copy-all', 'Copiar todas al unificado', 'key')}</div>`
         : '');
     const location =
-      local && backing
-        ? `<div class="notice"><code>${escape(backing.path)}</code><p>Fuente de secretos para todo el sistema, compartida entre ramas y destinos. La contraseña de apertura permanece en este navegador. Cada runtime utiliza su propio subconjunto cifrado y una contraseña independiente. Los ficheros adicionales se exploran por separado.</p></div>`
+      local && serverState
+        ? `<div class="notice"><code>${escape(serverState.path)}</code><p>Fuente de secretos para todo el sistema, compartida entre ramas y destinos. La sesión abierta permanece solo en la memoria del servidor durante 4 horas (nunca en disco) para reconectar sin reintroducir la contraseña y permitir que los agentes operen despliegues sin acceder a los valores.</p></div>`
         : '';
-    if (local && !backing)
+    if (local && !serverState)
       return `${header}${status}<div class="empty-state">${busy ? 'Consultando el fichero configurado…' : 'Recarga para consultar el fichero configurado.'}</div><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
-    if (!vault.unlocked)
-      return `${header}${location}${status}<section class="vault-drop-zone" ${local ? '' : 'data-vault-drop'}><div class="vault-drop-icon">${icon(filename ? 'lock' : 'folder')}</div><h2>${local && !backing?.exists ? 'El fichero configurado aún no existe' : filename ? 'Fichero bloqueado' : 'Abre tu fichero de secretos'}</h2><p>${local ? (backing?.exists ? 'Introduce la contraseña para consultar y editar sus entradas.' : 'Crea una contraseña nueva para empezar de cero en esta misma ruta. Después guarda el fichero y añade los secretos necesarios.') : filename ? 'Introduce la contraseña para consultar y editar sus entradas.' : 'Arrastra aquí un fichero cifrado o selecciónalo desde tu equipo.'}</p>${local && backing?.exists ? recoveryHelp() : ''}<div class="detail-actions">${local ? (backing?.exists ? action('unlock', 'Desbloquear', 'key', false, true) : action('new', 'Crear fichero', 'plus', false, true)) : (filename ? action('unlock', 'Desbloquear', 'key', false, true) : action('open', 'Abrir fichero', 'folder', false, true)) + action('new', 'Crear fichero', 'plus')}</div><small>AES-256-GCM · scrypt · contraseña de al menos 16 bytes</small></section><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
-    const storedNames = new Set(vault.names());
+    if (!unlocked)
+      return `${header}${location}${status}<section class="vault-drop-zone" ${local ? '' : 'data-vault-drop'}><div class="vault-drop-icon">${icon(filename ? 'lock' : 'folder')}</div><h2>${local && !serverState?.exists ? 'El fichero configurado aún no existe' : filename ? 'Fichero bloqueado' : 'Abre tu fichero de secretos'}</h2><p>${local ? (serverState?.exists ? 'Introduce la contraseña una vez para abrir la sesión en memoria del servidor (4 horas).' : 'Crea una contraseña nueva para empezar de cero en esta misma ruta.') : filename ? 'Introduce la contraseña para consultar y editar sus entradas.' : 'Arrastra aquí un fichero cifrado o selecciónalo desde tu equipo.'}</p>${local && serverState?.exists ? recoveryHelp() : ''}<div class="detail-actions">${local ? (serverState?.exists ? action('unlock', 'Desbloquear', 'key', false, true) : action('new', 'Crear fichero', 'plus', false, true)) : (filename ? action('unlock', 'Desbloquear', 'key', false, true) : action('open', 'Abrir fichero', 'folder', false, true)) + action('new', 'Crear fichero', 'plus')}</div><small>AES-256-GCM · scrypt · contraseña de al menos 16 bytes</small></section><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
+    if (local && !webAuth)
+      return `${header}${location}${status}<section class="vault-drop-zone"><div class="vault-drop-icon">${icon('key')}</div><h2>Almacén abierto en el servidor</h2><p>La sesión operativa está activa en memoria${expiresLabel ? ` hasta las ${escape(expiresLabel)}` : ''}. Los despliegues y el CLI funcionan sin contraseña. Para ver o editar valores desde este navegador, vuelve a confirmar la contraseña.</p><div class="detail-actions">${action('unlock', 'Abrir en este navegador', 'key', false, true)}${action('lock', 'Bloquear en el servidor', 'lock')}</div></section><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
+    const storedNames = new Set(entryNames());
     const missingCount = [...requirements.keys()].filter((name) => !storedNames.has(name)).length;
+    const shownValue = local
+      ? revealedValue
+      : selected && storedNames.has(selected)
+        ? vault.value(selected)
+        : '';
     const detail =
       selected && storedNames.has(selected)
-        ? `<section class="panel"><div class="panel-heading"><span>Detalle del secreto</span><span class="badge">${unusedSecret(selected) ? unusedSecretLabel : 'TEXTO'}</span></div><div class="detail-body"><h2>${escape(selected)}</h2><div class="command-label"><span>Valor del secreto</span><span>${revealed ? 'VISIBLE' : 'OCULTO'}</span></div><pre class="vault-value">${revealed ? escape(vault.value(selected)) : '••••••••••••••••'}</pre><div class="detail-actions">${action('reveal', revealed ? 'Ocultar valor' : 'Mostrar valor', 'eye')}${action('edit', 'Editar', 'settings')}${action('delete', 'Eliminar', 'trash')}</div><p class="workflow-note">Los cambios se aplican al fichero cuando lo guardas cifrado.</p></div></section>`
+        ? `<section class="panel"><div class="panel-heading"><span>Detalle del secreto</span><span class="badge">${unusedSecret(selected) ? unusedSecretLabel : 'TEXTO'}</span></div><div class="detail-body"><h2>${escape(selected)}</h2><div class="command-label"><span>Valor del secreto</span><span>${revealed ? 'VISIBLE' : 'OCULTO'}</span></div><pre class="vault-value">${revealed ? escape(shownValue) : '••••••••••••••••'}</pre><div class="detail-actions">${action('reveal', revealed ? 'Ocultar valor' : 'Mostrar valor', 'eye')}${action('edit', 'Editar', 'settings')}${action('delete', 'Eliminar', 'trash')}</div><p class="workflow-note">Los cambios se aplican al fichero cuando lo guardas cifrado.</p></div></section>`
         : selected && missingRequirement(selected)
           ? `<section class="panel"><div class="panel-heading"><span>Secreto solicitado</span><span class="badge warn">No introducido todavía</span></div><div class="detail-body"><h2>${escape(selected)}</h2><p>Solicitado por ${escape(requestedBy(selected))}.</p><p>Introduce un valor para crear esta entrada en el almacén unificado.</p><div class="detail-actions">${action('create-required', 'Introducir valor', 'plus', false, true)}</div><p class="workflow-note">Después guarda el fichero cifrado para conservarlo.</p></div></section>`
           : '<section class="panel"><div class="empty-state">Selecciona una entrada para ver su detalle o crea un secreto.</div></section>';
-    return `${header}${location}${status}${local && referenceWarnings.length ? `<div class="notice" role="status">${referenceWarnings.map(escape).join('<br>')}</div>` : ''}<div class="notice ${vault.dirty ? 'production' : ''}">${vault.dirty ? 'Cambios sin guardar. Guarda el fichero cifrado antes de cerrarlo.' : 'El fichero está desbloqueado. Los valores se muestran solo al solicitarlos.'}</div><div class="process-toolbar"><h2 class="section-title">Secretos <span class="badge">${storedNames.size}</span>${missingCount ? `<span class="badge warn">${missingCount} sin introducir</span>` : ''}</h2>${action('add', 'Crear secreto', 'plus', false, true)}</div><div class="vault-grid"><section class="panel"><div class="vault-search"><label for="vault-search">Buscar por nombre</label><input id="vault-search" type="search" value="${escape(query)}" placeholder="Filtrar entradas…" autocomplete="off" /></div><div class="vault-list">${renderEntries(storedNames)}</div><div id="vault-tree-menu" popover="auto" role="group" aria-label="Acciones del árbol de secretos" tabindex="-1"></div></section>${detail}</div><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
+    return `${header}${location}${status}${local && referenceWarnings.length ? `<div class="notice" role="status">${referenceWarnings.map(escape).join('<br>')}</div>` : ''}<div class="notice ${dirty ? 'production' : ''}">${dirty ? 'Cambios sin guardar. Guarda el fichero cifrado antes de continuar con despliegues.' : local ? `Sesión abierta en el servidor${expiresLabel ? ` hasta las ${escape(expiresLabel)}` : ''}. Los valores se muestran solo al solicitarlos.` : 'El fichero está desbloqueado. Los valores se muestran solo al solicitarlos.'}</div><div class="process-toolbar"><h2 class="section-title">Secretos <span class="badge">${storedNames.size}</span>${missingCount ? `<span class="badge warn">${missingCount} sin introducir</span>` : ''}</h2>${action('add', 'Crear secreto', 'plus', false, true)}</div><div class="vault-grid"><section class="panel"><div class="vault-search"><label for="vault-search">Buscar por nombre</label><input id="vault-search" type="search" value="${escape(query)}" placeholder="Filtrar entradas…" autocomplete="off" /></div><div class="vault-list">${renderEntries(storedNames)}</div><div id="vault-tree-menu" popover="auto" role="group" aria-label="Acciones del árbol de secretos" tabindex="-1"></div></section>${detail}</div><input id="vault-file" type="file" accept=".json,application/json" hidden />`;
   }
 
   async function loadFile(file: File) {
@@ -285,16 +358,15 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     busy = true;
     try {
       const next = await file.text();
-      // Keep only the selected encrypted file. Decryption happens after entering a password.
       vault.lock();
       collapsedBranches.clear();
       encoded = next;
-      openingPassword = '';
       filename = file.name;
       handle = undefined;
       selected = '';
       query = '';
       revealed = false;
+      revealedValue = '';
       message = '';
       busy = false;
       refresh();
@@ -308,94 +380,74 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
   function unlockDialog() {
     show(
       'Desbloquear fichero',
-      `<p>${escape(filename)}</p>${passwordField('vault-password', 'Contraseña')}${local && backing?.exists ? recoveryHelp() : ''}`,
+      `<p>${escape(filename)}</p>${passwordField('vault-password', 'Contraseña')}${local && serverState?.exists ? recoveryHelp() : ''}`,
       'unlock',
       'Desbloquear',
     );
   }
   function recoveryHelp() {
-    return `<p>Si no conoces la contraseña, puedes borrar manualmente este fichero: <code>${escape(backing!.path)}</code>. Perderás todos sus secretos y las contraseñas de los runtimes generados. Después pulsa Recargar fichero; cuando ya no exista, podrás crear una contraseña nueva y empezar de cero. Tendrás que añadir de nuevo los secretos y generar otro runtime.</p>`;
+    return `<p>Si no conoces la contraseña, puedes borrar manualmente este fichero: <code>${escape(serverState!.path)}</code>. Perderás todos sus secretos y las contraseñas de los runtimes generados. Después pulsa Recargar fichero; cuando ya no exista, podrás crear una contraseña nueva y empezar de cero. Tendrás que añadir de nuevo los secretos y generar otro runtime.</p>`;
   }
-  function copyEntries(names: string[]) {
+  async function copyEntries(names: string[]) {
     const destination = unifiedSource();
-    for (const name of names) destination.put(name, vault.value(name));
-    sourceChanged();
+    for (const name of names)
+      await destination.put(name, vault.value(name), { overwrite: true, persist: false });
     message = `${names.length} entradas copiadas. Guarda el almacén unificado para conservarlas.`;
   }
   async function copyToUnified(all: boolean) {
     try {
       const destination = unifiedSource();
-      if (!vault.unlocked || !destination.unlocked())
-        throw new Error('Desbloquea ambos ficheros antes de copiar.');
+      if (!vault.unlocked || !destination.unlocked() || !destination.webAuthorized())
+        throw new Error('Desbloquea ambos ficheros en este navegador antes de copiar.');
       const names = all ? vault.names() : selected ? [selected] : [];
       const conflicts = names.filter((name: string) => destination.names().includes(name));
       if (conflicts.length) {
         pendingCopy = names;
         show(
           'Revisar conflictos de nombres',
-          `<p>Se sustituirán estas entradas del almacén unificado:</p><ul>${conflicts.map((name: string) => `<li>${escape(name)}</li>`).join('')}</ul><p>Para conservar ambas, cancela y renombra las entradas del fichero de origen antes de copiarlas.</p>`,
+          `<p>Se sustituirán estas entradas del almacén unificado:</p><ul>${conflicts.map((name) => `<li><code>${escape(name)}</code></li>`).join('')}</ul><p>Para conservar ambas, cancela y renombra las entradas del fichero de origen antes de copiarlas.</p>`,
           'copy',
           'Sustituir y copiar',
         );
-      } else copyEntries(names);
+      } else await copyEntries(names);
     } catch (cause) {
       message = errorText(cause);
     }
     refresh();
   }
-  async function saveUnifiedEncoded(next: string) {
-    if (!backing) throw new Error('El almacén unificado aún no está disponible.');
-    const response = await fetch(endpoint + '/secrets', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({
-        encoded: next,
-        version: backing.version,
-        reference: backing.reference,
-      }),
-    });
-    const saved = await response.json();
-    if (!response.ok) throw new Error(saved.error || 'No se pudo guardar el fichero.');
-    backing = { ...backing, version: saved.version, reference: saved.reference, exists: true };
-    encoded = next;
-  }
-  async function removeSaved(names: string[]) {
-    if (busy || !vault.unlocked || vault.dirty) return null;
-    busy = true;
-    try {
-      const removed = await vault.removeSaved(names, saveUnifiedEncoded);
-      if (removed) {
-        if (!vault.names().includes(selected)) {
-          selected = '';
-          revealed = false;
-        }
-        sourceChanged();
-      }
-      return removed;
-    } finally {
-      busy = false;
-      refresh();
-    }
-  }
   async function save(downloadCopy: boolean) {
-    if (busy || !vault.unlocked) return;
+    if (busy || !isUnlocked()) return;
     busy = true;
     try {
+      if (local) {
+        if (downloadCopy) {
+          const exported = await vaultApi('export', {});
+          const blob = new Blob([exported.encoded], { type: 'application/json' });
+          const url = URL.createObjectURL(blob),
+            link = document.createElement('a');
+          link.href = url;
+          link.download = exported.filename || 'secrets.enc.json';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          message =
+            'Copia cifrada descargada. Guarda el fichero configurado para aplicar tus cambios al runtime.';
+        } else {
+          const next: ServerVaultState = await vaultApi('save', {});
+          applyServerState(next);
+          message =
+            'Almacén unificado guardado. Genera otro runtime para aplicar cambios en los secretos del servidor.';
+        }
+        return;
+      }
       let destination = downloadCopy ? undefined : handle;
-      // The picker must run within the user's click activation, before any crypto awaits.
-      if (!local && !destination && !downloadCopy && window.showSaveFilePicker)
+      if (!destination && !downloadCopy && window.showSaveFilePicker)
         destination = await window.showSaveFilePicker({
           ...picker,
           suggestedName: filename || 'secrets.enc.json',
         });
       const result = await vault.exportEncrypted();
       const blob = new Blob([result.encoded], { type: 'application/json' });
-      if (local && !downloadCopy && backing) {
-        await saveUnifiedEncoded(result.encoded);
-        vault.markSaved(result.revision);
-        message =
-          'Almacén unificado guardado. Genera otro runtime para aplicar cambios en los secretos del servidor.';
-      } else if (destination) {
+      if (destination) {
         const writer = await destination.createWritable();
         await writer.write(blob);
         await writer.close();
@@ -411,20 +463,15 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         link.download = filename || 'secrets.enc.json';
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 30000);
-        // Downloads do not attest that the user saved/replaced the intended file.
         message =
           'Copia cifrada enviada a descargas. Confirma que se ha guardado para marcar tus cambios como guardados.';
-        if (!local)
-          show(
-            'Confirmar guardado',
-            '<p>Comprueba que la descarga cifrada ha terminado y colócala en el directorio privado que corresponda.</p>',
-            'saved',
-            'He guardado la copia cifrada',
-          );
-        if (!local) pendingDownload = result;
-        else
-          message =
-            'Copia cifrada descargada. Guarda el fichero configurado para aplicar tus cambios al runtime.';
+        show(
+          'Confirmar guardado',
+          '<p>Comprueba que la descarga cifrada ha terminado y colócala en el directorio privado que corresponda.</p>',
+          'saved',
+          'He guardado la copia cifrada',
+        );
+        pendingDownload = result;
       }
     } catch (cause) {
       if (!(cause instanceof Error && cause.name === 'AbortError'))
@@ -434,19 +481,31 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       refresh();
     }
   }
-  function lock() {
-    if (!encoded && !local) {
-      filename = '';
-      handle = undefined;
+  async function lock() {
+    if (local) {
+      busy = true;
+      try {
+        const next: ServerVaultState = await vaultApi('lock', {});
+        applyServerState(next);
+        message = 'Almacén bloqueado en el servidor.';
+      } catch (cause) {
+        message = errorText(cause);
+      } finally {
+        busy = false;
+      }
+    } else {
+      if (!encoded) {
+        filename = '';
+        handle = undefined;
+      }
+      vault.lock();
+      message = 'Fichero bloqueado.';
     }
-    vault.lock();
     collapsedBranches.clear();
-    openingPassword = '';
-    if (source === 'local') sourceChanged();
     selected = '';
     revealed = false;
+    revealedValue = '';
     query = '';
-    message = 'Fichero bloqueado.';
     pendingDownload = undefined;
     pendingDeletion = [];
     if (dialog.querySelector<HTMLFormElement>('#vault-form')?.dataset.vaultScope === scope) {
@@ -460,6 +519,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     if (entry !== undefined) {
       selected = entry;
       revealed = false;
+      revealedValue = '';
       refresh();
       return true;
     }
@@ -467,39 +527,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     if (!mode) return false;
     if (busy) return true;
     lastActivity = Date.now();
-    if (mode === 'tokens' || mode === 'revoke-token' || mode === 'copy-token') {
-      busy = true;
-      try {
-        if (mode === 'copy-token') {
-          await navigator.clipboard.writeText(
-            dialog.querySelector<HTMLTextAreaElement>('#vault-token')!.value,
-          );
-          formError('Token copiado. Trátalo como una credencial privada.');
-        } else {
-          if (mode === 'revoke-token')
-            await tokenRequest({ action: 'revoke', id: button.dataset.tokenId });
-          await showTokens();
-        }
-      } catch (cause) {
-        message = errorText(cause);
-        formError(message);
-      } finally {
-        busy = false;
-        refresh();
-      }
-      return true;
-    }
     switch (mode) {
-      case 'create-token': {
-        if (!local || !backing?.exists || !vault.unlocked || vault.dirty) break;
-        show(
-          'Crear token CLI',
-          `<p>Permite desbloquear este almacén desde el CLI sin introducir su contraseña.</p><div class="form-field"><label for="vault-token-duration">Duración del acceso</label><select id="vault-token-duration" required>${tokenDurations.map(({ hours, label }) => `<option value="${hours}">${label}</option>`).join('')}</select></div><p>El intervalo comienza al crear el token. La caducidad impide nuevos desbloqueos; no retira claves que un cliente ya haya copiado.</p>`,
-          'create-token',
-          'Crear token',
-        );
-        break;
-      }
       case 'reload-local':
         await loadConfigured(true);
         break;
@@ -520,7 +548,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         document.querySelector<HTMLInputElement>('#vault-file')!.click();
         break;
       case 'new':
-        if (local && (!backing || backing.exists)) {
+        if (local && (!serverState || serverState.exists)) {
           message =
             'El fichero ya existe. Desbloquéalo con su contraseña o bórralo manualmente y pulsa Recargar fichero para empezar de cero.';
           refresh();
@@ -529,7 +557,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         if (await warnDiscard())
           show(
             'Crear fichero cifrado',
-            `${local ? `<p>${escape(backing!.path)}</p>` : '<div class="form-field"><label for="vault-filename">Nombre del fichero</label><input id="vault-filename" value="secrets.enc.json" required maxlength="100" /></div>'}${passwordField('vault-password', 'Contraseña')}${passwordField('vault-repeat', 'Repite la contraseña')}`,
+            `${local ? `<p>${escape(serverState!.path)}</p>` : '<div class="form-field"><label for="vault-filename">Nombre del fichero</label><input id="vault-filename" value="secrets.enc.json" required maxlength="100" /></div>'}${passwordField('vault-password', 'Contraseña')}${passwordField('vault-repeat', 'Repite la contraseña')}`,
             'new',
             'Crear',
           );
@@ -544,11 +572,11 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         await save(true);
         break;
       case 'lock':
-        if (await warnDiscard()) lock();
+        if (await warnDiscard()) await lock();
         break;
       case 'close':
         if (await warnDiscard()) {
-          lock();
+          await lock();
           encoded = '';
           filename = '';
           handle = undefined;
@@ -557,11 +585,30 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         }
         break;
       case 'reveal':
-        revealed = !revealed;
+        if (revealed) {
+          revealed = false;
+          revealedValue = '';
+          refresh();
+          break;
+        }
+        if (local) {
+          busy = true;
+          try {
+            const result = await vaultApi('reveal', { name: selected });
+            revealedValue = result.value;
+            revealed = true;
+          } catch (cause) {
+            message = errorText(cause);
+          } finally {
+            busy = false;
+          }
+        } else {
+          revealed = true;
+        }
         refresh();
         break;
       case 'create-required':
-        if (!vault.unlocked || !missingRequirement(selected)) break;
+        if (!isUnlocked() || !missingRequirement(selected)) break;
         pendingRequired = selected;
         show(
           'Introducir valor del secreto',
@@ -571,7 +618,24 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         );
         break;
       case 'add':
-      case 'edit':
+      case 'edit': {
+        let initialValue = '';
+        if (mode === 'edit') {
+          if (local) {
+            busy = true;
+            try {
+              initialValue = (await vaultApi('reveal', { name: selected })).value;
+            } catch (cause) {
+              message = errorText(cause);
+              refresh();
+              break;
+            } finally {
+              busy = false;
+            }
+          } else {
+            initialValue = vault.value(selected);
+          }
+        }
         show(
           mode === 'add' ? 'Crear secreto' : 'Editar secreto',
           '<div class="form-field"><label for="vault-name">Nombre lógico</label><input id="vault-name" required maxlength="256" placeholder="servicio.nombre" autocomplete="off" /></div><div class="form-field"><label for="vault-value">Valor</label><textarea id="vault-value" required maxlength="65536" autocomplete="off" spellcheck="false"></textarea></div><button class="button quiet" type="button" data-vault-action="generate">Generar valor aleatorio</button>',
@@ -580,9 +644,10 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         );
         if (mode === 'edit') {
           dialog.querySelector<HTMLInputElement>('#vault-name')!.value = selected;
-          dialog.querySelector<HTMLTextAreaElement>('#vault-value')!.value = vault.value(selected);
+          dialog.querySelector<HTMLTextAreaElement>('#vault-value')!.value = initialValue;
         }
         break;
+      }
       case 'generate':
         dialog.querySelector<HTMLTextAreaElement>('#vault-value')!.value = Array.from(
           crypto.getRandomValues(new Uint8Array(32)),
@@ -590,8 +655,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         ).join('');
         break;
       case 'delete':
-        if (vault.unlocked && vault.names().includes(selected))
-          confirmDeletion(selected, [selected]);
+        if (isUnlocked() && entryNames().includes(selected)) confirmDeletion(selected, [selected]);
         break;
       case 'rekey':
         show(
@@ -611,7 +675,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     active: () => boolean;
   }) {
     ({ redraw, icon, escape, active } = options);
-    vault = new SecretVault((...args) => window.scrypt.scrypt(...args));
+    if (!local) vault = new SecretVault((...args) => window.scrypt.scrypt(...args));
     dialog = document.querySelector<HTMLDialogElement>('#modal')!;
     document.addEventListener('submit', async (event) => {
       const form = event.target as HTMLFormElement;
@@ -634,87 +698,98 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
         .querySelectorAll<HTMLButtonElement>('button')
         .forEach((button) => (button.disabled = true));
       try {
-        if (mode === 'create-token') {
-          if (!local || !backing?.exists || !vault.unlocked || vault.dirty || !openingPassword)
-            throw new Error('Desbloquea y guarda el almacén antes de crear un token.');
-          const hours = Number(input('vault-token-duration'));
-          if (!tokenDurations.some((duration) => duration.hours === hours))
-            throw new Error('Elige una duración válida.');
-          const expires = new Date(Math.floor(Date.now() / 1000) * 1000 + hours * 3600000);
-          const created = await tokenRequest({
-            action: 'create',
-            expiresAt: expires.toISOString(),
-            reference: backing.reference,
-            version: backing.version,
-          });
-          let token;
-          try {
-            token = await sealUnlockToken(
-              created.publicKey,
-              created.expiresAt,
-              openingPassword,
-              created.binding,
-            );
-          } catch (cause) {
-            await tokenRequest({ action: 'revoke', id: created.id });
-            throw cause;
-          }
-          show(
-            'Token CLI creado',
-            `<p>Caduca ${escape(expires.toLocaleString())}. Copia el token ahora; no se conserva en la web al cerrar.</p><div class="form-field"><label for="vault-token">Token privado</label><textarea id="vault-token" readonly autocomplete="off" spellcheck="false"></textarea></div><button class="button quiet" type="button" data-vault-action="copy-token">Copiar token</button><p>Entrégalo al CLI mediante <code>--token-stdin</code> o una variable privada. No lo pegues en el chat ni en argumentos.</p>`,
-            'token-created',
-            'Cerrar',
-          );
-          dialog.querySelector<HTMLTextAreaElement>('#vault-token')!.value = token;
-          return;
-        }
         if (mode === 'unlock') {
-          await vault.unlock(encoded, password);
-          openingPassword = password;
+          if (local) {
+            const next: ServerVaultState = await vaultApi('unlock', { password });
+            applyServerState(next);
+          } else {
+            await vault.unlock(encoded, password);
+          }
         }
         if (mode === 'new') {
-          if (local && (!backing || backing.exists))
-            throw new Error(
-              'Recarga el fichero y comprueba que ya no existe antes de crear uno nuevo.',
-            );
-          const name = local ? filename : input('vault-filename').trim();
-          if (!local && !/^[a-zA-Z0-9_.-]+\.json$/i.test(name))
-            throw new Error('Usa un nombre de fichero .json, sin carpetas.');
-          await vault.create(password);
-          openingPassword = password;
-          filename = name;
-          handle = undefined;
-          encoded = '';
+          if (local) {
+            if (!serverState || serverState.exists)
+              throw new Error(
+                'Recarga el fichero y comprueba que ya no existe antes de crear uno nuevo.',
+              );
+            const next: ServerVaultState = await vaultApi('create', { password });
+            applyServerState(next);
+          } else {
+            const name = input('vault-filename').trim();
+            if (!/^[a-zA-Z0-9_.-]+\.json$/i.test(name))
+              throw new Error('Usa un nombre de fichero .json, sin carpetas.');
+            await vault.create(password);
+            filename = name;
+            handle = undefined;
+            encoded = '';
+          }
           selected = '';
           query = '';
           revealed = false;
+          revealedValue = '';
         }
         if (mode === 'rekey') {
-          await vault.rekey(password);
-          openingPassword = password;
+          if (local) {
+            const next: ServerVaultState = await vaultApi('rekey', { password });
+            applyServerState(next);
+          } else {
+            await vault.rekey(password);
+          }
         }
         if (mode === 'add' || mode === 'edit') {
           const name = input('vault-name').trim();
-          vault.put(name, input('vault-value'), mode === 'edit' ? selected : null);
+          const value = input('vault-value');
+          if (local) {
+            const res = await vaultApi('entries', {
+              action: 'put',
+              name,
+              value,
+              ...(mode === 'edit' ? { previous: selected } : {}),
+            });
+            applyServerState(res.state);
+          } else {
+            vault.put(name, value, mode === 'edit' ? selected : null);
+          }
           selected = name;
           revealed = false;
+          revealedValue = '';
         }
         if (mode === 'create-required') {
-          if (!vault.unlocked || !missingRequirement(pendingRequired))
+          if (!isUnlocked() || !missingRequirement(pendingRequired))
             throw new Error('La entrada ha cambiado. Selecciona el secreto de nuevo.');
-          vault.put(pendingRequired, input('vault-value'), null);
+          const value = input('vault-value');
+          if (local) {
+            const res = await vaultApi('entries', {
+              action: 'put',
+              name: pendingRequired,
+              value,
+            });
+            applyServerState(res.state);
+          } else {
+            vault.put(pendingRequired, value, null);
+          }
           selected = pendingRequired;
           pendingRequired = '';
           revealed = false;
+          revealedValue = '';
         }
         if (mode === 'delete') {
-          const storedNames = new Set(vault.names());
+          const storedNames = new Set(entryNames());
           if (!pendingDeletion.length || pendingDeletion.some((name) => !storedNames.has(name)))
             throw new Error('Las entradas han cambiado. Abre de nuevo la confirmación de borrado.');
-          for (const name of pendingDeletion) vault.remove(name);
+          if (local) {
+            const res = await vaultApi('entries', {
+              action: 'remove',
+              names: pendingDeletion,
+            });
+            applyServerState(res.state);
+          } else {
+            for (const name of pendingDeletion) vault.remove(name);
+          }
           if (pendingDeletion.includes(selected)) {
             selected = '';
             revealed = false;
+            revealedValue = '';
           }
           pendingDeletion = [];
         }
@@ -724,14 +799,17 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
           pendingDownload = undefined;
         }
         if (mode === 'copy') {
-          copyEntries(pendingCopy);
+          await copyEntries(pendingCopy);
           pendingCopy = [];
+        }
+        if (mode === 'discard' && local && isDirty()) {
+          const next: ServerVaultState = await vaultApi('discard', {});
+          applyServerState(next);
         }
         message = mode === 'saved' ? 'Guardado confirmado. Puedes bloquear el fichero.' : '';
         lastActivity = Date.now();
         dialog.close();
         dialog.innerHTML = '';
-        if (source === 'local') sourceChanged();
         if (mode === 'discard') {
           pendingDiscard?.(true);
           pendingDiscard = undefined;
@@ -816,22 +894,23 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       }
     });
     window.addEventListener('beforeunload', (event) => {
-      if (vault.dirty || busy) {
+      if (isDirty() || busy) {
         event.preventDefault();
         event.returnValue = '';
       }
     });
-    window.addEventListener('pagehide', () => {
-      vault.lock();
-      collapsedBranches.clear();
-      pendingDeletion = [];
-      openingPassword = '';
-      dialog.innerHTML = '';
-    });
-    setInterval(() => {
-      if (vault.unlocked && !vault.dirty && !busy && Date.now() - lastActivity > 10 * 60 * 1000)
-        lock();
-    }, 30000);
+    if (!local) {
+      window.addEventListener('pagehide', () => {
+        vault.lock();
+        collapsedBranches.clear();
+        pendingDeletion = [];
+        dialog.innerHTML = '';
+      });
+      setInterval(() => {
+        if (vault.unlocked && !vault.dirty && !busy && Date.now() - lastActivity > 10 * 60 * 1000)
+          void lock();
+      }, 30000);
+    }
   }
   async function refreshReferences() {
     if (!local || busy) return;
@@ -841,10 +920,11 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     try {
       await refreshDeployment();
       const context = deploymentContext();
-      if (!context || context.configurationVersion !== 7)
+      if (!context || context.configurationVersion !== 8)
         throw new Error(
           'Reinicia el launcher y recarga la web para consultar las referencias de secretos.',
         );
+      csrf = context.csrf;
       const response = await fetch('/api/configuration/secrets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': context.csrf },
@@ -856,6 +936,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       if (!response.ok)
         throw new Error(metadata.error || 'No se pudieron consultar las referencias de secretos.');
       setReferences(metadata);
+      await syncServerState();
       message = 'Referencias de configuración actualizadas.';
     } catch (cause) {
       if (generation === requestGeneration) message = errorText(cause);
@@ -866,7 +947,7 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
   }
   async function loadConfigured(force = false) {
     if (!local || busy) return;
-    if (vault.dirty && (!force || !(await warnDiscard()))) {
+    if (force && isDirty() && !(await warnDiscard())) {
       await refreshReferences();
       return;
     }
@@ -877,10 +958,11 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     try {
       await refreshDeployment();
       const context = deploymentContext();
-      if (!context?.environment || context.configurationVersion !== 7)
+      if (!context?.environment || context.configurationVersion !== 8)
         throw new Error(
           'Reinicia el asistente y recarga la web para consultar el proveedor de secretos.',
         );
+      csrf = context.csrf;
       loadedEnvironment = deploymentContext()?.environment || 'dev';
       const metadataResponse = await fetch('/api/configuration/secrets', {
         method: 'POST',
@@ -896,36 +978,11 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
       setReferences(metadata);
       if (metadata.provider !== 'file' || !metadata.configured)
         throw new Error('El almacén unificado local no está disponible. Reinicia el asistente.');
-      if (!force && backing?.path === metadata.file) return;
-      vault.lock();
-      collapsedBranches.clear();
-      backing = undefined;
-      openingPassword = '';
-      encoded = filename = '';
-      const stateResponse = await fetch(endpoint + '/state', { cache: 'no-store' });
-      if (!stateResponse.ok) throw new Error('No se pudo conectar con el asistente.');
-      csrf = (await stateResponse.json()).csrf;
-      const response = await fetch(endpoint + '/secrets', {
-        cache: 'no-store',
-        headers: { 'X-CSRF-Token': csrf },
-      });
-      const result = await response.json();
+      const next: ServerVaultState = force ? await vaultApi('reload', {}) : await vaultApi('state');
       if (!currentRequest()) return;
       if (loadedEnvironment !== (deploymentContext()?.environment || 'dev'))
         throw new Error('La rama ha cambiado. Vuelve a abrir los secretos.');
-      if (!response.ok)
-        throw new Error(result.error || 'No se pudo cargar el fichero configurado.');
-      vault.lock();
-      backing = {
-        path: result.path,
-        version: result.version,
-        reference: result.reference,
-        exists: result.exists,
-      };
-      encoded = result.encoded;
-      filename = result.path.split(/[\\/]/).pop() || 'secrets.enc.json';
-      selected = query = '';
-      revealed = false;
+      applyServerState(next);
       lastActivity = Date.now();
     } catch (cause) {
       if (requestGeneration === generation) message = errorText(cause);
@@ -943,23 +1000,49 @@ function createVaultUI(source: 'general' | 'local' = 'general', targetId = '') {
     loadFile,
     copyToUnified,
     source: () => ({
-      unlocked: () => Boolean(vault?.unlocked),
-      dirty: () => Boolean(vault?.dirty),
-      names: () => vault.names(),
-      value: (name: string) => vault.value(name),
-      put: (name: string, value: string) =>
-        vault.put(name, value, vault.names().includes(name) ? name : null),
-      remove: (name: string) => vault.remove(name),
-      removeSaved,
+      unlocked: () => isUnlocked(),
+      webAuthorized: () => isWebAuthorized(),
+      dirty: () => isDirty(),
+      expiresAt: () => serverState?.expiresAt || null,
+      names: () => entryNames(),
+      reveal: async (name: string) => {
+        const result = await vaultApi('reveal', { name });
+        return result.value;
+      },
+      put: async (
+        name: string,
+        value: string,
+        options?: { previous?: string | null; overwrite?: boolean; persist?: boolean },
+      ) => {
+        const res = await vaultApi('entries', {
+          action: 'put',
+          name,
+          value,
+          ...(options?.previous ? { previous: options.previous } : {}),
+          ...(options?.overwrite ? { overwrite: 'true' } : {}),
+          ...(options?.persist ? { persist: 'true' } : {}),
+        });
+        applyServerState(res.state);
+        refresh();
+      },
+      remove: async (names: string[], options?: { persist?: boolean }) => {
+        const res = await vaultApi('entries', {
+          action: 'remove',
+          names,
+          ...(options?.persist ? { persist: 'true' } : {}),
+        });
+        applyServerState(res.state);
+        refresh();
+      },
       save: async () => {
         await save(false);
-        if (vault.dirty)
+        if (isDirty())
           throw new Error('No se pudo guardar el almacén unificado. Revisa el gestor de secretos.');
       },
-      password: () => openingPassword,
+      sync: () => syncServerState(),
       open: async () => {
         await loadConfigured();
-        if (backing?.exists && encoded && !vault.unlocked && !message) unlockDialog();
+        if (serverState?.exists && !serverState.unlocked && !message) unlockDialog();
       },
     }),
   };

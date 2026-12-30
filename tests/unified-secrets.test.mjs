@@ -20,32 +20,16 @@ const scrypt = createRequire(new URL('../utils/deploy-assistant/vault-model.mjs'
   'scrypt-js',
 ).scrypt;
 
-test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña central al servidor', async () => {
-  const previewExports = {};
-  const previewCode = await readFile(
-    new URL('../utils/deploy-assistant/configuration-preview.ts', import.meta.url),
-    'utf8',
-  );
-  runInNewContext(
-    ts.transpileModule(previewCode, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
-      .outputText,
-    { exports: previewExports, require: () => ({}) },
-  );
+test('acceso: delega perfil y SFTP al servidor sin entregar contraseñas por HTTP', async () => {
   const code = await readFile(
     new URL('../utils/deploy-assistant/deployment.ts', import.meta.url),
     'utf8',
   );
-  const values = { user: 'fixture-user', password: 'fixture:p@ss/% word' };
-  const writes = [],
-    calls = [];
+  const calls = [];
   const source = {
     unlocked: () => true,
-    names: () => Object.keys(values),
-    value: (name) => values[name],
-    password: () => 'fixture-central-master-16',
-    save: async () => {},
-    put: (...args) => writes.push(args),
-    remove() {},
+    names: () => [],
+    sync: async () => {},
   };
   const exports = {};
   runInNewContext(
@@ -56,9 +40,8 @@ test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña centr
       exports,
       URL,
       require: () => ({
-        ...previewExports,
         unifiedSource: () => source,
-        unifiedSecret: source.value,
+        onSourceChanged: () => {},
       }),
       document: { querySelector: () => null },
       fetch: async (url, options = {}) => {
@@ -68,26 +51,25 @@ test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña centr
           ok: true,
           json: async () =>
             url.endsWith('/state')
-              ? { environment: 'dev', context: 'fixture-context', csrf: 'fixture', branch: 'dev' }
-              : url.endsWith('/connection')
-                ? {
-                    connection: {
-                      provider: 'sftp_copy',
-                      sftp: {
-                        url: 'sftp://${secret.user}@example.invalid/app',
-                        password: '${secret.password}',
-                      },
-                    },
-                  }
-                : {},
+              ? {
+                  environment: 'dev',
+                  context: 'fixture-context',
+                  csrf: 'fixture',
+                  branch: 'dev',
+                  configurationVersion: 8,
+                  profiles: { local: {}, dinahosting: {}, aws: {} },
+                }
+              : { ok: true, configured: true },
         };
       },
     },
   );
   await exports.refreshDeployment();
-  await exports.updateDeploymentProfile('dinahosting', {});
-  const remote = calls.find(({ body }) => body?.destination === 'dinahosting' && body['sftp.uri']);
-  assert.equal(parseSftpUri(remote.body['sftp.uri']).password, values.password);
+  await exports.updateDeploymentProfile('dinahosting', {
+    'config.privatefile': '/app/private.yaml',
+  });
+  const remote = calls.find(({ body }) => body?.destination === 'dinahosting');
+  assert.equal(remote.body['sftp.uri'], undefined);
   assert.equal(remote.body['secrets.password'], undefined);
   await exports.updateDeploymentProfile('local', {});
   const local = calls.find(({ body }) => body?.destination === 'local');
@@ -95,11 +77,6 @@ test('acceso: resuelve SFTP desde el unificado sin entregar la contraseña centr
   assert.equal(
     calls.some(({ url }) => url === '/api/deployment/runtime-key'),
     false,
-  );
-  assert.equal(
-    writes.length,
-    0,
-    'La contraseña de apertura central nunca se guarda dentro del almacén',
   );
 });
 
@@ -173,34 +150,25 @@ test('snapshot: conserva referencias, declara la demo y excluye secretos de publ
 });
 
 for (const destination of ['dinahosting', 'local'])
-  test(`exportación ${destination}: subconjunto cifrado y contraseña distinta cada vez`, async () => {
+  test(`exportación ${destination}: prepara y activa runtime en servidor sin transmitir contraseñas`, async () => {
     const code = await readFile(
       new URL('../utils/deploy-assistant/runtime-export.ts', import.meta.url),
       'utf8',
     );
-    const values = { needed: 'fixture-runtime-private', unused: 'fixture-do-not-publish' };
     const requests = [];
     let generation = 0;
     let unlocked = true;
-    let requestedNames = ['needed'];
-    let failedOperation = '';
+    let synced = 0;
+    let failedOperation = false;
     let accessMissing = false,
       keepMissing = false,
       reapplies = 0,
       applyError = '';
-    let saved = 0;
     const source = {
       unlocked: () => unlocked,
       dirty: () => false,
-      value: (name) => {
-        if (!(name in values)) throw Error('missing');
-        return values[name];
-      },
-      put: (name, value) => {
-        values[name] = value;
-      },
-      save: async () => {
-        saved++;
+      sync: async () => {
+        synced++;
       },
     };
     const exports = {};
@@ -210,13 +178,8 @@ for (const destination of ['dinahosting', 'local'])
       }).outputText,
       {
         exports,
-        crypto,
-        Uint8Array,
-        window: { scrypt: { scrypt } },
         require: () => ({
-          SecretVault,
           unifiedSource: () => source,
-          unifiedSecret: source.value,
           reapplyDeployment: async (selected) => {
             assert.equal(selected, 'dinahosting');
             reapplies++;
@@ -227,13 +190,13 @@ for (const destination of ['dinahosting', 'local'])
             context: 'fixture',
             csrf: 'fixture',
             environment: 'dev',
-            configurationVersion: 7,
+            configurationVersion: 8,
           }),
         }),
         fetch: async (url, options) => {
           const body = JSON.parse(options.body);
           requests.push({ url, body });
-          if (accessMissing && url.endsWith('runtime-template'))
+          if (accessMissing && url.endsWith('runtime-prepare'))
             return {
               ok: false,
               status: 409,
@@ -242,7 +205,7 @@ for (const destination of ['dinahosting', 'local'])
                 code: 'SFTP_ACCESS_NOT_APPLIED',
               }),
             };
-          if (failedOperation && url.endsWith(failedOperation))
+          if (failedOperation)
             return {
               ok: false,
               status: 500,
@@ -251,46 +214,35 @@ for (const destination of ['dinahosting', 'local'])
           return {
             ok: true,
             json: async () =>
-              url.endsWith('runtime-template')
+              url.endsWith('runtime-prepare')
                 ? {
                     generation: 'fixture-' + ++generation,
-                    environment: 'dev',
-                    names: requestedNames,
+                    runtimeFile: '/fixture/runtime.yaml',
+                    keyEnv: 'FIXTURE_KEY',
+                    count: 1,
+                    passwordName: `launcher.runtime.${destination}.dev.fixture-${generation}.password`,
                   }
-                : { runtimeFile: '/fixture/runtime.yaml', keyEnv: 'FIXTURE_KEY', count: 1 },
+                : { ok: true },
           };
         },
       },
     );
     const first = await exports.prepareRuntime(destination);
     const second = await exports.prepareRuntime(destination);
-    const uploads = requests.filter((request) => request.url.endsWith('runtime-stage'));
-    assert.deepEqual(decryptSecrets(uploads[0].body.encoded, values[first.passwordName]), {
-      needed: values.needed,
-    });
-    assert.deepEqual(decryptSecrets(uploads[1].body.encoded, values[second.passwordName]), {
-      needed: values.needed,
-    });
-    assert.notEqual(values[first.passwordName], values[second.passwordName]);
-    assert.doesNotMatch(JSON.stringify(requests), /fixture-runtime-private|fixture-do-not-publish/);
-    if (destination === 'dinahosting') {
-      assert.ok(!JSON.stringify(requests).includes(values[first.passwordName]));
-    } else {
-      assert.equal(uploads[0].body.password, values[first.passwordName]);
+    assert.notEqual(first.passwordName, second.passwordName);
+    assert.equal(synced, 2);
+    assert.equal(
+      requests.some((request) => request.body && 'password' in request.body),
+      false,
+    );
+    if (destination === 'local') {
       await exports.activateLocalRuntime({
         generation: 'fixture-1',
         keyReady: false,
         passwordName: first.passwordName,
       });
-      assert.equal(requests.at(-1).url, '/api/configuration/runtime-key');
-      assert.equal(requests.at(-1).body.password, values[first.passwordName]);
-      const length = requests.length;
-      await exports.activateLocalRuntime({
-        generation: 'fixture-1',
-        keyReady: true,
-        passwordName: first.passwordName,
-      });
-      assert.equal(requests.length, length + 1);
+      assert.equal(requests.at(-1).url, '/api/configuration/runtime-activate');
+      assert.equal(requests.at(-1).body.reference, 'fixture-1');
       unlocked = false;
       await assert.rejects(
         exports.activateLocalRuntime({
@@ -300,35 +252,13 @@ for (const destination of ['dinahosting', 'local'])
         }),
         /Desbloquea/,
       );
-      assert.equal(requests.length, length + 1);
       await assert.rejects(exports.prepareRuntime(destination), /Desbloquea/);
       unlocked = true;
     }
-    delete values.needed;
-    values.empty = '';
-    requestedNames = ['needed', 'missing.extra', 'empty'];
-    const previousNames = Object.keys(values);
-    await assert.rejects(
-      exports.prepareRuntime(destination),
-      /Faltan secretos o no tienen valor: needed, missing.extra, empty/,
-    );
-    assert.deepEqual(Object.keys(values), previousNames);
-    assert.equal(saved, 2);
-    assert.equal(requests.filter((request) => request.url.endsWith('runtime-stage')).length, 2);
-    values.needed = 'fixture-runtime-private';
-    requestedNames = ['needed'];
-    failedOperation = 'runtime-template';
-    await assert.rejects(
-      exports.prepareRuntime(destination),
-      /Preparar la configuración del runtime \(HTTP 500\)/,
-    );
-    failedOperation = 'runtime-stage';
-    await assert.rejects(
-      exports.prepareRuntime(destination),
-      /Preparar el sobre cifrado del runtime \(HTTP 500\)/,
-    );
+    failedOperation = true;
+    await assert.rejects(exports.prepareRuntime(destination), /Preparar el runtime \(HTTP 500\)/);
     assert.equal(reapplies, 0, 'Otros errores no reaplican ni reintentan el acceso');
-    failedOperation = '';
+    failedOperation = false;
     accessMissing = true;
     if (destination === 'dinahosting') {
       const start = requests.length;
@@ -336,27 +266,16 @@ for (const destination of ['dinahosting', 'local'])
       assert.equal(reapplies, 1);
       assert.deepEqual(
         requests.slice(start).map((request) => request.url),
-        [
-          '/api/configuration/runtime-template',
-          '/api/configuration/runtime-template',
-          '/api/configuration/runtime-stage',
-        ],
+        ['/api/configuration/runtime-prepare', '/api/configuration/runtime-prepare'],
       );
       accessMissing = true;
       keepMissing = true;
-      const beforeFailure = requests.length,
-        savesBeforeFailure = saved;
+      const beforeFailure = requests.length;
       await assert.rejects(exports.prepareRuntime(destination), /Acceso SFTP sin aplicar/);
       assert.equal(reapplies, 2, 'Solo un intento de recuperación por generación');
       assert.equal(requests.length, beforeFailure + 2);
-      assert.equal(
-        saved,
-        savesBeforeFailure,
-        'No crea ni guarda una contraseña si no consigue preparar la configuración',
-      );
       applyError = 'fixture-secret-missing';
       await assert.rejects(exports.prepareRuntime(destination), /fixture-secret-missing/);
-      assert.equal(saved, savesBeforeFailure);
     } else {
       await assert.rejects(exports.prepareRuntime(destination), /Acceso SFTP sin aplicar/);
       assert.equal(reapplies, 0, 'Local nunca aplica un acceso SFTP');

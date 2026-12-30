@@ -84,7 +84,11 @@ export const createProductBackend: ProductBackend = ({ routes, documents }) => {
 };
 ```
 
-Las rutas son relativas a `/product`. `access` es obligatorio: `session`, `apiKey`, `sessionOrApiKey` o `public` (solo GET). Las aplicaciones exigen declarar `apiKeyScopes`; la plantilla valida la credencial y el producto autoriza sus recursos. En escrituras de sesión se aplica Origin/CSRF. `input` declara el esquema JSON y `output` el de la respuesta 200; se validan y documentan en OpenAPI. No registres un router raíz ni sustituyas esos controles.
+Las rutas son relativas a `/product`. `access` es obligatorio: `session`, `apiKey`, `sessionOrApiKey` o `public`. Las escrituras con `access: 'public'` no requieren sesión ni CSRF, pero validan el `Origin` permitido cuando la petición incluye cabecera `Origin` de navegador. Las aplicaciones exigen declarar `apiKeyScopes`; la plantilla valida la credencial y el producto autoriza sus recursos. En escrituras de sesión se aplica Origin/CSRF. `input` declara el esquema JSON y `output` el de la respuesta 200; se validan y documentan en OpenAPI. No registres un router raíz ni sustituyas esos controles.
+
+El cuerpo JSON tiene un límite predeterminado de 64 KiB. Las rutas que reciben
+cargas mayores pueden declarar `maxBodySize` en bytes, hasta 32 MiB; el límite
+se aplica solo a esa ruta. Mantén el valor lo bastante bajo para el uso previsto.
 
 ### Política de contenido del producto
 
@@ -151,6 +155,14 @@ Elige los destinos que usará el fork mediante `destinations.<destino>.enable` e
 `npm run check:boundaries` rechaza imports del producto hacia archivos internos, imports de servidor desde frontend y modificaciones del núcleo respecto a la revisión incorporada. El código del producto es código de confianza; esta comprobación no es un sandbox.
 
 ## Actualizar web-template
+
+Para auditar rápidamente qué ficheros de núcleo o infraestructura difieren entre `web-template` y un fork (o entre dos forks) sin acceder a `product/`, artefactos generados ni secretos, usa [template-diff](../utils/template-diff/README.md):
+
+```sh
+npm --silent run template:diff -- /ruta/a/web-template /ruta/a/fork --json
+# Con patch unificado en áreas concretas:
+npm --silent run template:diff -- /ruta/a/web-template /ruta/a/fork --only utils,tests --patch
+```
 
 1. Guarda el trabajo en commits y conserva el artefacto anterior y las copias privadas de datos del destino. Mantén `origin` apuntando al fork y añade una vez `upstream` con la URL del repositorio original.
 2. Trae cambios y crea una rama auxiliar. Sustituye los marcadores por las revisiones completas de plantilla que vas a comparar/incorporar:

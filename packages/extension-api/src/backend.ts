@@ -108,6 +108,7 @@ export interface SecretReader {
 export type Principal = {
   issuer: string;
   subject: string;
+  email?: string;
   ownerKey: string;
   authenticatedAt?: number;
 };
@@ -128,6 +129,7 @@ export type RouteSpec<I extends z.ZodType = z.ZodType, O extends z.ZodType = z.Z
   path: string;
   access: 'public' | 'session' | 'apiKey' | 'sessionOrApiKey';
   apiKeyScopes?: string[];
+  maxBodySize?: number;
   input?: I;
   output: O;
   description: string;

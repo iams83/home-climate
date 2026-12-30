@@ -552,13 +552,12 @@ test('UI AWS: planes incrementales, comprobaciones reales, omisiones y pasos pen
   assert.deepEqual(
     pipelineRequests.slice(3).map(({ step, operation }) => [step, operation]),
     [
-      ['runtime', 'inspect'],
-      ['runtime', 'sync'],
+      ['runtime', undefined],
       ['build', undefined],
       ['publish', undefined],
     ],
   );
-  assert.deepEqual(pipelineRequests[4].values, { [runtimeName]: '-' });
+  assert.equal(pipelineRequests[3].values, undefined);
   assert.match(app.innerHTML, /Reintentar Publish/);
   await click({ action: 'retry-aws-publish' });
   assert.equal(pipelineRequests.at(-1).operation, 'retry');
@@ -624,12 +623,36 @@ test('UI AWS: permite seleccionar el perfil CLI sin pedir credenciales', async (
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const exports = {};
+  const profiles = { local: {}, dinahosting: {}, aws: {} };
   runInNewContext(outputText, {
     exports,
     require: () => ({
-      unifiedSource: () => ({ unlocked: () => false }),
+      unifiedSource: () => ({ unlocked: () => false, sync: async () => {} }),
+      onSourceChanged: () => {},
     }),
+    document: { querySelector: () => null },
+    fetch: async (url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : {};
+      if (url.endsWith('/state'))
+        return {
+          ok: true,
+          json: async () => ({
+            branch: 'dev',
+            environment: 'dev',
+            context: 'fixture-dev',
+            csrf: 'fixture-csrf',
+            configurationVersion: 8,
+            profiles,
+          }),
+        };
+      if (url.endsWith('/profile')) {
+        profiles[body.destination] = { 'credentials.profile': body['credentials.profile'] };
+        return { ok: true, json: async () => ({ ok: true, profile: profiles[body.destination] }) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
   });
+  await exports.refreshDeployment();
   let html = exports.renderDeploymentConfiguration('aws');
   assert.match(html, /name="credentials.profile"[^>]*value="default"/);
   assert.ok(!html.includes('Configura el acceso SFTP'));

@@ -79,18 +79,6 @@ const definitions = {
     ],
     command: 'Navegador · configuración efectiva y subconjunto cifrado',
   },
-  hosting: {
-    title: 'Preparar el hosting y las copias',
-    description:
-      'Confirma Node compatible y Passenger, HTTPS, base propia, InnoDB, OAuth, rutas y variables privadas. En actualizaciones conserva una copia completa del paquete anterior y de los datos antes de continuar.',
-    checks: [
-      'Node y Passenger verificados en el panel',
-      'Base/secretos/rutas privados preparados',
-      'Copias y recuperación preparadas',
-    ],
-    command: 'Panel Dinahosting · docs/deployment/dinahosting.md',
-    manual: true,
-  },
   connect: {
     title: 'Comprobar conexión SFTP',
     description:
@@ -108,15 +96,19 @@ const definitions = {
   maintenance: {
     title: 'Activar mantenimiento',
     description:
-      'Revisa el plan de archivos, conserva copias recuperables, y después detén Passenger o activa mantenimiento desde el panel. Esta confirmación autoriza eliminar los extras enumerados después de verificar la subida.',
-    checks: ['Copias recuperables preparadas', 'Sitio detenido o en mantenimiento; limpieza posterior autorizada'],
-    command: 'Panel → detener aplicación / mantenimiento',
+      'Antes de detener el sitio, confirma Node compatible y Passenger, HTTPS, base propia con InnoDB, OAuth, rutas y variables privadas. Prepara copias recuperables del paquete, la base de datos, los ficheros de usuario y las generaciones anteriores. Después detén Passenger o activa mantenimiento desde el panel. La publicación del paquete no es atómica; mantén el sitio detenido si hay errores hasta completar o recuperar la versión anterior.',
+    checks: [
+      'Node, Passenger, HTTPS, base, OAuth y rutas verificados',
+      'Variables privadas preparadas; copias de paquete, base y datos conservadas',
+      'Sitio detenido o en mantenimiento; plan de archivos revisado y subida/limpieza autorizadas',
+    ],
+    command: 'Panel Dinahosting · comprobar hosting y copias · detener aplicación / mantenimiento',
     manual: true,
   },
   upload: {
     title: 'Subir el paquete por SFTP',
     description:
-      'Envía y verifica primero los archivos nuevos o modificados de release/node. Después vuelve a comprobar y elimina los ficheros/enlaces públicos extra autorizados en Activar mantenimiento. Finalmente publica el runtime y su sobre cifrado en la generación preparada.',
+      'Envía y verifica primero los archivos nuevos o modificados de release/node autorizados en Activar mantenimiento. Después vuelve a comprobar y elimina los ficheros/enlaces públicos extra autorizados. Finalmente publica el runtime y su sobre cifrado en la generación preparada.',
     checks: ['Mantenimiento y limpieza autorizados', 'Plan vigente', 'Paquete copiado y verificado', 'Extras eliminados y verificados'],
     command: 'SFTP · put y SHA-256 · revalidar extras · delete y verificar',
   },
@@ -253,7 +245,6 @@ const plans = {
     'build',
     'config',
     'runtime',
-    'hosting',
     'connect',
     'compare',
     'maintenance',
@@ -269,7 +260,6 @@ const plans = {
     'build',
     'config',
     'runtime',
-    'hosting',
     'connect',
     'compare',
     'maintenance',
@@ -515,7 +505,14 @@ export function createDinahostingController({
     log(
       `Preparados en memoria: ${body.runtimeFile} y ${body.secretFile}. Contraseña de generación guardada cifrada en el almacén por el navegador; archivos remotos pendientes de subida.`,
     );
-    for (const id of ['runtime', 'upload', 'passenger', 'restart', 'smoke', 'accept'])
+    for (const id of [
+      'runtime',
+      'upload',
+      'passenger',
+      'restart',
+      'smoke',
+      'accept',
+    ])
       completed.delete(id);
   }
   async function killChild() {
@@ -848,6 +845,17 @@ export function createDinahostingController({
     if (definitions[id]?.manual) {
       if (body.confirmation !== 'confirmed')
         throw new LocalError('Revisa las tareas manuales y confirma antes de continuar.');
+      if (id === 'maintenance') {
+        if (
+          !comparison ||
+          comparison.digest !== current.digest ||
+          !completed.has('compare') ||
+          completed.get('compare')?.skipped ||
+          (body.plan !== undefined && comparison.id !== body.plan)
+        )
+          throw new LocalError('Compara el paquete antes de confirmar mantenimiento y subida.');
+        comparison.authorized = true;
+      }
       if (id === 'restart' && branchManaged && !target().runtime?.uploaded)
         throw new LocalError(
           'Publica la configuración y el sobre del runtime antes de activar Passenger.',
@@ -949,13 +957,13 @@ export function createDinahostingController({
       if (target().runtime) await verifyRuntime?.(target().runtime.generation);
       if (
         !comparison ||
-        comparison.id !== body.plan ||
+        !comparison.authorized ||
+        (body.plan !== undefined && comparison.id !== body.plan) ||
         comparison.digest !== current.digest ||
         !completed.has('compare') ||
         completed.get('compare')?.skipped ||
         !completed.has('maintenance') ||
-        completed.get('maintenance')?.skipped ||
-        body.confirmation !== 'confirmed'
+        completed.get('maintenance')?.skipped
       )
         throw new LocalError('Confirma mantenimiento y revisa el plan de subida vigente.');
       const reviewed = comparison.entries;
@@ -1217,7 +1225,12 @@ export function createDinahostingController({
           }
         : null,
       comparison: comparison
-        ? { id: comparison.id, entries: comparison.entries.map(({ previous, ...entry }) => entry) }
+        ? {
+            id: comparison.id,
+            entries: comparison.entries.map(
+              ({ previous, modified, mode, uid, gid, ...entry }) => entry,
+            ),
+          }
         : null,
       removal: removal
         ? {

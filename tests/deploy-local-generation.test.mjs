@@ -87,9 +87,14 @@ async function fixture(t) {
     }
   `,
   );
+  const masterValues = {
+    unused: 'fixture-central-only',
+    'local.demo.signingKey': 'fixture:local.demo.signingKey',
+    'local.google.clientSecret': 'fixture:local.google.clientSecret',
+  };
   await writeFile(
     resolve(root, '.local/local/secrets.enc.json'),
-    encryptSecrets({ unused: 'fixture-central-only' }, masterPassword),
+    encryptSecrets(masterValues, masterPassword),
   );
   const state = {
     branch: 'feature',
@@ -178,28 +183,44 @@ async function fixture(t) {
       }
       assert.fail('runtime job timed out');
     };
-    return { close, configuration, snapshot, run, post };
+    const unlock = async () => {
+      const res = await post('/api/vault/unlock', { password: masterPassword });
+      assert.equal(res.status, 200, await res.clone().text());
+      return res;
+    };
+    const lock = async () => {
+      const res = await post('/api/vault/lock', {});
+      assert.equal(res.status, 200, await res.clone().text());
+      return res;
+    };
+    return { close, configuration, snapshot, run, post, unlock, lock };
   };
   return { root, state, commands, destination, port, open };
 }
-async function stage(api, mode) {
-  const templateResponse = await api.configuration('runtime-template', mode ? { mode } : {});
-  assert.equal(templateResponse.status, 200);
-  const template = await templateResponse.json();
-  const values = Object.fromEntries(template.names.map((name) => [name, 'fixture:' + name]));
-  const encoded = encryptSecrets(values, password);
-  const response = await api.configuration('runtime-stage', {
-    reference: template.generation,
-    encoded,
-    password,
-  });
-  assert.equal(response.status, 200, await response.text());
-  return { template, values, encoded };
+async function stage(api) {
+  const response = await api.configuration('runtime-prepare');
+  assert.equal(response.status, 200, await response.clone().text());
+  const prepared = await response.json();
+  const snapshot = await api.snapshot();
+  return {
+    template: {
+      generation: prepared.generation,
+      runtimeFile: prepared.runtimeFile,
+      secretFile: snapshot.runtimeGeneration.secretFile,
+      passwordName: prepared.passwordName,
+      count: prepared.count,
+    },
+    values: {
+      'local.demo.signingKey': 'fixture:local.demo.signingKey',
+      'local.google.clientSecret': 'fixture:local.google.clientSecret',
+    },
+  };
 }
 
 test('Local: instalación genera archivos, arranca con su subconjunto y reutiliza la generación al reiniciar', async (t) => {
   const f = await fixture(t),
     api = await f.open();
+  await api.unlock();
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await api.run(step);
   assert.deepEqual(
     (await api.snapshot()).steps.map((step) => step.id),
@@ -217,7 +238,13 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
   );
   assert.equal((await api.snapshot()).preparation.status, 'pending');
   const { template, values } = await stage(api);
-  assert.deepEqual(template.names, ['local.demo.signingKey', 'local.google.clientSecret']);
+  assert.equal(template.count, 2);
+  const masterContents = decryptSecrets(
+    await readFile(resolve(f.root, '.local/local/secrets.enc.json'), 'utf8'),
+    masterPassword,
+  );
+  const genPassword = masterContents[template.passwordName];
+  assert.equal(typeof genPassword, 'string');
   await api.run('runtime');
   assert.equal((await api.snapshot()).preparation.status, 'armed');
   const directStart = await api.post('/api/local/run', { step: 'start' });
@@ -247,10 +274,18 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
   assert.equal(preview.value.deployment.id, template.generation);
   assert.equal(preview.value.services.secrets.file, template.secretFile);
   assert.doesNotMatch(yaml, /fixture:|infrastructure:/);
-  assert.deepEqual(decryptSecrets(await readFile(template.secretFile, 'utf8'), password), values);
-  assert.match((await api.run('start', {}, true, 'failed')).job.error, /Desbloquea/);
+  assert.deepEqual(
+    decryptSecrets(await readFile(template.secretFile, 'utf8'), genPassword),
+    values,
+  );
+  // Locked vault blocks starting.
+  await api.lock();
+  const lockedStart = await api.post('/api/local/control', { action: 'start' });
+  assert.equal(lockedStart.status, 409);
+  assert.equal((await lockedStart.json()).code, 'VAULT_LOCKED');
+  await api.unlock();
   assert.equal(
-    (await api.configuration('runtime-key', { reference: template.generation, password })).status,
+    (await api.configuration('runtime-activate', { reference: template.generation })).status,
     200,
   );
   await api.run('start', {}, true);
@@ -262,21 +297,16 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
   assert.equal(server.runtimeFile, template.runtimeFile);
   assert.equal(server.secretFile, template.secretFile);
   assert.equal(server.value, values['local.demo.signingKey']);
-  assert.equal((await api.configuration('runtime-template')).status, 409);
+  assert.equal((await api.configuration('runtime-prepare')).status, 409);
   await api.run('stop', {}, true);
-  assert.match((await api.run('start', {}, true, 'failed')).job.error, /Desbloquea/);
-  assert.equal(
-    (await api.configuration('runtime-key', { reference: template.generation, password })).status,
-    200,
-  );
   await api.run('start', {}, true);
   assert.equal((await api.snapshot()).runtimeGeneration.generation, template.generation);
   await api.run('stop', {}, true);
   const snapshot = JSON.stringify(await api.snapshot());
-  assert.ok(!snapshot.includes(password) && !snapshot.includes(masterPassword));
-  assert.ok(!JSON.stringify(f.commands).includes(password));
+  assert.ok(!snapshot.includes(genPassword) && !snapshot.includes(masterPassword));
+  assert.ok(!JSON.stringify(f.commands).includes(genPassword));
   const pointer = await readFile(resolve(f.root, '.local/dev/local/current-runtime.json'), 'utf8');
-  assert.ok(!pointer.includes(password) && !pointer.includes(masterPassword));
+  assert.ok(!pointer.includes(genPassword) && !pointer.includes(masterPassword));
   const next = await stage(api);
   assert.notEqual(next.template.generation, template.generation);
   assert.equal(await readFile(template.runtimeFile, 'utf8'), yaml);
@@ -285,6 +315,7 @@ test('Local: instalación genera archivos, arranca con su subconjunto y reutiliz
 test('Local: recupera la selección después de reiniciar el launcher y exige su clave y configuración vigente', async (t) => {
   const f = await fixture(t),
     api = await f.open();
+  await api.unlock();
   const { template } = await stage(api);
   await api.close();
   const pointerPath = resolve(f.root, '.local/dev/local/current-runtime.json');
@@ -304,13 +335,15 @@ test('Local: recupera la selección después de reiniciar el launcher y exige su
   const selected = (await recovered.snapshot()).runtimeGeneration;
   assert.equal(selected.generation, template.generation);
   assert.equal(selected.keyReady, false);
-  assert.match(
-    (await recovered.run('start', { force: 'true' }, true, 'failed')).job.error,
-    /almacén unificado/,
-  );
+  const blockedStart = await recovered.post('/api/local/control', {
+    action: 'start',
+    force: 'true',
+  });
+  assert.equal(blockedStart.status, 409);
+  assert.equal((await blockedStart.json()).code, 'VAULT_LOCKED');
+  await recovered.unlock();
   assert.equal(
-    (await recovered.configuration('runtime-key', { reference: template.generation, password }))
-      .status,
+    (await recovered.configuration('runtime-activate', { reference: template.generation })).status,
     200,
   );
   await recovered.run('start', { force: 'true' }, true);
@@ -319,14 +352,14 @@ test('Local: recupera la selección después de reiniciar el launcher y exige su
     resolve(f.root, 'config/destinations/local.yaml'),
     f.destination.replace('PUBLIC_FIXTURE_CLIENT', 'OTHER_PUBLIC_CLIENT'),
   );
-  await recovered.configuration('runtime-key', { reference: template.generation, password });
+  await recovered.configuration('runtime-activate', { reference: template.generation });
   assert.match(
     (await recovered.run('start', { force: 'true' }, true, 'failed')).job.error,
     /configuración o el contexto cambió/,
   );
   await writeFile(resolve(f.root, 'config/destinations/local.yaml'), f.destination);
   await writeFile(template.secretFile, 'fixture-tampered-envelope');
-  await recovered.configuration('runtime-key', { reference: template.generation, password });
+  await recovered.configuration('runtime-activate', { reference: template.generation });
   assert.match(
     (await recovered.run('start', { force: 'true' }, true, 'failed')).job.error,
     /ficheros de la generación cambiaron/,
@@ -336,25 +369,25 @@ test('Local: recupera la selección después de reiniciar el launcher y exige su
 test('Local: rechaza descriptores desconocidos y exige conservar el almacén unificado para arrancar', async (t) => {
   const f = await fixture(t),
     api = await f.open();
+  await api.unlock();
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await api.run(step);
   assert.equal(
     (await api.post('/api/local/run', { step: 'private', confirmation: 'prepared' })).status,
     400,
   );
-  assert.equal((await api.configuration('runtime-template', { mode: 'public' })).status, 400);
+  assert.equal((await api.configuration('runtime-prepare', { mode: 'public' })).status, 400);
   const { template } = await stage(api);
   const pointerPath = resolve(f.root, '.local/dev/local/current-runtime.json');
   const metadata = JSON.parse(await readFile(pointerPath, 'utf8'));
   await writeFile(pointerPath, JSON.stringify({ ...metadata, publicOnly: true }));
   const oldPublic = await f.open();
-  const rejected = await oldPublic.configuration('runtime-key', {
+  await oldPublic.unlock();
+  const rejected = await oldPublic.configuration('runtime-activate', {
     reference: template.generation,
-    password,
   });
   assert.equal(rejected.status, 409);
-  assert.match((await rejected.json()).error, /descriptor del runtime local es inválido/);
   await writeFile(pointerPath, JSON.stringify(metadata));
-  await api.configuration('runtime-key', { reference: template.generation, password });
+  await api.configuration('runtime-activate', { reference: template.generation });
   await rm(resolve(f.root, '.local/local/secrets.enc.json'));
   assert.match(
     (await api.run('start', { force: 'true' }, true, 'failed')).job.error,
@@ -366,6 +399,7 @@ test('Local: rechaza descriptores desconocidos y exige conservar el almacén uni
 test('Local: bloquea variables sin resolver y referencias incompletas antes de generar archivos', async (t) => {
   const f = await fixture(t),
     api = await f.open();
+  await api.unlock();
   for (const [value, expected] of [
     ['${resources.auth.clientId}', /Referencia sin resolver: resources.auth.clientId/],
     ['${secret.unfinished', /Referencia sin resolver o incompleta en services.auth.clientId/],
@@ -374,7 +408,7 @@ test('Local: bloquea variables sin resolver y referencias incompletas antes de g
       resolve(f.root, 'config/destinations/local.yaml'),
       f.destination.replace('PUBLIC_FIXTURE_CLIENT', value),
     );
-    const response = await api.configuration('runtime-template');
+    const response = await api.configuration('runtime-prepare');
     assert.equal(response.status, 409);
     assert.match((await response.json()).error, expected);
     await assert.rejects(

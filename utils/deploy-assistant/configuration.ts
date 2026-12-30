@@ -4,8 +4,6 @@ import {
   updateDeploymentProfile,
   refreshDeployment,
 } from './deployment.js';
-import { unifiedSecret } from './secret-source.js';
-import { resolvePreviewSecrets, stringify } from './configuration-preview.js';
 
 type Destination = 'local' | 'dinahosting' | 'aws';
 type Source = {
@@ -27,6 +25,9 @@ type Result = {
   yaml: string;
   sourceYaml?: string;
   sourceOrigins?: Record<string, string>;
+  resolvedYaml?: string;
+  resolvedCount?: number;
+  secretErrors?: string[];
   origins: Record<string, string>;
   errors: string[];
   tentative?: boolean;
@@ -80,7 +81,7 @@ export function invalidateConfiguration() {
 }
 async function api(editor: Editor, action: string, body: Record<string, string> = {}) {
   const context = deploymentContext();
-  if (context?.configurationVersion !== 7)
+  if (context?.configurationVersion !== 8)
     throw new Error(
       'El servidor del launcher sigue usando una versión anterior. Reinícialo y recarga la web para cargar las capas de los tres destinos.',
     );
@@ -152,21 +153,20 @@ async function load(editor: Editor) {
   }
 }
 function resultHTML(editor: Editor) {
-  const secrets =
-    editor.resolution === 'secrets' && editor.result.value !== undefined
-      ? resolvePreviewSecrets(editor.result.value, unifiedSecret)
-      : null;
-  const errors = [...editor.result.errors, ...(secrets?.errors || [])];
-  const valid = editor.result.valid && !secrets?.errors.length;
+  const secrets = editor.resolution === 'secrets';
+  const secretErrors = secrets ? editor.result.secretErrors || [] : [];
+  const resolvedCount = secrets ? editor.result.resolvedCount || 0 : 0;
+  const errors = [...editor.result.errors, ...secretErrors];
+  const valid = editor.result.valid && !secretErrors.length;
   const yaml =
     editor.resolution === 'source'
       ? editor.result.sourceYaml || ''
-      : secrets
-        ? stringify(secrets.value)
+      : secrets && editor.result.resolvedYaml !== undefined
+        ? editor.result.resolvedYaml
         : editor.result.yaml;
   const fieldOrigins =
     editor.resolution === 'source' ? editor.result.sourceOrigins || {} : editor.result.origins;
-  return `<div class="panel-heading"><span>Resultado efectivo · solo lectura</span><span class="badge ${valid && !editor.result.partial && !editor.validating ? 'accent' : ''}">${editor.validating ? 'VALIDANDO…' : valid ? (editor.result.partial ? 'VISTA PARCIAL' : editor.result.tentative ? 'VÁLIDO · TENTATIVO' : 'VÁLIDO') : 'POR CORREGIR'}</span></div><fieldset class="result-options"><legend>Opciones de la vista previa</legend><label><input type="checkbox" data-preview-option="includeMount" ${editor.includeMount ? 'checked' : ''} ${editor.loading || editor.saving ? 'disabled' : ''} /> Incluir montaje</label><label>Resolución <select data-preview-option="resolution" ${editor.loading || editor.saving ? 'disabled' : ''}><option value="source" ${editor.resolution === 'source' ? 'selected' : ''}>Fuente</option><option value="variables" ${editor.resolution === 'variables' ? 'selected' : ''}>Resolver variables</option><option value="secrets" ${editor.resolution === 'secrets' ? 'selected' : ''}>Resolver secretos</option></select></label></fieldset>${secrets ? `<p class="notice" role="status">${secrets.resolved ? `${secrets.resolved} referencias resueltas. Los valores se muestran en esta vista previa.` : 'No se han resuelto referencias a secretos.'}</p>` : ''}${editor.result.tentative ? '<p class="notice">Sin catálogo AWS seleccionado: los identificadores de recursos son tentativos, solo para esta vista previa. No se guardan ni acreditan recursos existentes.</p>' : ''}${errors.map((error) => `<p class="notice production" role="alert">${escape(error)}</p>`).join('')}<textarea class="yaml-editor yaml-result" aria-label="Resultado efectivo YAML" readonly spellcheck="false">${escape(yaml)}</textarea>${editor.result.tentativeCatalog ? `<details><summary>Catálogo tentativo utilizado · solo lectura</summary><pre>${escape(editor.result.tentativeCatalog)}</pre></details>` : ''}<details class="yaml-origins"><summary>Origen de los campos</summary><table class="history-table"><thead><tr><th>Campo</th><th>Capa que prevalece</th></tr></thead><tbody>${Object.entries(
+  return `<div class="panel-heading"><span>Resultado efectivo · solo lectura</span><span class="badge ${valid && !editor.result.partial && !editor.validating ? 'accent' : ''}">${editor.validating ? 'VALIDANDO…' : valid ? (editor.result.partial ? 'VISTA PARCIAL' : editor.result.tentative ? 'VÁLIDO · TENTATIVO' : 'VÁLIDO') : 'POR CORREGIR'}</span></div><fieldset class="result-options"><legend>Opciones de la vista previa</legend><label><input type="checkbox" data-preview-option="includeMount" ${editor.includeMount ? 'checked' : ''} ${editor.loading || editor.saving ? 'disabled' : ''} /> Incluir montaje</label><label>Resolución <select data-preview-option="resolution" ${editor.loading || editor.saving ? 'disabled' : ''}><option value="source" ${editor.resolution === 'source' ? 'selected' : ''}>Fuente</option><option value="variables" ${editor.resolution === 'variables' ? 'selected' : ''}>Resolver variables</option><option value="secrets" ${editor.resolution === 'secrets' ? 'selected' : ''}>Resolver secretos</option></select></label></fieldset>${secrets ? `<p class="notice" role="status">${resolvedCount ? `${resolvedCount} referencias resueltas. Los valores se muestran en esta vista previa.` : 'No se han resuelto referencias a secretos.'}</p>` : ''}${editor.result.tentative ? '<p class="notice">Sin catálogo AWS seleccionado: los identificadores de recursos son tentativos, solo para esta vista previa. No se guardan ni acreditan recursos existentes.</p>' : ''}${errors.map((error) => `<p class="notice production" role="alert">${escape(error)}</p>`).join('')}<textarea class="yaml-editor yaml-result" aria-label="Resultado efectivo YAML" readonly spellcheck="false">${escape(yaml)}</textarea>${editor.result.tentativeCatalog ? `<details><summary>Catálogo tentativo utilizado · solo lectura</summary><pre>${escape(editor.result.tentativeCatalog)}</pre></details>` : ''}<details class="yaml-origins"><summary>Origen de los campos</summary><table class="history-table"><thead><tr><th>Campo</th><th>Capa que prevalece</th></tr></thead><tbody>${Object.entries(
     fieldOrigins,
   )
     .map(
@@ -186,9 +186,7 @@ function connectionTools(editor: Editor, disabled: boolean) {
   const sftp = editor.destination === 'dinahosting';
   const fingerprint = infrastructure?.sftp?.fingerprint;
   const fingerprintSecret =
-    typeof fingerprint === 'string'
-      ? /^\$\{secret\.([^}]+)\}$/.exec(fingerprint)?.[1]
-      : undefined;
+    typeof fingerprint === 'string' ? /^\$\{secret\.([^}]+)\}$/.exec(fingerprint)?.[1] : undefined;
   let sftpHost = sftpUrl ? 'host configurado' : 'host desde infrastructure.sftp.url';
   if (sftpUrl) {
     try {
@@ -238,6 +236,7 @@ async function validate(editor: Editor) {
     const result = await api(editor, 'preview', {
       drafts: JSON.stringify(drafts),
       includeMount: String(editor.includeMount),
+      ...(editor.resolution === 'secrets' ? { resolveSecrets: 'true' } : {}),
     });
     if (generation === editor.generation) editor.result = result;
   } catch (cause) {
@@ -301,17 +300,18 @@ export async function configurationClick(button: HTMLButtonElement) {
           const database = (editor.result.value as any)?.services?.database;
           if (database?.provider !== 'mysql')
             throw new Error('La configuración efectiva no usa MySQL.');
-          const connection = resolvePreviewSecrets(database.connectionSecret, unifiedSecret);
-          const name = resolvePreviewSecrets(database.database, unifiedSecret);
-          const errors = [...connection.errors, ...name.errors];
-          if (errors.length) throw new Error(errors.join(' '));
-          if (typeof name.value !== 'string' || !name.value || /\$\{secret\./.test(name.value))
-            throw new Error('La referencia de la base MySQL no se resolvió a un nombre válido.');
+          const drafts = Object.fromEntries(
+            editor.files
+              .filter((file) => file.selected && file.available)
+              .map((file) => [
+                file.id,
+                editor.drafts[file.id] ?? (file.exists ? file.content : '{}\n'),
+              ]),
+          );
           body = {
             ...body,
-            database: name.value,
-            databaseSource: database.database,
-            connectionUri: String(connection.value),
+            drafts: JSON.stringify(drafts),
+            includeMount: String(editor.includeMount),
           };
         }
         const response = await fetch(`/api/configuration/probe-${probe}`, {
@@ -406,7 +406,10 @@ export function setupConfiguration(options: {
       void validate(editor);
     } else if (['source', 'variables', 'secrets'].includes(input.value)) {
       editor.resolution = input.value as Editor['resolution'];
-      paintResult(editor);
+      if (editor.resolution === 'secrets') {
+        clearTimeout(timer);
+        void validate(editor);
+      } else paintResult(editor);
     }
   });
   document.addEventListener('input', (event) => {

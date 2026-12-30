@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, resolve, sep } from 'node:path';
 import { writeConfiguration } from './config-fixture.mjs';
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
+import { encryptSecrets } from '../apps/backend/dist/secrets.js';
 import { checkAwsPrerequisite } from '../utils/deploy-assistant/aws-preflight.mjs';
 import { LocalError, publicEnvironment } from '../utils/deploy-assistant/local-runtime.mjs';
 import { minimumBootstrapVersion } from '../utils/deploy-assistant/aws-bootstrap.mjs';
@@ -100,7 +101,11 @@ test('AWS pipeline HTTP: prepara solo el SHA publicado y comprueba secretos ante
   const s = await serverFixture(t, {
     awsSmoke: async (url, identity) => {
       assert.equal(url, 'https://web-template-project.lavandadev.net');
-      assert.deepEqual(identity, { project: 'web-template-project', environment: 'main', revision });
+      assert.deepEqual(identity, {
+        project: 'web-template-project',
+        environment: 'main',
+        revision,
+      });
       publicChecks++;
     },
     awsSecretsClient: () => ({
@@ -185,24 +190,30 @@ services:
       },
       body: JSON.stringify({ context: 'main-context', ...body }),
     });
-  assert.equal(
-    (await post({ step: 'runtime', operation: 'inspect' }, { Origin: 'http://example.invalid' }))
-      .status,
-    403,
+  assert.equal((await post({ step: 'runtime' }, { Origin: 'http://example.invalid' })).status, 403);
+  const lockedSync = await post({ step: 'runtime', execution });
+  assert.equal(lockedSync.status, 409);
+  assert.equal((await lockedSync.json()).code, 'VAULT_LOCKED');
+
+  const masterPassword = 'fictional-aws-pipeline-vault-password';
+  await mkdir(resolve(s.root, '.local/local'), { recursive: true });
+  await writeFile(
+    resolve(s.root, '.local/local/secrets.enc.json'),
+    encryptSecrets({ [entry]: '-' }, masterPassword),
+    'utf8',
   );
-  const inspection = await post({ step: 'runtime', operation: 'inspect' });
-  const inspected = await inspection.json();
-  assert.equal(inspection.status, 200, inspected.error);
-  assert.deepEqual(inspected.names, [entry]);
-  assert.equal(inspected.revision, revision);
-  assert.equal(inspected.execution, execution);
+  const unlock = await fetch(s.origin + '/api/vault/unlock', {
+    method: 'POST',
+    headers: { Origin: s.origin, 'X-CSRF-Token': s.csrf, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: masterPassword }),
+  });
+  assert.equal(unlock.status, 200);
+
   assert.equal(
     (
       await post({
         step: 'runtime',
-        operation: 'sync',
         execution: 'wrong',
-        values: { [entry]: '-' },
       })
     ).status,
     409,
@@ -212,10 +223,12 @@ services:
   assert.match((await blocked.json()).error, /Faltan secretos.*aws\.main\.google\.clientSecret/);
   assert.equal(retries, 0);
   remote = { [entry]: 'fictional-existing-value' };
-  const prepared = await (
-    await post({ step: 'runtime', operation: 'sync', execution, values: { [entry]: '-' } })
-  ).json();
+  const preparedResponse = await post({ step: 'runtime', execution });
+  const prepared = await preparedResponse.json();
+  assert.equal(preparedResponse.status, 200, prepared.error);
   assert.equal(prepared.version, version);
+  assert.equal(prepared.revision, revision);
+  assert.equal(prepared.execution, execution);
   assert.doesNotMatch(JSON.stringify(prepared), /fictional-existing-value/);
   const retried = await (await post({ step: 'publish', operation: 'retry', execution })).json();
   assert.match(retried.waiting, /Reintento de Publish enviado/);

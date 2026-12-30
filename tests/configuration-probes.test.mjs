@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { parse, stringify } from 'yaml';
 import { createAssistantServer } from '../utils/deploy-assistant/server.mjs';
+import { encryptSecrets } from '../apps/backend/dist/secrets.js';
 import { configurationFixture, writeConfiguration } from './config-fixture.mjs';
 
 const fingerprint = 'SHA256:' + Buffer.alloc(32, 3).toString('base64').replace(/=$/, '');
@@ -46,6 +47,18 @@ async function fixture(t) {
   const mysqlCalls = [];
   const sftpCalls = [];
   let mysqlFailure = false;
+  const masterPassword = 'fixture-probe-master-password-16';
+  await mkdir(resolve(root, '.local/local'), { recursive: true });
+  await writeFile(
+    resolve(root, '.local/local/secrets.enc.json'),
+    encryptSecrets(
+      {
+        'mysql.connection':
+          'mysql://fixture-user:fixture-pass@db.example.test:3307/web-template-project-dev?ssl=true',
+      },
+      masterPassword,
+    ),
+  );
   const assistant = createAssistantServer({
     root,
     controller: { ...idle, snapshot: async () => ({}) },
@@ -88,9 +101,22 @@ async function fixture(t) {
       },
       body: JSON.stringify({ destination: 'local', context: state.context, ...body }),
     });
+  const unlock = () =>
+    fetch(origin + '/api/vault/unlock', {
+      method: 'POST',
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': session.csrf,
+      },
+      body: JSON.stringify({ password: masterPassword }),
+    });
   return {
+    root,
     origin,
     post,
+    unlock,
+    masterPassword,
     mysqlCalls,
     sftpCalls,
     failMysql() {
@@ -99,14 +125,15 @@ async function fixture(t) {
   };
 }
 
-test('prueba MySQL valida el perfil, ejecuta SELECT 1 y sanea fallos', async (t) => {
-  const { post, mysqlCalls, failMysql } = await fixture(t);
-  const body = {
-    connectionUri: 'mysql://fixture-user:fixture-pass@db.example.test:3307/web-template-project-dev?ssl=true',
-    database: 'web-template-project-dev',
-    databaseSource: 'web-template-project-dev',
-  };
-  const response = await post('/api/configuration/probe-mysql', body);
+test('prueba MySQL resuelve secretos en el servidor, ejecuta SELECT 1 y sanea fallos', async (t) => {
+  const { post, unlock, mysqlCalls, failMysql } = await fixture(t);
+  // Locked vault blocks probe-mysql with 409 VAULT_LOCKED.
+  const locked = await post('/api/configuration/probe-mysql', {});
+  assert.equal(locked.status, 409);
+  assert.equal((await locked.json()).code, 'VAULT_LOCKED');
+
+  assert.equal((await unlock()).status, 200);
+  const response = await post('/api/configuration/probe-mysql', {});
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true });
   assert.equal(mysqlCalls[0].host, 'db.example.test');
@@ -118,22 +145,17 @@ test('prueba MySQL valida el perfil, ejecuta SELECT 1 y sanea fallos', async (t)
   assert.equal(mysqlCalls[1], 'SELECT 1');
   assert.equal(mysqlCalls[2], 'closed');
 
-  const invalid = await post('/api/configuration/probe-mysql', {
-    ...body,
-    connectionUri: 'http://user:pass@example.test/db',
-  });
-  assert.equal(invalid.status, 400);
-  const unauthorized = await post('/api/configuration/probe-mysql', body, 'wrong');
+  const unauthorized = await post('/api/configuration/probe-mysql', {}, 'wrong');
   assert.equal(unauthorized.status, 403);
   const crossOrigin = await post(
     '/api/configuration/probe-mysql',
-    body,
+    {},
     undefined,
     'https://other.example.test',
   );
   assert.equal(crossOrigin.status, 403);
   failMysql();
-  const failedConnection = await post('/api/configuration/probe-mysql', body);
+  const failedConnection = await post('/api/configuration/probe-mysql', {});
   assert.equal(failedConnection.status, 502);
   const failureText = await failedConnection.text();
   assert.match(failureText, /No se pudo conectar a MySQL/);
@@ -163,7 +185,7 @@ async function configurationUi(t, destination, value) {
     branch: 'dev',
     context: 'fixture-dev-context',
     csrf: 'fixture-csrf',
-    configurationVersion: 7,
+    configurationVersion: 8,
   };
   const calls = [];
   const response = (result, ok = true) => ({ ok, json: async () => result });
@@ -262,9 +284,8 @@ test('Configuración muestra las pruebas pertinentes y envía sus resultados', a
   assert.deepEqual(JSON.parse(request.options.body), {
     destination: 'local',
     context: 'fixture-dev-context',
-    database: 'fixture-db',
-    databaseSource: '${secret.mysql.database}',
-    connectionUri: 'mysql://fixture-user:fixture-pass@db.example.test/app',
+    drafts: '{}',
+    includeMount: 'true',
   });
 
   const sftpUi = await configurationUi(t, 'dinahosting', {

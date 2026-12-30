@@ -42,7 +42,7 @@ async function runtimeVaultUI(now = Date.now) {
       environment: 'dev',
       context: 'fixture-dev',
       csrf: 'fixture-csrf',
-      configurationVersion: 7,
+      configurationVersion: 8,
     },
     metadata: { provider: 'file', file: '/private/fixture.enc.json', configured: true },
     calls: [],
@@ -54,9 +54,28 @@ async function runtimeVaultUI(now = Date.now) {
     fields: {},
     list: { innerHTML: '', scrollTop: 0 },
     exists: false,
-    tokens: [],
-    sealed: [],
+    server: {
+      unlocked: false,
+      webAuthorized: false,
+      dirty: false,
+      expiresAt: null,
+      entries: { fixture: 'fixture-private-value' },
+    },
   };
+  const serverState = () => ({
+    exists: environment.exists,
+    path: environment.metadata.file,
+    reference: 'fixture',
+    version: environment.exists ? 'v1' : 'missing',
+    unlocked: environment.server.unlocked,
+    dirty: environment.server.dirty,
+    unlockedAt: environment.server.unlocked ? new Date(now()).toISOString() : null,
+    expiresAt: environment.server.unlocked ? environment.server.expiresAt : null,
+    ttlMs: 4 * 60 * 60 * 1000,
+    count: environment.server.unlocked ? Object.keys(environment.server.entries).length : 0,
+    names: environment.server.unlocked ? Object.keys(environment.server.entries).sort() : [],
+    webAuthorized: environment.server.unlocked && environment.server.webAuthorized,
+  });
   class Vault {
     constructor() {
       environment.vaults.push(this);
@@ -127,14 +146,6 @@ async function runtimeVaultUI(now = Date.now) {
       },
       unifiedSource: () => environment.source,
       sourceChanged: () => {},
-      sealUnlockToken: async (...args) => {
-        environment.sealed.push(args);
-        return 'fixture-ui-private-token';
-      },
-      unifiedSecret: (name) => {
-        if (!environment.source.unlocked()) throw new Error('Desbloquea el almacén unificado.');
-        return environment.source.value(name);
-      },
     }),
     Date: class extends Date {
       static now() {
@@ -163,22 +174,7 @@ async function runtimeVaultUI(now = Date.now) {
     setInterval: () => {},
     fetch: async (url, options) => {
       environment.calls.push({ url, options });
-      if (url === '/api/deployment/tokens') {
-        const body = JSON.parse(options.body);
-        if (body.action === 'create') {
-          const record = {
-            id: 'a'.repeat(64),
-            publicKey: 'fixture-public-key',
-            binding: 'fixture-binding',
-            expiresAt: body.expiresAt,
-          };
-          environment.tokens.push(record);
-          return { ok: true, json: async () => record };
-        }
-        if (body.action === 'revoke')
-          environment.tokens = environment.tokens.filter((t) => t.id !== body.id);
-        return { ok: true, json: async () => ({ tokens: environment.tokens }) };
-      }
+      const body = options?.body ? JSON.parse(options.body) : {};
       if (url === '/api/configuration/secrets') {
         if (environment.pending) await environment.pending;
         return {
@@ -187,17 +183,55 @@ async function runtimeVaultUI(now = Date.now) {
             environment.failure ? { error: environment.failure } : { ...environment.metadata },
         };
       }
-      if (url.endsWith('/state')) return { ok: true, json: async () => ({ csrf: 'fixture-csrf' }) };
-      return {
-        ok: true,
-        json: async () => ({
-          path: environment.metadata.file,
-          version: 'missing',
-          reference: 'fixture',
-          exists: environment.exists,
-          encoded: environment.exists ? 'fixture-encrypted-envelope' : '',
-        }),
-      };
+      if (url === '/api/vault/state') return { ok: true, json: async () => serverState() };
+      if (url === '/api/vault/unlock') {
+        environment.server.unlocked = true;
+        environment.server.webAuthorized = true;
+        environment.server.expiresAt = new Date(now() + 4 * 60 * 60 * 1000).toISOString();
+        return { ok: true, json: async () => serverState() };
+      }
+      if (url === '/api/vault/create') {
+        environment.exists = true;
+        environment.server.unlocked = true;
+        environment.server.webAuthorized = true;
+        environment.server.dirty = false;
+        environment.server.entries = {};
+        environment.server.expiresAt = new Date(now() + 4 * 60 * 60 * 1000).toISOString();
+        return { ok: true, json: async () => serverState() };
+      }
+      if (url === '/api/vault/lock' || url === '/api/vault/reload') {
+        environment.server.unlocked = false;
+        environment.server.webAuthorized = false;
+        environment.server.dirty = false;
+        environment.server.expiresAt = null;
+        return { ok: true, json: async () => serverState() };
+      }
+      if (url === '/api/vault/save' || url === '/api/vault/discard') {
+        environment.server.dirty = false;
+        return { ok: true, json: async () => serverState() };
+      }
+      if (url === '/api/vault/reveal') {
+        return {
+          ok: true,
+          json: async () => ({ name: body.name, value: environment.server.entries[body.name] }),
+        };
+      }
+      if (url === '/api/vault/entries') {
+        if (body.action === 'put') {
+          if (body.previous && body.previous !== body.name)
+            delete environment.server.entries[body.previous];
+          environment.server.entries[body.name] = body.value;
+          environment.server.dirty = body.persist !== 'true';
+        } else if (body.action === 'remove') {
+          for (const name of body.names ?? [body.name]) delete environment.server.entries[name];
+          environment.server.dirty = body.persist !== 'true';
+        }
+        return {
+          ok: true,
+          json: async () => ({ saved: !environment.server.dirty, state: serverState() }),
+        };
+      }
+      return { ok: true, json: async () => serverState() };
     },
   });
   exports.setupVault({
@@ -209,76 +243,29 @@ async function runtimeVaultUI(now = Date.now) {
   return { ui: exports, environment };
 }
 
-test('UI Secretos: crea tokens con los cinco intervalos desde el envío, los copia y revoca sin enviar la contraseña', async () => {
-  let now = Date.now();
+test('UI Secretos: reconecta sin pedir contraseña cuando el servidor tiene el almacén abierto y no muestra tokens retirados', async () => {
+  const now = Date.parse('2026-12-19T12:00:00.000Z');
   const { ui, environment: e } = await runtimeVaultUI(() => now);
   e.exists = true;
+  e.server.unlocked = true;
+  e.server.webAuthorized = true;
+  e.server.expiresAt = new Date(now + 4 * 60 * 60 * 1000).toISOString();
   await ui.openUnifiedVault();
-  const click = (action, extra = {}) =>
-    ui.vaultClick({ dataset: { vaultAction: action, ...extra } });
-  const submit = async (mode) => {
-    const form = {
-      id: 'vault-form',
-      dataset: { vaultScope: 'local:', vaultForm: mode },
-      querySelectorAll: () => [],
-      querySelector: (selector) => e.fields[selector],
-    };
-    for (const callback of e.handlers.submit) await callback({ target: form, preventDefault() {} });
-  };
-  assert.match(ui.renderVault(), /data-vault-action="create-token" disabled/);
-  e.fields['#vault-password'] = { value: password };
-  await submit('unlock');
-  e.vaults[0].dirty = true;
-  assert.match(ui.renderVault(), /data-vault-action="create-token" disabled/);
-  e.vaults[0].dirty = false;
-  await click('create-token');
-  assert.match(e.dialog.innerHTML, /<select id="vault-token-duration" required>/);
-  assert.doesNotMatch(e.dialog.innerHTML, /datetime-local|vault-token-expiry/);
-  assert.deepEqual(
-    [...e.dialog.innerHTML.matchAll(/<option value="(\d+)">([^<]+)<\/option>/g)].map(
-      ([, value, label]) => [Number(value), label],
-    ),
-    [
-      [1, '1 hora'],
-      [4, '4 horas'],
-      [8, '8 horas'],
-      [72, '3 días'],
-      [168, '7 días'],
-    ],
-  );
-  e.fields['#vault-token'] = { value: '' };
-  for (const value of ['', '0', '-1', '2', '1.5', '169', 'invalid']) {
-    e.fields['#vault-token-duration'] = { value };
-    const before = e.calls.length;
-    await submit('create-token');
-    assert.equal(e.calls.length, before);
-    assert.equal(e.sealed.length, 0);
-  }
-  for (const hours of [1, 4, 8, 72, 168]) {
-    await click('create-token');
-    now += 60000;
-    e.fields['#vault-token-duration'] = { value: String(hours) };
-    await submit('create-token');
-    const issued = JSON.parse(e.calls.at(-1).options.body);
-    assert.equal(issued.action, 'create');
-    assert.equal(Date.parse(issued.expiresAt), Math.floor(now / 1000) * 1000 + hours * 3600000);
-    assert.equal(issued.reference, 'fixture');
-  }
-  assert.equal(e.sealed[0][2], password);
-  assert.equal(e.fields['#vault-token'].value, 'fixture-ui-private-token');
-  assert.match(e.dialog.innerHTML, /Token CLI creado|no se conserva/);
-  await click('copy-token');
-  assert.equal(e.copied, 'fixture-ui-private-token');
-  assert.ok(
-    e.calls.every(
-      ({ options }) =>
-        !options?.body?.includes(password) && !options?.body?.includes('fixture-ui-private-token'),
-    ),
-  );
-  await click('tokens');
-  assert.match(e.dialog.innerHTML, /Revocar/);
-  await click('revoke-token', { tokenId: 'a'.repeat(64) });
-  assert.match(e.dialog.innerHTML, /No hay tokens vigentes/);
+  // Reconexión directa: no abre el modal de contraseña ni muestra controles de tokens retirados.
+  assert.equal(e.dialog.open, false);
+  const html = ui.renderVault();
+  assert.match(html, /Sesión abierta en el servidor/);
+  assert.doesNotMatch(html, /create-token|Tokens CLI/);
+  assert.equal(e.source.unlocked(), true);
+  assert.equal(e.source.webAuthorized(), true);
+  // Sin cookie web en otro navegador: indica sesión operativa abierta sin exponer valores.
+  e.server.webAuthorized = false;
+  await e.source.sync();
+  assert.match(ui.renderVault(), /Almacén abierto en el servidor/);
+  // Bloquear cierra la sesión en el servidor.
+  await ui.vaultClick({ dataset: { vaultAction: 'lock' } });
+  assert.equal(e.source.unlocked(), false);
+  assert.ok(e.calls.some(({ url }) => url === '/api/vault/lock'));
 });
 
 test('UI Secretos: explica la pérdida de contraseña y solo crea desde cero después de borrar y recargar', async () => {
@@ -316,24 +303,25 @@ test('UI Secretos: explica la pérdida de contraseña y solo crea desde cero des
   for (const callback of [...e.handlers.submit])
     await callback({ target: form, preventDefault() {} });
   assert.equal(e.source.unlocked(), true);
-  assert.equal(e.source.dirty(), true);
-  assert.deepEqual(e.vaults[0].entries, {});
-  assert.match(ui.renderVault(), /Cambios sin guardar/);
-  assert.ok(e.calls.every(({ options }) => !options?.body?.includes(password)));
+  assert.equal(e.source.dirty(), false);
+  assert.deepEqual(e.server.entries, {});
+  assert.match(ui.renderVault(), /Sesión abierta en el servidor/);
 });
 
 test('UI Secretos: agrupa por puntos y filtra por el nombre completo, conservando los pliegues', async () => {
   const { ui, environment: e } = await runtimeVaultUI();
-  await ui.openUnifiedVault();
-  e.active = true;
-  e.vaults[0].unlocked = true;
-  e.vaults[0].entries = {
+  e.exists = true;
+  e.server.unlocked = true;
+  e.server.webAuthorized = true;
+  e.server.entries = {
     standalone: 'fixture-standalone-value',
     service: 'fixture-prefix-value',
     'service.auth.clientSecret': 'fixture-auth-value',
     'service.auth.clientId': 'fixture-id-value',
     'service..token': 'fixture-empty-segment-value',
   };
+  await ui.openUnifiedVault();
+  e.active = true;
   const html = ui.renderVault();
   assert.match(html, /data-vault-entry="standalone"[^>]*><span[^>]*>standalone<\/span>/);
   assert.match(html, /data-vault-entry="service"/);
@@ -373,17 +361,18 @@ test('UI Secretos: agrupa por puntos y filtra por el nombre completo, conservand
 test('UI Secretos: el menú pliega carpetas y confirma el borrado de las claves indicadas', async () => {
   const { ui, environment: e } = await runtimeVaultUI();
   e.metadata.references = [{ name: 'service.pending', usages: [] }];
-  await ui.openUnifiedVault();
-  e.active = true;
-  const vault = e.vaults[0];
-  vault.unlocked = true;
-  vault.entries = {
+  e.exists = true;
+  e.server.unlocked = true;
+  e.server.webAuthorized = true;
+  e.server.entries = {
     service: 'fixture-prefix-value',
     'service.auth.key': 'fixture-auth-value',
     'service.other': 'fixture-other-value',
     'serviceable.key': 'fixture-other-prefix-value',
     standalone: 'fixture-standalone-value',
   };
+  await ui.openUnifiedVault();
+  e.active = true;
   const branch = { dataset: { vaultBranch: 'service' }, open: true };
   const openMenu = (target, keyboard = false) => {
     const row = {
@@ -442,14 +431,14 @@ test('UI Secretos: el menú pliega carpetas y confirma el borrado de las claves 
     /<code>service<\/code>|serviceable|service\.pending|fixture-auth-value/,
   );
   await ui.vaultClick({ dataset: { vaultAction: 'cancel' } });
-  assert.equal(vault.names().length, 5);
-  assert.equal(vault.dirty, false);
+  assert.equal(e.source.names().length, 5);
+  assert.equal(e.source.dirty(), false);
 
   openMenu(branch);
   choose('delete');
   await confirm();
-  assert.deepEqual(vault.names(), ['service', 'serviceable.key', 'standalone']);
-  assert.equal(vault.dirty, true);
+  assert.deepEqual(e.source.names(), ['service', 'serviceable.key', 'standalone']);
+  assert.equal(e.source.dirty(), true);
   for (const callback of e.handlers.input) callback({ target: { id: 'vault-search', value: '' } });
   assert.match(e.list.innerHTML, /data-vault-entry="service\.pending".*No introducido todavía/);
   openMenu({ dataset: { vaultEntry: 'service.pending' } });
@@ -461,12 +450,15 @@ test('UI Secretos: el menú pliega carpetas y confirma el borrado de las claves 
   choose('delete');
   assert.match(e.dialog.innerHTML, /<strong>service<\/strong>/);
   await confirm();
-  assert.deepEqual(vault.names(), ['serviceable.key', 'standalone']);
+  assert.deepEqual(e.source.names(), ['serviceable.key', 'standalone']);
   assert.match(ui.renderVault(), /<h2>standalone<\/h2>/);
 });
 
 test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir un valor sin crear entradas vacías', async () => {
   const { ui, environment: e } = await runtimeVaultUI();
+  e.exists = true;
+  e.server.unlocked = true;
+  e.server.webAuthorized = true;
   e.metadata.references = [
     { name: 'fixture', usages: [{ destination: 'local', environment: 'dev' }] },
     { name: 'main.oauth', usages: [{ destination: 'dinahosting', environment: 'main' }] },
@@ -479,7 +471,6 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
     },
   ];
   await ui.openUnifiedVault();
-  e.vaults[0].unlocked = true;
   const click = (action) => ui.vaultClick({ dataset: { vaultAction: action } });
   const select = (name) => ui.vaultClick({ dataset: { vaultEntry: name } });
   let html = ui.renderVault();
@@ -506,7 +497,7 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
   };
   for (const callback of [...e.handlers.submit])
     await callback({ target: form, preventDefault() {} });
-  assert.equal(e.source.value('local.oauth'), 'fixture-new-private-value');
+  assert.equal(await e.source.reveal('local.oauth'), 'fixture-new-private-value');
   html = ui.renderVault();
   assert.match(html, /1 sin introducir/);
   assert.doesNotMatch(
@@ -519,7 +510,6 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
     usages: [{ destination: 'aws', environment: 'main' }],
   });
   const previousNames = e.source.names();
-  const previousFileReads = e.calls.filter(({ url }) => url === '/api/local/secrets').length;
   await click('refresh-references');
   assert.deepEqual(e.source.names(), previousNames);
   assert.equal(e.source.dirty(), true);
@@ -527,8 +517,6 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
     ui.renderVault(),
     /data-vault-entry="new\.reference"[^>]*><span[^>]*>reference<small>No introducido todavía/,
   );
-  assert.equal(e.calls.filter(({ url }) => url === '/api/local/secrets').length, previousFileReads);
-  assert.ok(e.calls.every(({ options }) => !options?.body?.includes('fixture-new-private-value')));
   e.active = true;
   for (const callback of [...e.handlers.change])
     callback({
@@ -538,21 +526,23 @@ test('UI Secretos: enumera pendientes, conserva sus nombres y permite introducir
       },
     });
   await new Promise((done) => setImmediate(done));
-  e.vaults[1].unlocked = true;
+  e.vaults[0].unlocked = true;
   assert.doesNotMatch(ui.renderVault(), /No introducido todavía|new.reference|local.oauth/);
 });
 
 test('UI Secretos: marca entradas por destino sin referencias en las configuraciones guardadas', async () => {
   const { ui, environment: e } = await runtimeVaultUI();
+  e.exists = true;
+  e.server.unlocked = true;
+  e.server.webAuthorized = true;
   e.metadata.references = [
     { name: 'local.dev.shared', usages: [{ destination: 'aws', environment: 'main' }] },
     { name: 'aws.main.missing', usages: [{ destination: 'aws', environment: 'main' }] },
   ];
-  await ui.openUnifiedVault();
   const unused = ['aws.dev.old', 'dinahosting.dev.old', 'local.main.old'];
   const unmarked = ['global.demo.signingKey', 'locality.old', 'local.dev.shared'];
-  e.vaults[0].unlocked = true;
-  for (const name of [...unused, ...unmarked]) e.vaults[0].put(name, 'fictional');
+  for (const name of [...unused, ...unmarked]) e.server.entries[name] = 'fictional';
+  await ui.openUnifiedVault();
   const label = 'No necesaria para el despliegue';
   const row = (html, name) => html.split(`data-vault-entry="${name}"`)[1].split('</button>')[0];
   const html = ui.renderVault();
@@ -579,8 +569,10 @@ test('UI Secretos: marca entradas por destino sin referencias en las configuraci
 test('explorador: mantiene sesiones independientes, confirma conflictos y conserva cambios al cancelar el cierre', async () => {
   const { ui, environment: e } = await runtimeVaultUI();
   e.active = true;
+  e.exists = true;
+  e.server.unlocked = true;
+  e.server.webAuthorized = true;
   await ui.openUnifiedVault();
-  e.vaults[0].unlocked = true;
   const click = (action) => ui.vaultClick({ dataset: { vaultAction: action } });
   const select = (id) => ui.vaultClick({ dataset: { vaultDocument: id } });
   const submit = async (mode, scope = 'general:file-1') => {
@@ -597,11 +589,11 @@ test('explorador: mantiene sesiones independientes, confirma conflictos y conser
   for (const callback of [...e.handlers.change])
     callback({ target: { id: 'vault-file', files: [file] } });
   await new Promise((done) => setImmediate(done));
-  assert.equal(e.vaults.length, 2);
+  assert.equal(e.vaults.length, 1);
   e.fields['#vault-password'] = { value: password };
   await submit('unlock');
-  e.vaults[1].entries.fixture = 'fixture-additional-value';
-  e.vaults[1].entries['extra.service.key'] = 'fixture-extra-value';
+  e.vaults[0].entries.fixture = 'fixture-additional-value';
+  e.vaults[0].entries['extra.service.key'] = 'fixture-extra-value';
   assert.equal(ui.vaultContext().unlocked, true);
   assert.match(
     ui.renderVault(),
@@ -611,16 +603,16 @@ test('explorador: mantiene sesiones independientes, confirma conflictos y conser
     ui.renderVaultSidebar().indexOf('Almacén unificado') <
       ui.renderVaultSidebar().indexOf('fixture-extra.json'),
   );
-  assert.equal(e.source.value('fixture'), 'fixture-private-value');
+  assert.equal(e.server.entries.fixture, 'fixture-private-value');
   await click('copy-all');
   assert.match(e.dialog.innerHTML, /Revisar conflictos/);
-  assert.equal(e.vaults[0].value('fixture'), 'fixture-private-value');
+  assert.equal(e.server.entries.fixture, 'fixture-private-value');
   await click('cancel');
   await click('copy-all');
   await submit('copy');
-  assert.equal(e.vaults[0].value('fixture'), 'fixture-additional-value');
-  assert.equal(e.vaults[0].dirty, true);
-  e.vaults[1].dirty = true;
+  assert.equal(e.server.entries.fixture, 'fixture-additional-value');
+  assert.equal(e.server.dirty, true);
+  e.vaults[0].dirty = true;
   const closing = click('close');
   await new Promise((done) => setImmediate(done));
   assert.match(e.dialog.innerHTML, /Cambios sin guardar/);
@@ -631,7 +623,7 @@ test('explorador: mantiene sesiones independientes, confirma conflictos y conser
   assert.equal(ui.vaultContext().dirty, true);
   assert.equal(ui.vaultContext().unlocked, true);
   await select('file-1');
-  e.vaults[1].dirty = false;
+  e.vaults[0].dirty = false;
   await click('close');
   assert.doesNotMatch(ui.renderVaultSidebar(), /fixture-extra.json/);
   assert.equal(ui.vaultContext().unlocked, true);
@@ -647,7 +639,7 @@ test('UI Secretos: abre el almacén central local y rechaza metadatos de otro pr
   const metadataCall = environment.calls[0];
   assert.equal(JSON.parse(metadataCall.options.body).destination, 'local');
   assert.equal(metadataCall.options.headers['X-CSRF-Token'], 'fixture-csrf');
-  assert.ok(environment.calls.some(({ url }) => url === '/api/local/secrets'));
+  assert.ok(environment.calls.some(({ url }) => url === '/api/vault/state'));
   environment.calls = [];
   environment.metadata = { provider: 'aws-secrets-manager', secretId: 'fixture-aws-secret' };
   await open();
@@ -738,7 +730,7 @@ test('UI Secretos: descarta una consulta anterior al cambiar de entorno', async 
   assert.equal(environment.calls.length, 1);
 });
 
-test('fuente unificada: exige desbloqueo y conserva la fuente al cambiar de contexto', async () => {
+test('fuente unificada: refleja estado del servidor y conserva la fuente al cambiar de contexto', async () => {
   const { ui, environment } = await runtimeVaultUI();
   await ui.openUnifiedVault();
   const source = await readFile(
@@ -751,13 +743,17 @@ test('fuente unificada: exige desbloqueo y conserva la fuente al cambiar de cont
   const shared = {};
   runInNewContext(outputText, { exports: shared });
   shared.setUnifiedSource(environment.source);
-  assert.throws(() => shared.unifiedSecret('fixture'), /Desbloquea/);
-  environment.vaults[0].unlocked = true;
-  assert.equal(shared.unifiedSecret('fixture'), 'fixture-private-value');
+  assert.equal(shared.unifiedSource().unlocked(), false);
+  environment.server.unlocked = true;
+  environment.server.webAuthorized = true;
+  await environment.source.sync();
+  assert.equal(shared.unifiedSource().unlocked(), true);
+  assert.equal(await shared.unifiedSource().reveal('fixture'), 'fixture-private-value');
   environment.context = { ...environment.context, environment: 'main', context: 'fixture-main' };
-  assert.equal(shared.unifiedSecret('fixture'), 'fixture-private-value');
-  environment.vaults[0].unlocked = false;
-  assert.throws(() => shared.unifiedSecret('fixture'), /Desbloquea/);
+  assert.equal(shared.unifiedSource().unlocked(), true);
+  environment.server.unlocked = false;
+  await environment.source.sync();
+  assert.equal(shared.unifiedSource().unlocked(), false);
 });
 
 test(

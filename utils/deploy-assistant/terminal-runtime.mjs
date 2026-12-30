@@ -56,17 +56,29 @@ export async function runPtyCommand(
     child.resize = (cols, rows) => {
       if (child.connected) child.send({ type: 'resize', cols, rows }, () => {});
     };
+    let fallbackTimer;
+    const stopChild = () => {
+      if (child.connected) child.send({ type: 'stop' }, () => {});
+      else child.kill();
+      if (process.platform === 'win32') {
+        fallbackTimer = setTimeout(() => {
+          if (child.exitCode !== null || child.killed) return;
+          const killer = execFile(
+            'taskkill',
+            ['/pid', String(child.pid), '/T', '/F'],
+            { env, windowsHide: true, timeout: 2000 },
+            (error) => {
+              if (error && child.exitCode === null && !child.killed) child.kill();
+            },
+          );
+          killer.unref();
+        }, 1500);
+        fallbackTimer.unref();
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      if (process.platform === 'win32')
-        execFile(
-          'taskkill',
-          ['/pid', String(child.pid), '/T', '/F'],
-          { env, windowsHide: true },
-          () => {},
-        );
-      else if (child.connected) child.send({ type: 'stop' }, () => {});
-      else child.kill();
+      stopChild();
     }, timeout);
     child.on('message', (message) => {
       if (message?.type === 'data' && typeof message.text === 'string') output(message.text);
@@ -74,10 +86,12 @@ export async function runPtyCommand(
     });
     child.once('error', () => {
       clearTimeout(timer);
+      clearTimeout(fallbackTimer);
       reject(new Error('start'));
     });
     child.once('close', (exitCode) => {
       clearTimeout(timer);
+      clearTimeout(fallbackTimer);
       if (timedOut) reject(new Error('timeout'));
       else if (failed) reject(new Error('start'));
       else if (exitCode !== 0) reject(new Error(`exit:${exitCode}`));

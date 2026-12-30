@@ -17,54 +17,42 @@ no hagas búsquedas generales del repositorio para localizar el despliegue.
 2. Consulta [arquitectura](docs/arquitectura.md) antes de cambiar contratos o añadir alcance.
 3. Si el cambio afecta a perfiles o despliegue, lee [configuración](docs/configuracion.md) y solo la guía del destino afectado: [local](docs/desarrollo-local.md), [Dinahosting](docs/dinahosting.md) o [AWS](docs/aws.md).
 4. Ve al código indicado abajo. Los manifiestos, el esquema y las pruebas son la fuente de verdad ejecutable; contrasta la documentación con ellos.
-5. Para crear o mantener un fork, sigue [proyectos derivados](docs/forks.md): demo inicial y negocio en `product/`, API pública versionada y actualización de upstream con revisión y pruebas. Usa `npm run fork:init -- nombre`; no renombres los paquetes internos ni modifiques el núcleo para añadir negocio.
+5. Para crear o mantener un fork, sigue [proyectos derivados](docs/forks.md): demo inicial y negocio en `product/`, API pública versionada y actualización de upstream con revisión y pruebas. Usa `npm run fork:init -- nombre`; no renombres los paquetes internos ni modifiques el núcleo para añadir negocio. Para comparar la infraestructura de dos carpetas basadas en `web-template` sin leer secretos ni `product/`, usa [template-diff](utils/template-diff/README.md) (`npm --silent run template:diff -- <carpeta-a> <carpeta-b> --json`).
 
 ## Operar Deploy Assistant
 
-Para configurar, desplegar o monitorizar desde un agente, usa el
-[CLI de Deploy Assistant](utils/deploy-assistant/CLI.md) desde la raíz:
-`npm --silent run deploy -- status` y `jobs` permiten retomar sin desbloquear.
-Reutiliza el launcher existente; si no responde, sigue el arranque de esa guía.
-Lee destino, rama, proceso y trabajo activo antes de escribir y conserva los IDs
-y cursores para seguirlo. Una respuesta perdida o un reinicio no autorizan a
-repetir una operación; consulta estado e historial primero.
+Para configurar, desplegar o monitorizar desde un agente en **Local**,
+**Dinahosting** o **AWS**, usa el [CLI de Deploy Assistant](utils/deploy-assistant/CLI.md)
+desde la raíz: `npm --silent run deploy -- vault status`, `status` y `jobs`
+permiten consultar estado y retomar sin credenciales. Reutiliza el launcher
+existente; si no responde, sigue el arranque de esa guía. Lee destino, rama,
+proceso, estado del almacén y trabajo activo antes de escribir y conserva los
+IDs y cursores para seguirlo. Una respuesta perdida o un reinicio no autorizan
+a repetir una operación; consulta estado e historial primero.
 
-El CLI puede recibir la contraseña por un canal privado heredado, stdin o prompt
-sin eco; también un token creado en la web mediante `DEPLOY_ASSISTANT_TOKEN`,
-`--token-env NOMBRE` o `--token-stdin`. Lee solo [token temporal del almacén](utils/deploy-assistant/CLI.md#token-temporal-del-almacén)
-para elegir canal, resolver caducidad o revocar; el [índice del CLI](utils/deploy-assistant/CLI.md#lectura-según-la-tarea)
-dirige al resto de operaciones. Solicita el token por una entrada privada y
-deja que el CLI lo consuma internamente, sin reproducirlo. La caducidad limita nuevos
-desbloqueos, no retira claves ya copiadas. Puede gestionar el almacén internamente
-sin que el agente lea valores ni archivos privados. No pidas contraseñas en el
-chat ni vuelques el entorno.
-Si falta ese canal, deja al usuario ejecutar el paso privado en su terminal y
-continúa el seguimiento por ID. Conserva las revisiones y confirmaciones del
-plan: registra solo autorizaciones ya concedidas e intervenciones verificadas.
-El CLI no publica AWS; sigue su checklist/pipeline.
+El almacén unificado se desbloquea en la memoria RAM del servidor (`server.mjs`)
+con un **TTL de 4 horas** (nunca en disco) desde `http://127.0.0.1:4317`.
+Mientras esté abierto, el CLI opera perfiles, runtimes, despliegues y gestión
+de entradas de secretos **sin contraseñas ni tokens** y sin recibir nunca
+valores de secretos ni la contraseña maestra. Si `vault status` o una operación
+devuelve código 3 (`VAULT_LOCKED`), pide al usuario que desbloquee el almacén
+en la web del launcher y continúa. No pidas contraseñas en el chat ni vuelques
+el entorno. Conserva las revisiones y confirmaciones explícitas del plan
+(Git sucio, `upload`/`remove` en Dinahosting, `platform` en AWS y `accept`
+manual).
 
 ### Compilar y republicar en Local
 
 Ante una petición como «compila y republica en local», sigue el
-[flujo autónomo Local](utils/deploy-assistant/CLI.md#actualización-local-desde-un-agente):
-reutilizar o arrancar Deploy Assistant → solicitar un token CLI temporal →
-actualizar, arrancar y comprobar la publicación mediante el CLI. La pregunta
-por el token la hace el agente; no es un prompt automático del launcher.
+[flujo autónomo Local](utils/deploy-assistant/CLI.md#actualización-local):
+reutilizar o arrancar Deploy Assistant → comprobar `vault status` (y, si está
+bloqueado, pedir al usuario que lo desbloquee una vez en `http://127.0.0.1:4317`,
+válido durante 4 horas) → actualizar, arrancar y comprobar la publicación
+mediante el CLI sin credenciales.
 
-Prepara el launcher y el canal de entrada antes de pedir el token; cualquier
-reinicio necesario debe preceder a su creación. Prefiere cuatro horas y
-conserva la credencial solo en memoria durante la sesión. Si ya tienes un token
-vigente para ese launcher, reutilízalo sin pedirlo de nuevo. La entrega
-explícita de un token por el usuario autoriza su uso en el CLI para esta tarea;
-no lo reproduzcas en respuestas, argumentos, scripts, registros ni archivos.
-Prefiere entrada privada sin eco. No solicites la contraseña maestra.
-
-En Windows, sigue [acceso local y consola privada](utils/deploy-assistant/CLI.md#consola-privada-en-windows)
-para preparar la entrada oculta sin improvisar un canal nuevo. Comprueba que
-launcher y CLI se comunican desde el mismo contexto de ejecución; resuelve los
-permisos de loopback antes de pedir el token. Abre la web del launcher al
-principio para el seguimiento. Mantén un único ejecutor del plan: la web puede
-mostrar su progreso sin lanzar otra actualización.
+Comprueba que launcher y CLI se comunican desde el mismo contexto de ejecución;
+resuelve los permisos de loopback antes de pedir el desbloqueo. Mantén un único
+ejecutor del plan: la web puede mostrar su progreso sin lanzar otra actualización.
 
 La petición autoriza detener el proceso local propio si está encendido,
 compilar, generar el runtime, arrancar y ejecutar el smoke. Continúa sin pedir
@@ -104,26 +92,27 @@ comprueba su escucha: un smoke solo en localhost no acredita el acceso LAN.
 
 ## Mapa de código
 
-| Cambio                                 | Entrada                                                                                                                                      |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Composición Node/Passenger/Lambda      | [application.ts](apps/backend/src/application.ts), [server.ts](apps/backend/src/server.ts), [lambda.ts](apps/backend/src/lambda.ts)          |
-| HTTP, cookies y seguridad              | [app.ts](apps/backend/src/app.ts), [extension-routes.ts](apps/backend/src/extension-routes.ts)                                               |
-| API pública y aislamiento del producto | [extension-api](packages/extension-api/src/backend.ts), [product.ts](apps/backend/src/product.ts)                                            |
-| Demo e inicialización del fork         | [demo](modules/demo/src/backend.ts), [product.mjs](scripts/product.mjs)                                                                      |
-| OIDC y sesión                          | [oidc.ts](apps/backend/src/oidc.ts), [auth.test.mjs](tests/auth.test.mjs)                                                                    |
-| Proveedores y documentos               | [runtime.ts](apps/backend/src/runtime.ts), [ports.ts](apps/backend/src/ports.ts); adaptadores `*-repository.ts`                              |
-| Ficheros y secretos                    | [files.ts](apps/backend/src/files.ts), [secrets.ts](apps/backend/src/secrets.ts), [CLI](scripts/secrets.mjs)                                 |
-| Host y UI de la demo                   | [host](apps/frontend/src/app.ts), [demo](modules/demo/src/frontend.ts), [browser-runtime.ts](apps/frontend/src/browser-runtime.ts)           |
-| Contratos y YAML                       | [contracts](packages/contracts/src/index.ts), [config](packages/config/src/index.ts)                                                         |
-| Paquetes y Swagger                     | [release.mjs](scripts/release.mjs), [swagger.ts](apps/backend/src/swagger.ts), [pruebas](tests/release/artifact.test.mjs)                    |
-| CDK, IAM y hooks de producto           | [entry.ts](infra/src/entry.ts), [permissions.ts](infra/src/permissions.ts), [product.ts](infra/src/product.ts)                               |
-| Pipeline AWS                           | [platform.ts](infra/src/platform.ts), [pipeline-build.mjs](scripts/pipeline-build.mjs)                                                       |
-| Launcher: servidor y planes            | [server.mjs](utils/deploy-assistant/server.mjs), [plan-runner.ts](utils/deploy-assistant/plan-runner.ts)                                     |
-| Launcher: CLI para agentes             | [guía](utils/deploy-assistant/CLI.md), [cli.mjs](utils/deploy-assistant/cli.mjs), [cli-client.mjs](utils/deploy-assistant/cli-client.mjs)    |
-| Launcher: token temporal del almacén   | [cifrado](utils/deploy-assistant/unlock-token.mjs), [registro](utils/deploy-assistant/unlock-token-store.mjs)                                |
-| Launcher: configuración y runtime      | [runtime-configuration.mjs](utils/deploy-assistant/runtime-configuration.mjs), [local-runtime.mjs](utils/deploy-assistant/local-runtime.mjs) |
-| Launcher: publicación SFTP/Passenger   | [sftp-runtime.mjs](utils/deploy-assistant/sftp-runtime.mjs), [passenger-runtime.mjs](utils/deploy-assistant/passenger-runtime.mjs)           |
-| Pruebas, actualización y smoke         | [test.mjs](scripts/test.mjs), [product-update.test.mjs](tests/product-update.test.mjs), [smoke.mjs](scripts/smoke.mjs)                       |
+| Cambio                                  | Entrada                                                                                                                                      |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Composición Node/Passenger/Lambda       | [application.ts](apps/backend/src/application.ts), [server.ts](apps/backend/src/server.ts), [lambda.ts](apps/backend/src/lambda.ts)          |
+| HTTP, cookies y seguridad               | [app.ts](apps/backend/src/app.ts), [extension-routes.ts](apps/backend/src/extension-routes.ts)                                               |
+| API pública y aislamiento del producto  | [extension-api](packages/extension-api/src/backend.ts), [product.ts](apps/backend/src/product.ts)                                            |
+| Demo e inicialización del fork          | [demo](modules/demo/src/backend.ts), [product.mjs](scripts/product.mjs)                                                                      |
+| OIDC y sesión                           | [oidc.ts](apps/backend/src/oidc.ts), [auth.test.mjs](tests/auth.test.mjs)                                                                    |
+| Proveedores y documentos                | [runtime.ts](apps/backend/src/runtime.ts), [ports.ts](apps/backend/src/ports.ts); adaptadores `*-repository.ts`                              |
+| Ficheros y secretos                     | [files.ts](apps/backend/src/files.ts), [secrets.ts](apps/backend/src/secrets.ts), [CLI](scripts/secrets.mjs)                                 |
+| Host y UI de la demo                    | [host](apps/frontend/src/app.ts), [demo](modules/demo/src/frontend.ts), [browser-runtime.ts](apps/frontend/src/browser-runtime.ts)           |
+| Contratos y YAML                        | [contracts](packages/contracts/src/index.ts), [config](packages/config/src/index.ts)                                                         |
+| Paquetes y Swagger                      | [release.mjs](scripts/release.mjs), [swagger.ts](apps/backend/src/swagger.ts), [pruebas](tests/release/artifact.test.mjs)                    |
+| CDK, IAM y hooks de producto            | [entry.ts](infra/src/entry.ts), [permissions.ts](infra/src/permissions.ts), [product.ts](infra/src/product.ts)                               |
+| Pipeline AWS                            | [platform.ts](infra/src/platform.ts), [pipeline-build.mjs](scripts/pipeline-build.mjs)                                                       |
+| Launcher: servidor y planes             | [server.mjs](utils/deploy-assistant/server.mjs), [plan-runner.ts](utils/deploy-assistant/plan-runner.ts)                                     |
+| Launcher: CLI para agentes              | [guía](utils/deploy-assistant/CLI.md), [cli.mjs](utils/deploy-assistant/cli.mjs), [cli-client.mjs](utils/deploy-assistant/cli-client.mjs)    |
+| Launcher: sesión en memoria del almacén | [vault-session.mjs](utils/deploy-assistant/vault-session.mjs), [pruebas](tests/deploy-vault-session.test.mjs)                                |
+| Launcher: configuración y runtime       | [runtime-configuration.mjs](utils/deploy-assistant/runtime-configuration.mjs), [local-runtime.mjs](utils/deploy-assistant/local-runtime.mjs) |
+| Launcher: publicación SFTP/Passenger    | [sftp-runtime.mjs](utils/deploy-assistant/sftp-runtime.mjs), [passenger-runtime.mjs](utils/deploy-assistant/passenger-runtime.mjs)           |
+| Comparador de infraestructura (forks)   | [guía](utils/template-diff/README.md), [compare.mjs](utils/template-diff/compare.mjs), [pruebas](tests/template-diff.test.mjs)               |
+| Pruebas, actualización y smoke          | [test.mjs](scripts/test.mjs), [product-update.test.mjs](tests/product-update.test.mjs), [smoke.mjs](scripts/smoke.mjs)                       |
 
 ## Trabajo y verificación
 

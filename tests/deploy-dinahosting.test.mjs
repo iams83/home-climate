@@ -13,6 +13,7 @@ import {
   validateTarget,
   packageManifest,
   comparePackage,
+  removeExtraFiles,
   uploadPackage,
   connectOptions,
   defaultSftp,
@@ -226,6 +227,7 @@ async function controllerFixture(t, extras = {}) {
   const { root, manifest } = await bundle(fixtureEnvironment),
     memory = memorySftp(),
     calls = [];
+  memory.dirs.add('/app/' + fixtureEnvironment);
   const controller = createDinahostingController({
     root,
     env: {
@@ -379,16 +381,7 @@ async function publishedUpdate(t) {
     yaml: 'configuration:\n  demo:\n    signingSecret: ${secret.demo.signingKey}\n',
     encoded: encryptSecrets({ 'demo.signingKey': 'fixture-value' }, 'fixture-generation-key-16'),
   });
-  for (const step of [
-    'prepare',
-    'build',
-    'config',
-    'runtime',
-    'hosting',
-    'connect',
-    'compare',
-    'maintenance',
-  ])
+  for (const step of ['prepare', 'build', 'config', 'runtime', 'connect', 'compare', 'maintenance'])
     await run(f.controller, step, { confirmation: 'confirmed' });
   const comparison = (await f.controller.snapshot()).comparison;
   await run(f.controller, 'upload', { confirmation: 'confirmed', plan: comparison.id });
@@ -1046,7 +1039,6 @@ for (const environment of ['dev', 'main'])
       'build',
       'config',
       'runtime',
-      'hosting',
       'connect',
       'compare',
       'maintenance',
@@ -1123,7 +1115,7 @@ test('Dinahosting: instalar y actualizar exigen un runtime vigente; test conserv
   });
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
   assert.throws(
-    () => controller.launch('hosting', { confirmation: 'confirmed' }),
+    () => controller.launch('maintenance', { confirmation: 'confirmed' }),
     /pasos anteriores/,
   );
   controller.launch('runtime');
@@ -1147,17 +1139,15 @@ test('Dinahosting: instalar y actualizar exigen un runtime vigente; test conserv
   assert.equal(state.steps.find((step) => step.id === 'runtime').completed.manual, false);
   assert.equal(state.runtimeGeneration.uploaded, false);
   assert.equal(memory.writes.length, 0);
-  await run(controller, 'hosting', { confirmation: 'confirmed' });
   controller.invalidateRuntime();
   assert.equal(
     (await controller.snapshot()).steps.find((step) => step.id === 'runtime').completed,
     null,
   );
   controller.select({ process: 'update' });
-  assert.deepEqual(
-    (await controller.snapshot()).steps.slice(0, 6).map((step) => step.id),
-    ['git-clean', 'prepare', 'build', 'config', 'runtime', 'hosting'],
-  );
+  const updateSteps = (await controller.snapshot()).steps.map((step) => step.id);
+  assert.ok(!updateSteps.includes('hosting'));
+  assert.ok(updateSteps.includes('maintenance'));
   controller.select({ process: 'test' });
   assert.ok(
     (await controller.snapshot()).steps.every(
@@ -1184,7 +1174,6 @@ test('Dinahosting: reaplicar el mismo acceso conserva generación y pasos tras u
     encoded: encryptSecrets({ 'demo.signingKey': 'fictional-value' }, 'fixture-generation-key-16'),
   });
   await run(controller, 'runtime');
-  await run(controller, 'hosting', { confirmation: 'confirmed' });
   memory.client.connect = async () => {
     throw new Error('fixture-SFTP-failure');
   };
@@ -1258,6 +1247,28 @@ for (const environment of ['dev', 'main'])
       context: 'fixture-' + environment,
       revision,
     };
+    const mountFile = resolve(root, `config/deployments/${environment}/dinahosting.yaml`);
+    const writeSftpMount = async (url, fp = fingerprint) => {
+      await writeFile(
+        mountFile,
+        `app:\n  publicUrl: https://${environment}.example.invalid\n  homeDir: /srv/fixture-project/${environment}\ninfrastructure:\n  provider: sftp_copy\n  sftp:\n    url: '${url}'\n    password: '\${secret.publish.password}'\n    fingerprint: '${fp}'\n`,
+      );
+    };
+    const masterPassword = 'fixture-dinahosting-http-master-16';
+    await mkdir(resolve(root, '.local/local'), { recursive: true });
+    await writeFile(
+      resolve(root, '.local/local/secrets.enc.json'),
+      encryptSecrets(
+        {
+          'publish.password': 'fixture-password',
+          'global.demo.signingKey': 'fixture-value',
+          'google.clientSecret': 'fixture-value',
+          'mysql.connection': 'mysql://u:p@127.0.0.1/db',
+        },
+        masterPassword,
+      ),
+    );
+    await writeSftpMount(`sftp://fixture-user@127.0.0.1:22/app/${environment}`);
     const assistant = createAssistantServer({
       root,
       controller: { snapshot: async () => ({}), activity: () => ({}), close: async () => {} },
@@ -1274,71 +1285,49 @@ for (const environment of ['dev', 'main'])
         headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
         body: JSON.stringify({ destination: 'dinahosting', context: context.context, ...body }),
       });
-    const unavailable = await post('/api/configuration/runtime-template');
+    assert.equal(
+      (
+        await fetch(origin + '/api/vault/unlock', {
+          method: 'POST',
+          headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ password: masterPassword }),
+        })
+      ).status,
+      200,
+    );
+    const unavailable = await post('/api/configuration/runtime-prepare');
     assert.equal(unavailable.status, 409);
     const unavailableBody = await unavailable.json();
     assert.match(unavailableBody.error, /Aplicar acceso SFTP/);
     assert.equal(unavailableBody.code, 'SFTP_ACCESS_NOT_APPLIED');
-    const access = {
-      'sftp.uri': `sftp://fixture-user:fixture-password@127.0.0.1:22/app/${environment}`,
-      'sftp.fingerprint': fingerprint,
-    };
-    const profile = await post('/api/deployment/profile', {
-      ...access,
-      'config.privatefile': '',
-    });
+    const profile = await post('/api/deployment/profile/apply');
     assert.equal(profile.status, 200, await profile.text());
     for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
     const before = await controller.snapshot();
-    const response = await post('/api/configuration/runtime-template');
+    const response = await post('/api/configuration/runtime-prepare');
     assert.equal(response.status, 200, await response.clone().text());
-    const template = await response.json();
-    assert.match(template.generation, /^[A-Za-z0-9]{8}$/);
+    const prepared = await response.json();
+    assert.match(prepared.generation, /^[A-Za-z0-9]{8}$/);
     assert.equal(
-      template.runtimeFile,
-      `/app/${environment}/.local/runtime/${template.generation}/runtime.yaml`,
+      prepared.runtimeFile,
+      `/srv/fixture-project/${environment}/.local/runtime/${prepared.generation}/runtime.yaml`,
     );
-    assert.equal(
-      template.serverRuntimeFile,
-      `/srv/fixture-project/${environment}/.local/runtime/${template.generation}/runtime.yaml`,
-    );
-    assert.deepEqual(template.names, [
-      'global.demo.signingKey',
-      'google.clientSecret',
-      'mysql.connection',
-    ]);
-    assert.match(template.yaml, /file: .local\/runtime\//);
-    const staged = await post('/api/configuration/runtime-stage', {
-      reference: template.generation,
-      encoded: encryptSecrets(
-        Object.fromEntries(template.names.map((name) => [name, 'fixture-value'])),
-        'fixture-generation-password',
-      ),
-    });
-    assert.equal(staged.status, 200, await staged.text());
+    assert.equal(prepared.count, 3);
     const after = await run(controller, 'runtime');
     for (const step of ['prepare', 'dependencies', 'build', 'config'])
       assert.deepEqual(
         after.steps.find((item) => item.id === step).completed,
         before.steps.find((item) => item.id === step).completed,
       );
-    await run(controller, 'hosting', { confirmation: 'confirmed' });
     t.mock.timers.tick(31 * 60 * 1000);
     const expired = await controller.snapshot();
     assert.equal(expired.targets[0].hasCredentials, false);
-    const changedAccess = await post('/api/deployment/profile', {
-      ...access,
-      renew: 'true',
-      'sftp.uri': 'sftp://fixture-user:other-password@127.0.0.1:22/app/other',
-    });
+    await writeSftpMount('sftp://fixture-user@127.0.0.1:22/app/other');
+    const changedAccess = await post('/api/deployment/profile/apply', { renew: 'true' });
     assert.equal(changedAccess.status, 409);
     assert.equal((await controller.snapshot()).targets[0].hasCredentials, false);
-    const renewedAccess = await post('/api/deployment/profile', {
-      ...access,
-      renew: 'true',
-      'sftp.uri': `sftp://%66ixture-user:fixture-%70assword@127.0.0.1/app/${environment}/`,
-      'sftp.fingerprint': fingerprint + '=',
-    });
+    await writeSftpMount(`sftp://%66ixture-user@127.0.0.1/app/${environment}/`, fingerprint + '=');
+    const renewedAccess = await post('/api/deployment/profile/apply', { renew: 'true' });
     assert.equal(renewedAccess.status, 200, await renewedAccess.text());
     const renewed = await controller.snapshot();
     assert.equal(renewed.targets[0].hasCredentials, true);
@@ -1346,44 +1335,8 @@ for (const environment of ['dev', 'main'])
     assert.deepEqual(renewed.runtimeGeneration, expired.runtimeGeneration);
     assert.deepEqual(renewed.built, expired.built);
     await run(controller, 'connect');
-    const clearedProfile = await post('/api/deployment/profile');
-    assert.equal(clearedProfile.status, 200);
-    const beforeRestore = await controller.snapshot();
-    const wrongTarget = await post('/api/deployment/profile', {
-      ...access,
-      renew: 'true',
-      'sftp.uri': 'sftp://fixture-user:fixture-password@other.example:22/app/other',
-    });
-    assert.equal(wrongTarget.status, 409);
-    const wrongLayer = await post('/api/deployment/profile', {
-      ...access,
-      renew: 'true',
-      'config.privatefile': '/private/changed.yaml',
-    });
-    assert.equal(wrongLayer.status, 409);
-    const restoredAccess = await post('/api/deployment/profile', { ...access, renew: 'true' });
-    assert.equal(restoredAccess.status, 200, await restoredAccess.text());
-    const restored = await controller.snapshot();
-    assert.deepEqual(restored.steps, beforeRestore.steps);
-    assert.deepEqual(restored.built, beforeRestore.built);
-    assert.deepEqual(restored.runtimeGeneration, beforeRestore.runtimeGeneration);
-    await run(controller, 'connect');
-    const nextResponse = await post('/api/configuration/runtime-template');
-    assert.equal(nextResponse.status, 200);
-    const nextTemplate = await nextResponse.json();
-    const equivalentProfile = await post('/api/deployment/profile', {
-      'sftp.fingerprint': fingerprint + '=',
-      'sftp.uri': `sftp://%66ixture-user:fixture-%70assword@127.0.0.1/app/${environment}/`,
-    });
-    assert.equal(equivalentProfile.status, 200, await equivalentProfile.text());
-    const nextStage = await post('/api/configuration/runtime-stage', {
-      reference: nextTemplate.generation,
-      encoded: encryptSecrets(
-        Object.fromEntries(nextTemplate.names.map((name) => [name, 'fixture-value'])),
-        'fixture-next-password',
-      ),
-    });
-    assert.equal(nextStage.status, 200, await nextStage.text());
+    const nextResponse = await post('/api/configuration/runtime-prepare');
+    assert.equal(nextResponse.status, 200, await nextResponse.clone().text());
   });
 
 test('Dinahosting HTTP: un perfil incompleto retira credenciales sin borrar destino, paquete ni pasos', async (t) => {
@@ -1391,6 +1344,12 @@ test('Dinahosting HTTP: un perfil incompleto retira credenciales sin borrar dest
   for (const step of ['prepare', 'dependencies', 'build', 'config']) await run(controller, step);
   const before = await controller.snapshot();
   const context = { branch: 'dev', environment: 'dev', context: 'fixture-dev' };
+  const masterPassword = 'fixture-incomplete-profile-master-16';
+  await mkdir(resolve(root, '.local/local'), { recursive: true });
+  await writeFile(
+    resolve(root, '.local/local/secrets.enc.json'),
+    encryptSecrets({ placeholder: 'fixture' }, masterPassword),
+  );
   const assistant = createAssistantServer({
     root,
     controller: { snapshot: async () => ({}), activity: () => ({}), close: async () => {} },
@@ -1401,7 +1360,17 @@ test('Dinahosting HTTP: un perfil incompleto retira credenciales sin borrar dest
   t.after(() => assistant.close());
   const origin = `http://127.0.0.1:${assistant.server.address().port}`;
   const { csrf } = await (await fetch(origin + '/api/deployment/state')).json();
-  const response = await fetch(origin + '/api/deployment/profile', {
+  assert.equal(
+    (
+      await fetch(origin + '/api/vault/unlock', {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ password: masterPassword }),
+      })
+    ).status,
+    200,
+  );
+  const response = await fetch(origin + '/api/deployment/profile/apply', {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
     body: JSON.stringify({ destination: 'dinahosting', context: 'fixture-dev' }),
@@ -1487,17 +1456,12 @@ async function dinahostingUI(state) {
     unifiedSource: () => ({
       unlocked: () => environment.unlocked,
       names: () => environment.vaultNames ?? [],
-      removeSaved: async (names) => {
-        if (!environment.unlocked) return null;
-        environment.cleaned = [...names];
-        environment.vaultNames = environment.vaultNames.filter((name) => !names.includes(name));
-        return names.length;
+      sync: async () => {},
+      reveal: async (name) => {
+        environment.passwordName = name;
+        return 'fixture-generation-key-16';
       },
     }),
-    unifiedSecret: (name) => {
-      environment.passwordName = name;
-      return 'fixture-generation-key-16';
-    },
     renderRuntimeConfiguration: () => '<form data-runtime-editor>fixture config</form>',
     renderDeploymentConfiguration: () => '',
     renderStepOperations: () => '',
@@ -1514,6 +1478,21 @@ async function dinahostingUI(state) {
     Error,
     document: { querySelector: (selector) => (selector === '#modal' ? environment.dialog : null) },
     fetch: async (url, options) => {
+      if (url === '/api/dinahosting/clean-runtime-keys') {
+        if (!environment.unlocked)
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({ error: 'Almacén bloqueado.', code: 'VAULT_LOCKED' }),
+          };
+        const names = obsoleteRuntimeKeyNames(environment.state);
+        const removed = (environment.vaultNames ?? []).filter((name) => names.includes(name));
+        environment.cleaned = [...removed];
+        environment.vaultNames = (environment.vaultNames ?? []).filter(
+          (name) => !names.includes(name),
+        );
+        return { ok: true, json: async () => ({ removed: removed.length, names: removed }) };
+      }
       if (options?.body) {
         const call = { url, body: JSON.parse(options.body) };
         environment.calls.push(call);
@@ -1728,7 +1707,7 @@ for (const trigger of ['retry-removal', 'run-plan'])
 
 for (const mode of ['run', 'run-plan', 'confirm'])
   test(`UI Dinahosting: renueva SFTP antes de ${mode} y conserva el progreso; el maestro bloqueado detiene la renovación`, async () => {
-    const step = mode === 'confirm' ? 'upload' : 'connect';
+    const step = mode === 'confirm' ? 'maintenance' : 'connect';
     const state = {
       csrf: 'fixture',
       selected: 'main',
@@ -1882,11 +1861,11 @@ test('UI Dinahosting: el plan configura Passenger con la clave correcta y luego 
     environment.state.job = { step: body.step, status: 'passed' };
   };
   await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
-  assert.equal(environment.passwordName, 'launcher.runtime.dinahosting.main.fixture-new.password');
   assert.deepEqual(
     environment.calls.map((call) => call.body),
-    [{ step: 'passenger', generation: 'fixture-new', password: 'fixture-generation-key-16' }],
+    [{ step: 'passenger', generation: 'fixture-new' }],
   );
+  assert.doesNotMatch(JSON.stringify(environment.calls), /password/);
   assert.doesNotMatch(JSON.stringify(environment.state), /fixture-generation-key-16/);
 });
 
@@ -1988,6 +1967,10 @@ test('Passenger SFTP: conserva directivas, reemplaza SetEnv, rota la generación
   assert.ok(text.startsWith('# BEGIN web-template runtime\nRewriteEngine On\n'));
   assert.match(text, /apps\|config\|product\|_product\|swagger-ui/);
   assert.match(text, /ENVIRONMENT\|APPLICATION/);
+  assert.match(text, /RewriteRule \^\$ index\.html \[END\]/);
+  assert.ok(text.includes('RewriteRule ^[A-Za-z0-9_-]+$ index.html [END]'));
+  assert.ok(text.includes('RewriteRule ^(?:api|assets)(?:/|$) - [END,NC]'));
+  assert.ok(text.includes('RewriteRule ^[A-Za-z0-9_-]+/.+$ index.html [END]'));
   assert.match(memory.files.get('/app/dev/.local/.htaccess').toString(), /Require all denied/);
   await configurePassenger(memory.client, settings, runtime, 'fixture-new-key-"quote"-\\slash');
   text = memory.files.get(rootFile).toString();
@@ -2290,13 +2273,37 @@ test('UI Dinahosting: Ejecutar plan prepara runtime y se detiene ante la primera
   await ui.dinahostingClick({ dataset: { dinahostingAction: 'run-plan' } });
   assert.deepEqual(
     environment.calls.map((call) => call.body.step),
-    ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'runtime'],
+    ['git-clean', 'prepare', 'dependencies', 'build', 'config', 'runtime', 'connect', 'compare'],
   );
   assert.deepEqual(environment.prepared, ['dinahosting']);
   assert.match(ui.renderDinahosting('process'), /Continuar plan|confirma/);
   assert.ok(
     !environment.calls.some((call) => call.body.confirmation || call.body.step === 'upload'),
   );
+  // Al confirmar mantenimiento, el plan continúa directamente a upload y passenger sin volver a preguntar.
+  environment.state.comparison = { id: 'reviewed-plan-id', entries: [] };
+  environment.state.runtimeGeneration = {
+    generation: 'Gen12345',
+    runtimeFile: '/app/dev/.local/runtime/Gen12345/runtime.yaml',
+    keyEnv: 'WEB_TEMPLATE_SECRETS_KEY',
+    uploaded: false,
+  };
+  await ui.refreshDinahosting();
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'run' } });
+  environment.onPost = ({ body }) => {
+    if (!body.step) return;
+    if (body.step === 'upload') environment.state.runtimeGeneration.uploaded = true;
+    environment.state.steps.find((step) => step.id === body.step).completed = { manual: false };
+    environment.state.job = { step: body.step, status: 'passed' };
+  };
+  await ui.dinahostingClick({ dataset: { dinahostingAction: 'confirm' } });
+  assert.deepEqual(
+    environment.calls.slice(8).map((call) => call.body.step),
+    ['maintenance', 'upload', 'passenger'],
+  );
+  assert.equal(environment.calls[8].body.confirmation, 'confirmed');
+  assert.equal(environment.calls[9].body.plan, 'reviewed-plan-id');
+  assert.equal(environment.calls[9].body.confirmation, undefined);
 });
 
 test('Dinahosting: valida destinos separados, producción y rutas sin traversal', () => {
@@ -2392,12 +2399,18 @@ test('Dinahosting: el manifiesto de producto incluye solo sus destinos declarado
   }
   const manifest = await packageManifest(root, { environment: 'dev', revision });
   assert.deepEqual(
-    manifest.files.filter((entry) => entry.path.includes('product/config/destinations/')).map((entry) => entry.path),
+    manifest.files
+      .filter((entry) => entry.path.includes('product/config/destinations/'))
+      .map((entry) => entry.path),
     ['product/config/destinations/dinahosting.yaml'],
   );
   await writeFile(
     resolve(output, 'APPLICATION'),
-    JSON.stringify({ mode: 'product', templateApi: 2, destinations: ['dinahosting', 'dinahosting'] }),
+    JSON.stringify({
+      mode: 'product',
+      templateApi: 2,
+      destinations: ['dinahosting', 'dinahosting'],
+    }),
   );
   await assert.rejects(packageManifest(root, { environment: 'dev', revision }), /API de producto/);
 });
@@ -2405,14 +2418,19 @@ test('Dinahosting: el manifiesto de producto incluye solo sus destinos declarado
 test('Dinahosting: comparación por hash, copia verificada, sin borrar extras ni leer privados remotos', async () => {
   const { manifest } = await bundle(),
     memory = memorySftp();
+  memory.dirs.add('/app/dev/apps');
+  memory.dirs.add('/app/dev/apps/backend');
+  memory.dirs.add('/app/dev/apps/backend/dist');
   memory.files.set('/app/dev/start.cjs', Buffer.from('fixture-entry'));
   memory.files.set('/app/dev/apps/backend/dist/server.js', Buffer.from('fixture-changed'));
+  memory.files.set('/app/dev/index.php', Buffer.from('fixture-legacy-php'));
   memory.files.set('/app/dev/.htaccess', Buffer.from('fixture-directives'));
   memory.files.set('/app/dev/tmp/restart.txt', Buffer.from('fixture-restart'));
   memory.files.set('/app/dev/secret-fixture.json', Buffer.from('fixture-private'));
   const plan = await comparePackage(memory.client, settings, manifest);
   assert.equal(plan.find((f) => f.path === 'start.cjs').action, 'same');
   assert.equal(plan.find((f) => f.path === 'apps/backend/dist/server.js').action, 'replace');
+  assert.equal(plan.find((f) => f.path === 'index.php').action, 'extra');
   assert.equal(await uploadPackage(memory.client, settings, manifest, plan), 9);
   assert.equal(memory.writes.at(-1), '/app/dev/REVISION');
   for (const file of manifest.files)
@@ -2423,6 +2441,7 @@ test('Dinahosting: comparación por hash, copia verificada, sin borrar extras ni
       file.hash,
     );
   assert.equal(memory.files.get('/app/dev/.htaccess').toString(), 'fixture-directives');
+  assert.equal(memory.files.get('/app/dev/index.php').toString(), 'fixture-legacy-php');
   assert.ok(
     !memory.reads.some(
       (p) => p.includes('secret-fixture') || p.includes('.htaccess') || p.includes('/tmp/'),
@@ -2440,6 +2459,28 @@ test('Dinahosting: invalida plan con cambios remotos del mismo tamaño y bloquea
   memory.links.add('/app/dev/config');
   await assert.rejects(comparePackage(memory.client, settings, manifest), /enlace/);
 });
+test('Dinahosting: primera instalación permite comparar, subir y cerrar limpieza cuando remoteDir todavía no existe', async () => {
+  const { manifest } = await bundle(),
+    memory = memorySftp();
+  memory.dirs.delete('/app/dev');
+  const plan = await comparePackage(memory.client, settings, manifest);
+  assert.equal(plan.length, manifest.files.length);
+  assert.ok(plan.every((entry) => entry.action === 'create'));
+  assert.equal(await uploadPackage(memory.client, settings, manifest, plan), manifest.files.length);
+  const cleanup = await removeExtraFiles(memory.client, settings, manifest, plan);
+  assert.deepEqual(cleanup.deleted, []);
+  assert.deepEqual(cleanup.failures, []);
+  assert.ok(cleanup.entries.every((entry) => entry.action === 'same'));
+
+  const racing = memorySftp();
+  racing.dirs.delete('/app/dev');
+  await assert.rejects(
+    comparePackage(racing.client, settings, manifest, () => {
+      racing.dirs.add('/app/dev');
+    }),
+    /carpeta remota cambió/,
+  );
+});
 test('Dinahosting: pasos reales, orden, confirmaciones, exclusión mutua y credenciales fuera de snapshots/comandos', async (t) => {
   const { controller, memory, calls } = await controllerFixture(t);
   assert.throws(() => controller.launch('upload'), /anteriores/);
@@ -2447,19 +2488,24 @@ test('Dinahosting: pasos reales, orden, confirmaciones, exclusión mutua y crede
   await run(controller, 'dependencies');
   await run(controller, 'build');
   await run(controller, 'config');
-  controller.launch('hosting');
-  let state = await settle(controller);
-  assert.equal(state.job.status, 'failed');
-  await run(controller, 'hosting', { confirmation: 'confirmed' });
   await run(controller, 'connect');
-  state = await run(controller, 'compare');
+  memory.files.set('/app/dev/index.php', Buffer.from('fixture-legacy-php'));
+  let state = await run(controller, 'compare');
+  assert.ok(!state.steps.some((step) => step.id === 'clean-extras'));
   const plan = state.comparison.id;
-  await run(controller, 'maintenance', { confirmation: 'confirmed' });
-  controller.launch('upload', { plan: 'wrong', confirmation: 'confirmed' });
+  controller.launch('maintenance');
+  state = await settle(controller);
+  assert.equal(state.job.status, 'failed');
+  await run(controller, 'maintenance', { confirmation: 'confirmed', plan });
+  controller.launch('upload', { plan: 'wrong' });
   state = await settle(controller);
   assert.equal(state.job.status, 'failed');
   assert.equal(memory.writes.length, 0);
-  state = await run(controller, 'upload', { plan, confirmation: 'confirmed' });
+  state = await run(controller, 'upload', { plan });
+  assert.equal(memory.files.has('/app/dev/index.php'), false);
+  assert.ok(
+    state.logs.some((entry) => entry.text.includes('Extra eliminado y verificado: index.php')),
+  );
   await run(controller, 'restart', { confirmation: 'confirmed' });
   await run(controller, 'smoke');
   await run(controller, 'accept', { confirmation: 'confirmed' });
@@ -2827,6 +2873,42 @@ test(
             sftp.on('REMOVE', (id, path) => {
               memory.files.delete(path);
               sftp.status(id, C.OK);
+            });
+            sftp.on('OPENDIR', (id, path) => {
+              if (!memory.dirs.has(path)) {
+                sftp.status(id, C.NO_SUCH_FILE);
+                return;
+              }
+              const h = Buffer.alloc(4);
+              h.writeUInt32BE(next);
+              handles.set(next++, { path, read: false });
+              sftp.handle(id, h);
+            });
+            sftp.on('READDIR', (id, h) => {
+              const handle = handles.get(h.readUInt32BE());
+              if (!handle || handle.read) {
+                sftp.status(id, C.EOF);
+                return;
+              }
+              handle.read = true;
+              const prefix = handle.path === '/' ? '/' : handle.path + '/';
+              const names = [
+                ...new Set([...memory.files.keys(), ...memory.dirs, ...memory.links]),
+              ].filter(
+                (entry) => entry.startsWith(prefix) && !entry.slice(prefix.length).includes('/'),
+              );
+              if (!names.length) {
+                sftp.status(id, C.EOF);
+                return;
+              }
+              sftp.name(
+                id,
+                names.map((entry) => ({
+                  filename: entry.slice(prefix.length),
+                  longname: entry.slice(prefix.length),
+                  attrs: attrs(entry),
+                })),
+              );
             });
             sftp.on('CLOSE', (id, h) => {
               handles.delete(h.readUInt32BE());

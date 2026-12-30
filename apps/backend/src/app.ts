@@ -156,13 +156,13 @@ export function createApp(
       return c.json({ error: { code: 'API_NOT_FOUND' } }, 404);
     await next();
   });
-  app.use(
-    `${api}/*`,
-    bodyLimit({
-      maxSize: 65536,
-      onError: (c) => c.json({ error: { code: 'BODY_TOO_LARGE' } }, 413),
-    }),
-  );
+  app.use(`${api}/*`, async (c, next) => {
+    const route = routes.find((candidate) => candidate.matches(c.req.path, c.req.method));
+    return bodyLimit({
+      maxSize: route?.spec.maxBodySize ?? 65536,
+      onError: (context) => context.json({ error: { code: 'BODY_TOO_LARGE' } }, 413),
+    })(c, next);
+  });
   const demoEcho =
     config.demo.enabled && provider
       ? createDemoEcho()
@@ -200,6 +200,15 @@ export function createApp(
       return;
     }
     if (route?.spec.access === 'apiKey') throw new HttpError(401, 'API_KEY_REQUIRED');
+    if (route?.spec.access === 'public') {
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
+        const origin = c.req.header('Origin');
+        if (origin !== undefined && !isAllowedBrowserOrigin(config, origin))
+          throw new HttpError(403, 'ORIGIN_REJECTED');
+      }
+      await next();
+      return;
+    }
     const usesSession =
       [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
       route?.spec.access === 'session' ||

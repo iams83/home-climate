@@ -242,8 +242,8 @@ export async function safeRemote(sftp, path, expectedType) {
 }
 const targetProtectedDirectories = (target) =>
   Array.isArray(target.protectedDirectories) ? target.protectedDirectories : [];
-const isProtectedPath = (path, directories) =>
-  directories.some((directory) => path === directory || path.startsWith(directory + '/'));
+const isProtectedPath = (path, protectedDirectories) =>
+  protectedDirectories.some((directory) => path === directory || path.startsWith(directory + '/'));
 async function extraRemoteFiles(sftp, target, expectedPaths) {
   const root = target.remoteDir;
   const extras = [];
@@ -268,6 +268,7 @@ async function extraRemoteFiles(sftp, target, expectedPaths) {
       names.add(name);
     }
     for (const name of [...names].sort()) {
+      // Private and hidden areas are managed separately and may contain user data or secrets.
       if (privateName(name)) continue;
       if (++visited > 20000)
         fail('El inventario SFTP supera 20000 entradas. Revisa el destino.');
@@ -296,7 +297,8 @@ async function extraRemoteFiles(sftp, target, expectedPaths) {
             previous: null,
           });
       } else if (stat.isDirectory) {
-        if (!privateDirectoryName(name)) await walk(path, relativePath, depth + 1);
+        if (privateDirectoryName(name)) continue;
+        await walk(path, relativePath, depth + 1);
       } else if (stat.isFile) {
         if (!expectedPaths.has(relativePath))
           extras.push({
@@ -319,7 +321,7 @@ async function extraRemoteFiles(sftp, target, expectedPaths) {
   return extras;
 }
 export async function comparePackage(sftp, target, manifest, progress = () => {}) {
-  await safeRemote(sftp, target.remoteDir, 'd');
+  const rootType = await safeRemote(sftp, target.remoteDir, 'd');
   const entries = [];
   const expectedPaths = new Set(manifest.files.map((file) => file.path));
   for (const file of manifest.files) {
@@ -337,7 +339,10 @@ export async function comparePackage(sftp, target, manifest, progress = () => {}
     entries.push({ path: file.path, size: file.size, action, previous });
     progress(entries.length, manifest.files.length);
   }
-  entries.push(...(await extraRemoteFiles(sftp, target, expectedPaths)));
+  const currentRootType = await safeRemote(sftp, target.remoteDir, 'd');
+  if (currentRootType !== rootType)
+    fail('La carpeta remota cambió durante la comparación. Repite el chequeo SFTP.');
+  if (currentRootType) entries.push(...(await extraRemoteFiles(sftp, target, expectedPaths)));
   return entries;
 }
 export async function removeExtraFiles(sftp, target, manifest, reviewed, progress = () => {}) {
@@ -346,14 +351,15 @@ export async function removeExtraFiles(sftp, target, manifest, reviewed, progres
   const currentExtras = current.filter((entry) => entry.action === 'extra');
   if (JSON.stringify(currentExtras) !== JSON.stringify(reviewedExtras))
     fail('La lista de extras cambió desde la revisión. Mantén el sitio en mantenimiento y compara de nuevo.');
-  let deleted = 0;
-  let failed = 0;
-  for (const [index, entry] of reviewedExtras.entries()) {
+  const extras = reviewedExtras;
+  const deleted = [],
+    failures = [];
+  for (const [index, entry] of extras.entries()) {
     let failure = '';
     try {
-      const path = posix.join(target.remoteDir, entry.path);
-      const parent = posix.dirname(path);
-      const relativeParts = entry.path.split('/');
+      const path = posix.join(target.remoteDir, entry.path),
+        parent = posix.dirname(path),
+        relativeParts = entry.path.split('/');
       if (
         !path.startsWith(target.remoteDir + '/') ||
         isProtectedPath(path, targetProtectedDirectories(target))
@@ -368,8 +374,8 @@ export async function removeExtraFiles(sftp, target, manifest, reviewed, progres
         fail('El fichero está dentro de una ruta privada o de datos protegida.');
       if (!(await safeRemote(sftp, parent, 'd')))
         fail('La carpeta padre cambió desde la comparación. Repite la revisión SFTP.');
-      const stat = await sftp.lstat(path);
-      const sameType = entry.type === 'link' ? stat.isSymbolicLink : stat.isFile;
+      const stat = await sftp.lstat(path),
+        sameType = entry.type === 'link' ? stat.isSymbolicLink : stat.isFile;
       if (
         !sameType ||
         stat.size !== entry.size ||
@@ -380,17 +386,18 @@ export async function removeExtraFiles(sftp, target, manifest, reviewed, progres
       )
         fail('El fichero cambió desde la comparación. Vuelve a revisar la lista antes de borrar.');
       await sftp.delete(path);
-      if (await sftp.exists(path)) fail('El servidor no confirmó el borrado. Vuelve a consultar el destino.');
-      deleted++;
+      if (await sftp.exists(path))
+        fail('El servidor no confirmó el borrado. Vuelve a consultar el destino.');
+      deleted.push(entry.path);
     } catch (cause) {
       failure = removalFailure(cause, entry.path).message;
-      failed++;
+      failures.push({ path: entry.path, error: failure });
     }
-    progress(index + 1, reviewedExtras.length, entry, failure);
+    progress(index + 1, extras.length, entry, failure);
   }
   return {
     deleted,
-    failed,
+    failures,
     entries: await comparePackage(sftp, target, manifest),
   };
 }
@@ -400,7 +407,7 @@ export async function uploadPackage(sftp, target, manifest, reviewed, progress =
     fail('El destino ha cambiado desde la comparación. Revisa un nuevo plan antes de subir.');
   // REVISION is last. A failed/partial transfer must never be reported as a complete deployment.
   const pending = current
-    .filter((e) => e.action !== 'same')
+    .filter((e) => e.action === 'create' || e.action === 'replace')
     .sort((a, b) => (a.path === 'REVISION' ? 1 : b.path === 'REVISION' ? -1 : 0));
   for (let i = 0; i < pending.length; i++) {
     const entry = pending[i],
