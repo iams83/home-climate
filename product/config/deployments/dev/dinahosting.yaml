@@ -9,4 +9,6 @@ services:
 infrastructure:
   provider: sftp_copy
   sftp:
-    url: sftp://REPLACE_USER@example.invalid:22/REPLACE_SFTP_HOME/home-climate-dev
+    url: 'sftp://${secret.dinahosting.sftp.user}@example.invalid:22/REPLACE_SFTP_HOME/home-climate-dev'
+    password: '${secret.dinahosting.sftp.password}'
+    fingerprint: '${secret.dinahosting.sftp.fingerprint}'
