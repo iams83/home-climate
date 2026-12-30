@@ -326,34 +326,48 @@ test('home-climate: límite máximo de 10 perfiles bloquea el 11º pero permite 
   assert.equal(updated1.settings.comfortTargetC, 23);
 });
 
-test('home-climate: en invierno (días fríos) sugiere 8 minutos de ventilación en lugar de 30', async (t) => {
+test('home-climate: en invierno (días fríos) usa pulsos cortos de 8 minutos (2 pulsos por defecto o 1 si se desactiva)', async (t) => {
   const winterNow = Math.floor(Date.UTC(2026, 11, 30, 12, 0, 0) / 1000);
   const h = await createHarness(winterNow, { winter: true });
   t.after(() => h.close());
 
-  const view = await h.call('get', '/profiles/{profile}/view', { params: { profile: 'invierno' } });
-  assert.equal(view.settings.ventTargetMin, 30);
-  assert.equal(view.windows.ventTargetMin, 8);
-  assert.equal(view.windows.remainingVentMin, 8);
-  assert.match(view.forecast.todayLine, /0\/8m/);
+  // Default split-pulse mode: 2 x 8 min = 16 min daily target, each pulse prompts CloseNow at 8 min
+  const splitView = await h.call('get', '/profiles/{profile}/view', { params: { profile: 'invierno' } });
+  assert.equal(splitView.settings.ventTargetMin, 30);
+  assert.equal(splitView.settings.ventSplitEnabled, true);
+  assert.equal(splitView.windows.ventTargetMin, 16);
+  assert.equal(splitView.windows.remainingVentMin, 16);
+  assert.match(splitView.forecast.todayLine, /0\/16m/);
 
-  // Opening windows and waiting 8 minutes completes daily target and prompts to close (warn/orange)
+  // Opening windows and waiting 8 minutes completes Pulse 1 and prompts to close (warn/orange)
   await h.call('post', '/profiles/{profile}/actions', {
     params: { profile: 'invierno' },
     input: { action: 'toggle_windows' },
   });
   h.setNowSec(winterNow + 8 * 60);
   const after8 = await h.call('get', '/profiles/{profile}/view', { params: { profile: 'invierno' } });
-  assert.equal(after8.windows.remainingVentMin, 0);
   assert.equal(after8.windows.action, 'CloseNow');
   assert.equal(after8.windows.tone, 'warn');
   assert.equal(after8.windows.headline, '¡CIERRA!');
-  // Closing windows brings them back into desired state (ok/green)
+  assert.match(after8.windows.detail, /Pulso 1\/2/);
+
+  // Closing windows enters cooldown (>= 4h gap) waiting for Pulse 2 (ok/green)
   const closedAgain = await h.call('post', '/profiles/{profile}/actions', {
     params: { profile: 'invierno' },
     input: { action: 'toggle_windows' },
   });
   assert.equal(closedAgain.windows.tone, 'ok');
+  assert.equal(closedAgain.windows.action, 'WaitToday');
+  assert.match(closedAgain.windows.detail, /Pulso 2\/2/);
+
+  // Single-pulse mode (ventSplitEnabled: false) keeps single 8-min winter target
+  const singleView = await h.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'invierno-simple' },
+    input: { ventSplitEnabled: false },
+  });
+  assert.equal(singleView.windows.ventTargetMin, 8);
+  assert.equal(singleView.windows.remainingVentMin, 8);
+  assert.match(singleView.forecast.todayLine, /0\/8m/);
 });
 
 test('home-climate: definición y configuración restringen destinos a local y dinahosting sin AWS', () => {
@@ -885,4 +899,253 @@ test('home-climate (fachadas ponderadas): 4 NE + 1 S + 1 NO desglosa y pondera v
   assert.equal(synced.blinds.facades.find((f) => f.name === 'NE')?.isClosed, true);
   assert.equal(synced.blinds.facades.find((f) => f.name === 'S')?.isClosed, false);
   assert.equal(synced.blinds.facades.find((f) => f.name === 'NO')?.isClosed, false);
+});
+
+test('home-climate (Prioridad 1): sol matinal en día cálido, amanecer de refresco, AQI sin bucle y fachada fría minoritaria', async (t) => {
+  // 1a) Summer morning 08:30 CEST (06:30 UTC) on 30 C day, 20 C, direct East sun -> must shade (not "Aprovechar sol")
+  const t1 = Math.floor(Date.UTC(2026, 6, 15, 6, 30, 0) / 1000);
+  const h1 = await createCustomHarness(t1, {
+    currentTemp: 20.0,
+    tempFn: () => 20.0,
+    ghiFn: () => 350,
+    dniFn: () => 650,
+    dhiFn: () => 80,
+    todayMax: 30.0,
+    todayMin: 17.0,
+    sunriseOffsetSec: 4 * 3600 + 45 * 60,
+    sunsetOffsetSec: 19 * 3600 + 45 * 60,
+  });
+  t.after(() => h1.close());
+  const morningEast = await h1.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'verano-manana' },
+    input: { tzIana: 'Europe/Madrid', facadeCounts: [0, 0, 2, 0, 0, 0, 0, 0] },
+  });
+  assert.equal(morningEast.blinds.recommendedClosed, true);
+  assert.equal(morningEast.blinds.reason, 'Sol en todas');
+  assert.notEqual(morningEast.blinds.reason, 'Aprovechar sol');
+
+  // 1b) Summer sunrise 07:00 CEST (05:00 UTC) on 36 C heatwave day, 18.0 C -> keeps free-cooling active
+  const t2 = Math.floor(Date.UTC(2026, 6, 15, 4, 20, 0) / 1000);
+  const h2 = await createCustomHarness(t2, {
+    currentTemp: 18.0,
+    tempFn: () => 18.0,
+    ghiFn: () => 60,
+    dniFn: () => 100,
+    dhiFn: () => 30,
+    pastDays: [{ max: 36.0, min: 20.0 }],
+    todayMax: 36.0,
+    todayMin: 18.0,
+    sunriseOffsetSec: 4 * 3600 + 45 * 60,
+    sunsetOffsetSec: 19 * 3600 + 45 * 60,
+  });
+  t.after(() => h2.close());
+  await h2.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'amanecer' },
+    input: { tzIana: 'Europe/Madrid' },
+  });
+  await h2.call('post', '/profiles/{profile}/actions', {
+    params: { profile: 'amanecer' },
+    input: { action: 'toggle_windows' },
+  });
+  h2.setNowSec(t2 + 40 * 60); // 07:00 CEST (after 06:45 sunrise)
+  const afterSunrise = await h2.call('get', '/profiles/{profile}/view', {
+    params: { profile: 'amanecer' },
+  });
+  assert.equal(afterSunrise.windows.action, 'OpenComfortable');
+  assert.equal(afterSunrise.windows.headline, 'Refresco');
+
+  // 1c) High AQI=95 all day -> 8 min shock close then DoneToday (no ping-pong loop)
+  const t3 = Math.floor(Date.UTC(2026, 4, 15, 10, 0, 0) / 1000);
+  const aqStorage = new Map();
+  const aqRoutes = [];
+  const aqDisposers = [];
+  let aqNow = t3;
+  const aqBackend = createHomeClimateBackend({
+    fetcher: async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://api.open-meteo.com/v1/forecast')) {
+        return Response.json(
+          buildCustomForecast(aqNow, { currentTemp: 20, tempFn: () => 20, todayMax: 22, todayMin: 14 }),
+        );
+      }
+      const day0 = Math.floor(aqNow / 86400) * 86400;
+      const times = [];
+      const aqis = [];
+      const pols = [];
+      for (let h = 0; h < 48; h++) {
+        times.push(day0 - 2 * 3600 + h * 3600);
+        aqis.push(95);
+        pols.push(5);
+      }
+      return Response.json({
+        current: { european_aqi: 95, pm2_5: 42, grass_pollen: 5, olive_pollen: 0, birch_pollen: 0 },
+        hourly: { time: times, european_aqi: aqis, grass_pollen: pols, olive_pollen: pols, birch_pollen: pols },
+      });
+    },
+    nowMs: () => aqNow * 1000,
+  });
+  await aqBackend({
+    runtime: {
+      rootDir: resolve(import.meta.dirname, '../../..'),
+      homeDir: resolve(import.meta.dirname, '../../..'),
+      apiBase: '/api',
+      origin: 'http://localhost:3000',
+      destination: 'local',
+    },
+    capabilities: { files: true, database: false, auth: false },
+    routes: { register(spec, handler) { aqRoutes.push({ spec, handler }); } },
+    documents: {},
+    files: {
+      async check() {},
+      async get(k) { return aqStorage.get(k); },
+      async put(k, d) { aqStorage.set(k, new Uint8Array(d)); },
+      async delete(k) { aqStorage.delete(k); },
+    },
+    secrets: {},
+    configuration: {
+      public: { title: 'Clima Hogar', maxProfiles: 10 },
+      server: { maxProfiles: 10, weatherCacheSeconds: 900, weatherRetrySeconds: 60, openMeteoTimeoutMs: 5000 },
+    },
+    environment: 'main',
+    project: 'home-climate',
+    onDispose(fn) { aqDisposers.push(fn); },
+  });
+  t.after(async () => { for (const fn of aqDisposers) await fn(); });
+  const callAq = async (method, path, { params = {}, input } = {}) => {
+    const r = aqRoutes.find((x) => x.spec.method === method && x.spec.path === path);
+    const parsed = r.spec.input ? r.spec.input.parse(input) : undefined;
+    return r.spec.output.parse(
+      await r.handler({ request: new Request('http://localhost:3000/api/product' + path), params, query: {}, input: parsed }),
+    );
+  };
+  await callAq('put', '/profiles/{profile}/config', {
+    params: { profile: 'aqi-malo' },
+    input: { tzIana: 'Europe/Madrid' },
+  });
+  await callAq('post', '/profiles/{profile}/actions', {
+    params: { profile: 'aqi-malo' },
+    input: { action: 'toggle_windows' },
+  });
+  aqNow += 8 * 60;
+  const aqAfter8 = await callAq('get', '/profiles/{profile}/view', { params: { profile: 'aqi-malo' } });
+  assert.equal(aqAfter8.windows.action, 'CloseNow');
+  const aqAfterClose = await callAq('post', '/profiles/{profile}/actions', {
+    params: { profile: 'aqi-malo' },
+    input: { action: 'toggle_windows' },
+  });
+  assert.equal(aqAfterClose.windows.action, 'DoneToday');
+
+  // 1d) Winter minority cold facade (4 S + 1 N at 0 C) -> consistent CloseNow + recommendedClosed=true + Frío 1 N
+  const t4 = Math.floor(Date.UTC(2026, 11, 30, 12, 0, 0) / 1000);
+  const h4 = await createCustomHarness(t4, {
+    currentTemp: 0.0,
+    tempFn: () => 0.0,
+    ghiFn: () => 140,
+    dniFn: () => 220,
+    dhiFn: () => 60,
+    todayMax: 5.0,
+    todayMin: -2.0,
+    sunriseOffsetSec: 7 * 3600 + 30 * 60,
+    sunsetOffsetSec: 17 * 3600,
+  });
+  t.after(() => h4.close());
+  const mixedCold = await h4.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'frio-minoria' },
+    input: { tzIana: 'Europe/Madrid', insulation: 0, blindsDayColdC: 2, facadeCounts: [1, 0, 0, 0, 4, 0, 0, 0] },
+  });
+  assert.equal(mixedCold.blinds.recommendedClosed, true);
+  assert.equal(mixedCold.blinds.action, 'CloseNow');
+  assert.equal(mixedCold.blinds.reason, 'Frío 1 N');
+  assert.equal(mixedCold.blinds.facades.find((f) => f.name === 'N')?.close, true);
+  assert.equal(mixedCold.blinds.facades.find((f) => f.name === 'S')?.close, false);
+});
+
+test('home-climate (Prioridad 2-4): modo HVAC/adaptativo, voladizo Sur en verano y coordinación ventanas-persianas en frío', async (t) => {
+  // 2) HVAC mode ('free' vs 'ac') on a 35 C summer night at 23.0 C, 50% RH (Td ~12 C)
+  const nightUtc = Math.floor(Date.UTC(2026, 6, 15, 22, 0, 0) / 1000);
+  const hHvac = await createCustomHarness(nightUtc, {
+    currentTemp: 23.5,
+    currentHum: 50,
+    tempFn: () => 23.5,
+    humFn: () => 50,
+    ghiFn: () => 0,
+    dniFn: () => 0,
+    dhiFn: () => 0,
+    isDay: 0,
+    pastDays: [
+      { max: 35, min: 21 },
+      { max: 36, min: 22 },
+      { max: 35, min: 21 },
+    ],
+    todayMax: 35.0,
+    todayMin: 21.0,
+  });
+  t.after(() => hHvac.close());
+
+  const freeView = await hHvac.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'pasiva' },
+    input: { tzIana: 'UTC', hvacMode: 'free', freeCoolingMaxC: 22, summerComfortTargetC: 24 },
+  });
+  assert.equal(freeView.windows.action, 'FreeCoolOpen');
+
+  const acView = await hHvac.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'con-ac' },
+    input: { tzIana: 'UTC', hvacMode: 'ac', freeCoolingMaxC: 22, summerComfortTargetC: 24 },
+  });
+  assert.notEqual(acView.windows.action, 'FreeCoolOpen');
+
+  // 3) Summer solstice noon South facade (elev ~73 deg): normal recess stays open, flush glass closes
+  const solsticeNoon = Math.floor(Date.UTC(2026, 5, 21, 12, 15, 0) / 1000);
+  const hSol = await createCustomHarness(solsticeNoon, {
+    currentTemp: 26.0,
+    tempFn: () => 26.0,
+    ghiFn: () => 950,
+    dniFn: () => 850,
+    dhiFn: () => 120,
+    todayMax: 33.0,
+    todayMin: 18.0,
+  });
+  t.after(() => hSol.close());
+
+  const normalSouth = await hSol.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'sur-normal' },
+    input: { tzIana: 'Europe/Madrid', facadeCounts: [0, 0, 0, 0, 2, 0, 0, 0], facadeShading: [1, 1, 1, 1, 1, 1, 1, 1] },
+  });
+  assert.equal(normalSouth.blinds.recommendedClosed, false);
+
+  const flushSouth = await hSol.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'sur-despejada' },
+    input: { tzIana: 'Europe/Madrid', facadeCounts: [0, 0, 0, 0, 2, 0, 0, 0], facadeShading: [1, 1, 1, 1, 0, 1, 1, 1] },
+  });
+  assert.equal(flushSouth.blinds.recommendedClosed, true);
+  assert.equal(flushSouth.blinds.reason, 'Sol en todas');
+
+  // 4) Real-time window-blinds coordination: opening windows in cold dark day keeps cold blinds open ("Ventilando")
+  const coldNoon = Math.floor(Date.UTC(2026, 11, 30, 12, 0, 0) / 1000);
+  const hCold = await createCustomHarness(coldNoon, {
+    currentTemp: 1.0,
+    tempFn: () => 1.0,
+    ghiFn: () => 20,
+    dniFn: () => 0,
+    dhiFn: () => 20,
+    todayMax: 4.0,
+    todayMin: -1.0,
+    sunriseOffsetSec: 7 * 3600 + 30 * 60,
+    sunsetOffsetSec: 17 * 3600,
+  });
+  t.after(() => hCold.close());
+
+  const closedWinCold = await hCold.call('put', '/profiles/{profile}/config', {
+    params: { profile: 'coord-frio' },
+    input: { facadeMask: 1 << 0, blindsDayColdC: 2, insulation: 1 },
+  });
+  assert.equal(closedWinCold.blinds.recommendedClosed, true);
+  assert.equal(closedWinCold.blinds.reason, 'Frío extremo');
+
+  const openWinCold = await hCold.call('post', '/profiles/{profile}/actions', {
+    params: { profile: 'coord-frio' },
+    input: { action: 'toggle_windows' },
+  });
+  assert.equal(openWinCold.blinds.recommendedClosed, false);
+  assert.equal(openWinCold.blinds.reason, 'Ventilando');
 });

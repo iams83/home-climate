@@ -139,6 +139,19 @@ export function hasWeightedFacadeCounts(counts?: readonly number[]): boolean {
   return counts.some((c) => c > 1);
 }
 
+export function normalizeFacadeShading(shading?: readonly number[]): number[] {
+  const out = [1, 1, 1, 1, 1, 1, 1, 1];
+  if (!Array.isArray(shading) || shading.length !== 8) return out;
+  for (let i = 0; i < 8; i++) {
+    const v = shading[i];
+    out[i] = v === 0 || v === 2 ? v : 1;
+  }
+  return out;
+}
+
+export const hvacModeSchema = z.enum(['free', 'ac']);
+export type HvacMode = z.infer<typeof hvacModeSchema>;
+
 export function formatFacadeMaskEs(mask: number, counts?: readonly number[]): string {
   const weighted = hasWeightedFacadeCounts(counts);
   const parts: string[] = [];
@@ -168,16 +181,23 @@ export const climateSettingsSchema = z
       .array(z.number().int().min(0).max(20))
       .length(8)
       .optional(),
+    facadeShading: z
+      .array(z.number().int().min(0).max(2))
+      .length(8)
+      .optional(),
     daylightPriority: z.number().int().min(0).max(2).default(0),
     insulation: z.number().int().min(0).max(2).default(1),
+    hvacMode: hvacModeSchema.default('free'),
     ventStartMin: z.number().int().min(0).max(1439).default(8 * 60 + 30),
     ventEndMin: z.number().int().min(0).max(1439).default(23 * 60),
     weekendVentStartMin: z.number().int().min(0).max(1439).default(9 * 60 + 30),
     weekendVentEndMin: z.number().int().min(0).max(1439).default(23 * 60),
     ventTargetMin: z.number().int().min(5).max(60).default(30),
+    ventSplitEnabled: z.boolean().default(true),
     freeCoolingEnabled: z.boolean().default(true),
     freeCoolingMaxC: z.number().int().min(18).max(25).default(22),
     comfortTargetC: z.number().int().min(18).max(24).default(21),
+    summerComfortTargetC: z.number().int().min(20).max(28).default(24),
     blindsNightColdC: z.number().int().min(0).max(18).default(15),
     blindsDayColdC: z.number().int().min(DAY_COLD_OFF).max(10).default(2),
     blindsDayHotC: z.number().int().min(24).max(36).default(29),
@@ -203,16 +223,20 @@ export const climateSettingsInputSchema = z
     tzPosix: z.string().trim().min(1).max(64).optional(),
     facadeMask: z.number().int().min(0).max(255).optional(),
     facadeCounts: z.array(z.number().int().min(0).max(20)).length(8).optional(),
+    facadeShading: z.array(z.number().int().min(0).max(2)).length(8).optional(),
     daylightPriority: z.number().int().min(0).max(2).optional(),
     insulation: z.number().int().min(0).max(2).optional(),
+    hvacMode: hvacModeSchema.optional(),
     ventStartMin: z.number().int().min(0).max(1439).optional(),
     ventEndMin: z.number().int().min(0).max(1439).optional(),
     weekendVentStartMin: z.number().int().min(0).max(1439).optional(),
     weekendVentEndMin: z.number().int().min(0).max(1439).optional(),
     ventTargetMin: z.number().int().min(5).max(60).optional(),
+    ventSplitEnabled: z.boolean().optional(),
     freeCoolingEnabled: z.boolean().optional(),
     freeCoolingMaxC: z.number().int().min(18).max(25).optional(),
     comfortTargetC: z.number().int().min(18).max(24).optional(),
+    summerComfortTargetC: z.number().int().min(20).max(28).optional(),
     blindsNightColdC: z.number().int().min(0).max(18).optional(),
     blindsDayColdC: z.number().int().min(DAY_COLD_OFF).max(10).optional(),
     blindsDayHotC: z.number().int().min(24).max(36).optional(),
@@ -238,16 +262,20 @@ export function defaultClimateSettings(): ClimateSettings {
     tzPosix: 'UTC0',
     facadeMask: FACADE_BITS.NE | FACADE_BITS.NW,
     facadeCounts: [0, 1, 0, 0, 0, 0, 0, 1],
+    facadeShading: [1, 1, 1, 1, 1, 1, 1, 1],
     daylightPriority: 0,
     insulation: 1,
+    hvacMode: 'free',
     ventStartMin: 8 * 60 + 30,
     ventEndMin: 23 * 60,
     weekendVentStartMin: 9 * 60 + 30,
     weekendVentEndMin: 23 * 60,
     ventTargetMin: 30,
+    ventSplitEnabled: true,
     freeCoolingEnabled: true,
     freeCoolingMaxC: 22,
     comfortTargetC: 21,
+    summerComfortTargetC: 24,
     blindsNightColdC: 15,
     blindsDayColdC: 2,
     blindsDayHotC: 29,
@@ -280,16 +308,20 @@ export function clampClimateSettings(
     tzPosix: (input.tzPosix ?? '').trim().slice(0, 64) || resolveTzPosix((input.tzIana ?? '').trim() || 'UTC', 'UTC0'),
     facadeMask: (Number.isInteger(input.facadeMask) ? input.facadeMask! : FACADE_BITS.NE | FACADE_BITS.NW) & 0xff,
     facadeCounts: undefined,
+    facadeShading: normalizeFacadeShading(input.facadeShading),
     daylightPriority: input.daylightPriority === 1 || input.daylightPriority === 2 ? input.daylightPriority : 0,
     insulation: input.insulation === 0 || input.insulation === 2 ? input.insulation : 1,
+    hvacMode: input.hvacMode === 'ac' ? 'ac' : 'free',
     ventStartMin: Number.isInteger(input.ventStartMin) ? input.ventStartMin! : 8 * 60 + 30,
     ventEndMin: Number.isInteger(input.ventEndMin) ? input.ventEndMin! : 23 * 60,
     weekendVentStartMin: Number.isInteger(input.weekendVentStartMin) ? input.weekendVentStartMin! : 9 * 60 + 30,
     weekendVentEndMin: Number.isInteger(input.weekendVentEndMin) ? input.weekendVentEndMin! : 23 * 60,
     ventTargetMin: Number.isInteger(input.ventTargetMin) ? input.ventTargetMin! : 30,
+    ventSplitEnabled: input.ventSplitEnabled ?? true,
     freeCoolingEnabled: input.freeCoolingEnabled ?? true,
     freeCoolingMaxC: Number.isInteger(input.freeCoolingMaxC) ? input.freeCoolingMaxC! : 22,
     comfortTargetC: Number.isInteger(input.comfortTargetC) ? input.comfortTargetC! : 21,
+    summerComfortTargetC: Number.isInteger(input.summerComfortTargetC) ? input.summerComfortTargetC! : 24,
     blindsNightColdC: Number.isInteger(input.blindsNightColdC) ? input.blindsNightColdC! : 15,
     blindsDayColdC: Number.isInteger(input.blindsDayColdC) ? input.blindsDayColdC! : 2,
     blindsDayHotC: Number.isInteger(input.blindsDayHotC) ? input.blindsDayHotC! : 29,
@@ -331,6 +363,7 @@ export function clampClimateSettings(
   s.freeCoolingMaxC = Math.max(18, Math.min(25, s.freeCoolingMaxC));
 
   s.comfortTargetC = Math.max(18, Math.min(24, s.comfortTargetC));
+  s.summerComfortTargetC = Math.max(20, Math.min(28, s.summerComfortTargetC));
   s.blindsNightColdC = Math.max(0, Math.min(18, s.blindsNightColdC));
   s.blindsDayColdC = Math.max(DAY_COLD_OFF, Math.min(10, s.blindsDayColdC));
   s.blindsDayHotC = Math.max(24, Math.min(36, s.blindsDayHotC));
@@ -348,6 +381,8 @@ export const homeStateSchema = z
     windowsChangedAt: z.number().int().nonnegative().default(0),
     ventilatedTodaySec: z.number().int().nonnegative().default(0),
     ventilatedDayKey: z.number().int().nonnegative().default(0),
+    ventSessionsToday: z.number().int().nonnegative().default(0),
+    lastVentClosedAt: z.number().int().nonnegative().default(0),
     blindsClosed: z.boolean().default(false),
     blindsClosedMask: z.number().int().min(0).max(255).optional(),
     blindsChangedAt: z.number().int().nonnegative().default(0),
@@ -368,6 +403,8 @@ export function defaultHomeState(): HomeState {
     windowsChangedAt: 0,
     ventilatedTodaySec: 0,
     ventilatedDayKey: 0,
+    ventSessionsToday: 0,
+    lastVentClosedAt: 0,
     blindsClosed: false,
     blindsClosedMask: 0,
     blindsChangedAt: 0,

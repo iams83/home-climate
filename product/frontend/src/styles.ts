@@ -859,6 +859,22 @@ export const appStyles = css`
     cursor: not-allowed;
   }
 
+  .facade-shade-btn {
+    padding: 0.2rem 0.45rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .facade-shade-btn:hover {
+    border-color: var(--cyan);
+    color: var(--text);
+  }
+
   .facade-toggles {
     display: flex;
     flex-direction: column;

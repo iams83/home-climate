@@ -3,6 +3,7 @@ import {
   FACADE_NAMES_ES,
   hasWeightedFacadeCounts,
   normalizeFacadeCounts,
+  normalizeFacadeShading,
   type BlindFacadeAdvice,
   type BlindsAction,
   type ClimateSettings,
@@ -12,9 +13,11 @@ import {
 } from '@project/contracts';
 import {
   computePsychrometrics,
+  effectiveIndoorComfortC,
   equilibriumSolarIrradianceWm2,
   evaluateFacadesSolar,
   runningMeanOutdoorTemp,
+  windowThermalParams,
 } from './climate-physics.js';
 import { formatHm, isWeekendAt, localDayKey, localMinutesOfDay } from './timezone.js';
 
@@ -207,28 +210,37 @@ export function aqiLabelEs(aqi: number): string {
 
 export const WINTER_VENT_TARGET_MIN = 8;
 export const HEAT_VENT_TARGET_MIN = 10;
+export const MIN_PULSE_GAP_SEC = 4 * 3600;
 
 export function dynamicVentTargetMin(
   dayMaxC: number,
   settings: ClimateSettings,
   bestSlotTempC?: number,
+  bestSlotWindKmh?: number,
+  activeComfortC?: number,
 ): number {
   const configured = settings.ventTargetMin;
+  const comfortRef = activeComfortC ?? settings.comfortTargetC;
   let target = configured;
 
+  // Scale down in cold conditions using both daily warmth and actual slot temperature
+  const coldRefC =
+    bestSlotTempC !== undefined ? Math.min(dayMaxC, bestSlotTempC + 3.0) : dayMaxC;
   if (configured > WINTER_VENT_TARGET_MIN) {
-    if (dayMaxC <= 13.0) {
+    if (coldRefC <= 13.0) {
       target = WINTER_VENT_TARGET_MIN;
-    } else if (dayMaxC < 18.0) {
-      const ratio = (dayMaxC - 13.0) / 5.0;
+    } else if (coldRefC < 18.0) {
+      const ratio = (coldRefC - 13.0) / 5.0;
       target = Math.round(WINTER_VENT_TARGET_MIN + ratio * (configured - WINTER_VENT_TARGET_MIN));
     }
   }
 
   // Symmetric shock-ventilation reduction in heatwaves when even the best slot is hot
+  const heatRef = Math.min(comfortRef, settings.summerComfortTargetC);
+  const isHeatSlot = bestSlotTempC !== undefined && bestSlotTempC > heatRef + 1.5;
   if (bestSlotTempC !== undefined && target > HEAT_VENT_TARGET_MIN) {
-    const heatLo = settings.comfortTargetC + 3.5;
-    const heatHi = settings.comfortTargetC + 6.0;
+    const heatLo = heatRef + 1.5;
+    const heatHi = heatRef + 4.0;
     if (bestSlotTempC >= heatHi) {
       target = Math.min(target, HEAT_VENT_TARGET_MIN);
     } else if (bestSlotTempC > heatLo) {
@@ -238,12 +250,63 @@ export function dynamicVentTargetMin(
     }
   }
 
+  // Wind-assisted cross-ventilation speeds up ACH during large thermal gradients
+  if (
+    bestSlotWindKmh !== undefined &&
+    bestSlotWindKmh >= 15.0 &&
+    bestSlotTempC !== undefined &&
+    (bestSlotTempC <= comfortRef - 6.0 || isHeatSlot)
+  ) {
+    const windRatio = Math.min(1, (bestSlotWindKmh - 15.0) / 15.0);
+    const floorMin = isHeatSlot ? 8 : 6;
+    target = Math.max(floorMin, Math.round(target * (1 - 0.25 * windRatio)));
+  }
+
   return target;
 }
 
-export function dynamicTargetTemp(dayMaxC: number, settings: ClimateSettings): number {
-  const base = settings.comfortTargetC;
-  const excess = Math.max(0, dayMaxC - (base + 3.5));
+export type VentPulsePlan = {
+  pulses: number;
+  pulseTargetMin: number;
+  dailyTargetMin: number;
+};
+
+export function computeVentPulsePlan(
+  baseTargetMin: number,
+  scheduleSpanMin: number,
+  isHeatShock: boolean,
+  isColdShock: boolean,
+  ventSplitEnabled: boolean,
+): VentPulsePlan {
+  if (!ventSplitEnabled || scheduleSpanMin < 6 * 60 || baseTargetMin < 6 || isHeatShock) {
+    return {
+      pulses: 1,
+      pulseTargetMin: baseTargetMin,
+      dailyTargetMin: baseTargetMin,
+    };
+  }
+  if (isColdShock) {
+    return {
+      pulses: 2,
+      pulseTargetMin: baseTargetMin,
+      dailyTargetMin: baseTargetMin * 2,
+    };
+  }
+  const pulseTargetMin = Math.max(6, Math.ceil(baseTargetMin / 2));
+  return {
+    pulses: 2,
+    pulseTargetMin,
+    dailyTargetMin: baseTargetMin,
+  };
+}
+
+export function dynamicTargetTemp(
+  effectiveWarmthC: number,
+  settings: ClimateSettings,
+  activeComfortC?: number,
+): number {
+  const base = activeComfortC ?? settings.comfortTargetC;
+  const excess = Math.max(0, effectiveWarmthC - (base + 2.5));
   const adjusted = base - 0.5 * excess;
   return Math.max(16, Math.min(base, adjusted));
 }
@@ -293,6 +356,8 @@ export function syncDayRollover(state: HomeState, now: number, tzIana: string): 
   if (state.ventilatedDayKey !== today) {
     state.ventilatedDayKey = today;
     state.ventilatedTodaySec = 0;
+    state.ventSessionsToday = 0;
+    state.lastVentClosedAt = 0;
     if (state.windowsOpen) state.windowsChangedAt = now;
     changed = true;
   }
@@ -337,6 +402,10 @@ export function toggleWindows(state: HomeState, now: number, tzIana: string): vo
     if (state.windowsChangedAt > 0 && now > state.windowsChangedAt) {
       const delta = Math.min(now - state.windowsChangedAt, 12 * 3600);
       state.ventilatedTodaySec += delta;
+      if (delta >= 4 * 60) {
+        state.ventSessionsToday = (state.ventSessionsToday ?? 0) + 1;
+        state.lastVentClosedAt = now;
+      }
     }
     state.windowsOpen = false;
     state.windowsChangedAt = now;
@@ -415,6 +484,8 @@ export function syncBlindsToMask(
 export function resetTodayVentilation(state: HomeState, now: number, tzIana: string): void {
   state.ventilatedDayKey = localDayKey(now, tzIana);
   state.ventilatedTodaySec = 0;
+  state.ventSessionsToday = 0;
+  state.lastVentClosedAt = 0;
   if (state.windowsOpen) state.windowsChangedAt = now;
 }
 
@@ -610,9 +681,20 @@ export function evaluateBlinds(
   }
 
   const counts = normalizeFacadeCounts(settings.facadeMask, settings.facadeCounts);
+  const shading = normalizeFacadeShading(settings.facadeShading);
   const weighted = hasWeightedFacadeCounts(counts);
+  const glazing = windowThermalParams(settings.insulation);
 
-  // Astronomical vertical irradiance on each configured facade (weighted by window counts)
+  // Seasonal/adaptive indoor reference temperature (EN 16798-1 / summer setpoint)
+  const activeComfortC = effectiveIndoorComfortC(
+    settings.comfortTargetC,
+    settings.summerComfortTargetC,
+    settings.hvacMode,
+    input.runningMeanC,
+    input.dayMaxC,
+  );
+
+  // Astronomical vertical irradiance on each configured facade (weighted by window counts & overhang shading)
   const solar = evaluateFacadesSolar(
     input.timestamp,
     settings.latitude,
@@ -622,22 +704,33 @@ export function evaluateBlinds(
     input.dniWm2 ?? -1,
     input.dhiWm2 ?? -1,
     counts,
+    shading,
+    settings.insulation,
   );
 
-  // Direct solar shading threshold depends on expected daily overheating
+  // Direct solar shading threshold depends on expected daily overheating and glazing g-value
   let baseSolarMinTempC = hotC - 4.0;
-  if (effectiveWarmthC >= 31.0) {
-    baseSolarMinTempC = Math.min(baseSolarMinTempC, settings.comfortTargetC);
-  } else if (effectiveWarmthC >= 27.0) {
-    baseSolarMinTempC = Math.min(baseSolarMinTempC, settings.comfortTargetC + 1.0);
+  if (effectiveWarmthC >= 26.5) {
+    const warmRatio = Math.max(0, Math.min(1, (effectiveWarmthC - 26.5) / 4.5));
+    const solarTempRamp = 22.0 - 3.5 * warmRatio;
+    baseSolarMinTempC = Math.min(baseSolarMinTempC, solarTempRamp);
   }
 
-  const iEq = equilibriumSolarIrradianceWm2(settings.comfortTargetC, tempC, settings.insulation);
+  // Scale incident irradiance trigger inversely with glazing deltaG to hold constant transmitted flux
+  const fluxScaledSolarTrig = baseVertSolarTrig * (0.57 / glazing.deltaG);
+  const skyClearness = solar.dniWm2 > 0 ? Math.min(1, solar.dniWm2 / 800.0) : 0.0;
+  const iEqShaded = equilibriumSolarIrradianceWm2(
+    activeComfortC,
+    tempC,
+    settings.insulation,
+    1.0,
+    skyClearness,
+  );
 
   // Fallback when no facades are configured (facadeMask === 0)
   if (solar.facades.length === 0) {
     if (settings.blindsDayColdC > DAY_COLD_OFF && tempC <= dayColdC + h) {
-      if (solar.shadedVerticalWm2 < iEq * coldSolarFactor) {
+      if (solar.shadedVerticalWm2 < iEqShaded * coldSolarFactor) {
         return {
           close: true,
           recommendedMask: 1,
@@ -680,10 +773,10 @@ export function evaluateBlinds(
   for (const f of solar.facades) {
     const facadeWasClosed = (prevMask & (1 << f.bitIndex)) !== 0;
     const fh = facadeWasClosed ? 1.0 : 0.0;
-    const facadeVertTrig = facadeWasClosed ? baseVertSolarTrig - 35.0 : baseVertSolarTrig;
+    const facadeVertTrig = facadeWasClosed ? fluxScaledSolarTrig - 35.0 : fluxScaledSolarTrig;
 
-    // Dominant facade (>= 50% of windows, e.g. 4 NE) starts shading 2 C earlier on very hot days
-    const dominantAnticipation = effectiveWarmthC >= 31.0 && f.weight >= 0.5 ? 2.0 : 0.0;
+    // Slight extra anticipation for dominant facade (>= 50% windows) on very hot days
+    const dominantAnticipation = effectiveWarmthC >= 31.0 && f.weight >= 0.5 ? 1.0 : 0.0;
     const facadeSolarMinTempC = baseSolarMinTempC - dominantAnticipation;
 
     if (f.directWm2 >= 80.0 && f.totalWm2 >= facadeVertTrig && tempC >= facadeSolarMinTempC - fh) {
@@ -703,7 +796,44 @@ export function evaluateBlinds(
       continue;
     }
 
-    if (tempC < settings.comfortTargetC && f.totalWm2 >= Math.max(120.0, iEq * 1.5)) {
+    // In thermal-saving mode on very hot days, block intense diffuse/reflected heat even on shaded facades
+    const transmittedDiffuseWm2 =
+      f.totalWm2 * glazing.deltaG * glazing.frameFactor * glazing.diffuseGFactor;
+    const diffuseHotTrig = facadeWasClosed ? 45.0 : 55.0;
+    if (
+      settings.daylightPriority === 2 &&
+      effectiveWarmthC >= 30.0 &&
+      tempC >= hotC - 3.0 - fh &&
+      transmittedDiffuseWm2 >= diffuseHotTrig
+    ) {
+      hotClosedWeight += f.weight;
+      recommendedMask |= 1 << f.bitIndex;
+      facadeDecisions.push({
+        bitIndex: f.bitIndex,
+        name: f.nameEs,
+        count: f.count,
+        isClosed: false,
+        close: true,
+        kind: 'hot',
+        reason: 'Calor difuso',
+        weight: f.weight,
+        totalWm2: f.totalWm2,
+      });
+      continue;
+    }
+
+    const diffuseShare =
+      f.totalWm2 > 0 ? Math.max(0, Math.min(1, (f.diffuseWm2 + f.reflectedWm2) / f.totalWm2)) : 1.0;
+    const iEqFacade = equilibriumSolarIrradianceWm2(
+      activeComfortC,
+      tempC,
+      settings.insulation,
+      diffuseShare,
+      f.directWm2 > 20 ? 0.5 * skyClearness : skyClearness,
+    );
+
+    // Passive solar heating only when the day is NOT warm/overheating
+    if (!warmDay && tempC < activeComfortC && f.totalWm2 >= Math.max(120.0, iEqFacade * 1.5)) {
       solarGainOpenWeight += f.weight;
       facadeDecisions.push({
         bitIndex: f.bitIndex,
@@ -721,7 +851,7 @@ export function evaluateBlinds(
 
     if (settings.blindsDayColdC > DAY_COLD_OFF && tempC <= dayColdC + fh) {
       anyColdCheckActive = true;
-      if (f.totalWm2 < iEq * coldSolarFactor) {
+      if (f.totalWm2 < iEqFacade * coldSolarFactor) {
         coldClosedWeight += f.weight;
         recommendedMask |= 1 << f.bitIndex;
         facadeDecisions.push({
@@ -812,17 +942,15 @@ export function evaluateBlinds(
         facades: publicFacades,
       };
     }
-    if (coldClosedWeight >= 0.5) {
-      return {
-        close: true,
-        recommendedMask,
-        reason: `Frío ${formatFacadeListShort(coldFacades, weighted)}`,
-        kind: 'cold',
-        hotClosedWeight: 0,
-        coldClosedWeight,
-        facades: publicFacades,
-      };
-    }
+    return {
+      close: true,
+      recommendedMask,
+      reason: `Frío ${formatFacadeListShort(coldFacades, weighted)}`,
+      kind: 'cold',
+      hotClosedWeight: 0,
+      coldClosedWeight,
+      facades: publicFacades,
+    };
   }
 
   if (solarGainOpenWeight > 0) {
@@ -1010,12 +1138,16 @@ function findBestWindow(
   ventEndMin: number,
   thermal: ThermalContext,
   settings: ClimateSettings,
+  activeComfortC?: number,
 ): VentSlotWindow {
   const best = emptyVentWindow();
   if (forecast.slots.length < slotCount) return best;
 
-  const { lightRainMm, hardRainMm, windPenKmh } = weatherThresholds(settings.weatherSensitivity);
-  const hotDay = thermal.effectiveWarmthC >= settings.comfortTargetC + 5.0;
+  const { lightRainMm, hardRainMm, windPenKmh, windUrgKmh } = weatherThresholds(
+    settings.weatherSensitivity,
+  );
+  const comfortRef = activeComfortC ?? settings.comfortTargetC;
+  const hotDay = thermal.effectiveWarmthC >= comfortRef + 4.0;
 
   for (let i = 0; i + slotCount <= forecast.slots.length; i++) {
     const startTs = forecast.slots[i]!.timestamp;
@@ -1069,8 +1201,8 @@ function findBestWindow(
       } else {
         score = targetTempC - meanTemp;
       }
-      // Slight morning preference to pre-cool thermal mass before daytime solar load
-      if (startMin < 12 * 60) score -= 0.4;
+      // Morning preference to purge overnight CO2 and pre-cool thermal mass before daytime solar load
+      if (startMin < 11 * 60 + 30) score -= 1.5;
     } else {
       score = Math.abs(meanTemp - targetTempC);
     }
@@ -1085,7 +1217,11 @@ function findBestWindow(
       rainWarn = true;
     }
 
-    if (maxWind > windPenKmh) score += 0.25 * (maxWind - windPenKmh);
+    if (maxWind >= windUrgKmh) {
+      score += 18.0;
+    } else if (maxWind > windPenKmh) {
+      score += 0.25 * (maxWind - windPenKmh);
+    }
 
     // Psychrometric penalty (dew point / latent heat load)
     const psych = computePsychrometrics(meanTemp, meanHum);
@@ -1158,10 +1294,13 @@ function hasComfortableMargin(
   ventStartMin: number,
   ventEndMin: number,
   settings: ClimateSettings,
+  activeComfortC?: number,
 ): boolean {
   let consecutive = 0;
-  const lo = settings.comfortTargetC - 2.5;
-  const hi = settings.comfortTargetC + 2.5;
+  const comfortRef = activeComfortC ?? settings.comfortTargetC;
+  const lo = Math.min(settings.comfortTargetC - 2.5, comfortRef - 2.5);
+  const hi = settings.hvacMode === 'free' ? comfortRef + 2.0 : comfortRef + 1.5;
+  const maxDew = settings.hvacMode === 'ac' ? 17.5 : 19.0;
   for (const s of forecast.slots) {
     if (localDayKey(s.timestamp, settings.tzIana) !== dayKey) continue;
     const m = localMinutesOfDay(s.timestamp, settings.tzIana);
@@ -1170,7 +1309,7 @@ function hasComfortableMargin(
     if (
       s.tempC >= lo &&
       s.tempC <= hi &&
-      psych.dewPointC <= 18.5 &&
+      psych.dewPointC <= maxDew &&
       s.precipMm <= 0.1 &&
       s.windKmh <= 28.0
     ) {
@@ -1198,14 +1337,22 @@ function evaluateWindowAdvice(
   settings: ClimateSettings,
   now: number,
   advice: ClimateAdvice,
+  activeComfortC: number,
+  pulsePlan: VentPulsePlan,
+  sessionsDone: number,
 ): void {
   const { hardRainMm, windUrgKmh } = weatherThresholds(settings.weatherSensitivity);
-  const comfortLo = settings.comfortTargetC - 2.5;
-  const comfortHi = settings.comfortTargetC + 2.5;
+  const comfortLo = Math.min(settings.comfortTargetC - 2.5, activeComfortC - 2.5);
+  const comfortHi =
+    settings.hvacMode === 'free' ? activeComfortC + 2.0 : activeComfortC + 1.5;
 
   const psych = computePsychrometrics(cur.tempC, cur.humidityPct);
-  const humidForCooling = psych.dewPointC > 18.0 || psych.enthalpyKjKg > 55.0;
-  const humidUncomfortable = psych.dewPointC > 18.5;
+  const humidForCooling =
+    settings.hvacMode === 'ac'
+      ? psych.dewPointC > 17.5 || psych.enthalpyKjKg > 54.0
+      : psych.dewPointC > 19.0 || psych.enthalpyKjKg > 58.0;
+  const humidUncomfortable =
+    settings.hvacMode === 'ac' ? psych.dewPointC > 18.0 : psych.dewPointC > 19.0;
 
   const rainingHard =
     cur.precipMm >= hardRainMm ||
@@ -1226,33 +1373,32 @@ function evaluateWindowAdvice(
 
   const minOfDay = localMinutesOfDay(now, settings.tzIana);
   const isEvening = minOfDay >= 19 * 60;
-  const isEarlyMorning = minOfDay < 9 * 60;
+  const isEarlyMorning = minOfDay < 10 * 60;
 
-  // Multi-day thermal memory for night free-cooling across midnight
+  // Unified multi-day thermal memory for night & early-morning free-cooling across midnight
   let houseHotForFreeCooling = false;
   if (isEvening) {
-    houseHotForFreeCooling =
-      thermal.todayMaxC >= 28.0 ||
-      (thermal.runningMeanC !== undefined &&
-        thermal.runningMeanC >= 23.0 &&
-        thermal.todayMaxC >= 26.5);
+    houseHotForFreeCooling = thermal.effectiveWarmthC >= 27.5;
   } else if (isEarlyMorning) {
-    if (thermal.prevDayMaxC !== undefined) {
-      houseHotForFreeCooling =
-        thermal.prevDayMaxC >= 28.0 ||
-        (thermal.runningMeanC !== undefined &&
-          thermal.runningMeanC >= 23.0 &&
-          thermal.prevDayMaxC >= 26.5);
-    } else {
-      houseHotForFreeCooling = thermal.todayMaxC >= 28.0;
-    }
+    houseHotForFreeCooling =
+      (thermal.prevDayMaxC ?? 0) >= 27.5 || thermal.effectiveWarmthC >= 27.5;
   }
+
+  const effectiveFreeCoolMaxC =
+    settings.hvacMode === 'ac'
+      ? Math.min(settings.freeCoolingMaxC, settings.summerComfortTargetC - 1.0)
+      : thermal.effectiveWarmthC >= 32.0
+        ? Math.max(settings.freeCoolingMaxC, Math.min(25.0, activeComfortC - 1.5))
+        : settings.freeCoolingMaxC;
+
+  // Keep free-cooling active past summer sunrise (minimum daily temperature occurs ~06:45-08:30)
+  const freeCoolingWindow = !cur.isDay || minOfDay >= 21 * 60 || isEarlyMorning;
 
   const freeCoolingNow =
     settings.freeCoolingEnabled &&
     houseHotForFreeCooling &&
-    (!cur.isDay || minOfDay >= 21 * 60) &&
-    cur.tempC <= settings.freeCoolingMaxC &&
+    freeCoolingWindow &&
+    cur.tempC <= effectiveFreeCoolMaxC &&
     cur.tempC >= 16.0 &&
     !humidForCooling &&
     !rainingHard &&
@@ -1260,8 +1406,15 @@ function evaluateWindowAdvice(
     !badAirNow &&
     !highPollenNow;
 
-  const coldShockLimit = Math.min(WINTER_VENT_TARGET_MIN, advice.effectiveVentTargetMin);
-  const heatShockLimit = Math.min(HEAT_VENT_TARGET_MIN, advice.effectiveVentTargetMin);
+  const coldShockLimit = Math.min(WINTER_VENT_TARGET_MIN, pulsePlan.pulseTargetMin);
+  const heatShockLimit = Math.min(HEAT_VENT_TARGET_MIN, pulsePlan.pulseTargetMin);
+  const badAirShockLimit = Math.min(8, pulsePlan.pulseTargetMin);
+  const isSplitMode = pulsePlan.pulses > 1;
+  const pulseIndex = Math.min(pulsePlan.pulses, sessionsDone + 1);
+  const currentPulseTargetMin =
+    isSplitMode && sessionsDone < pulsePlan.pulses - 1
+      ? Math.min(pulsePlan.pulseTargetMin, advice.remainingVentMin)
+      : advice.remainingVentMin;
 
   if (state.windowsOpen) {
     if (rainingHard) {
@@ -1276,7 +1429,7 @@ function evaluateWindowAdvice(
       advice.windowDetail = `Viento ${cur.windKmh.toFixed(0)} km/h · ${advice.openSessionMin} min`;
       return;
     }
-    if (badAirNow && (advice.remainingVentMin <= 0 || advice.openSessionMin >= 8)) {
+    if (badAirNow && (advice.remainingVentMin <= 0 || advice.openSessionMin >= badAirShockLimit)) {
       advice.windowAction = 'CloseNow';
       advice.windowHeadline = '¡CIERRA!';
       advice.windowDetail = `Aire malo (AQI ${cur.europeanAqi}) · ${advice.openSessionMin}m`;
@@ -1308,6 +1461,23 @@ function evaluateWindowAdvice(
       }
       return;
     }
+    // In split-pulse mode, close after finishing the current short pulse if outdoor air isn't comfortable
+    if (
+      isSplitMode &&
+      sessionsDone < pulsePlan.pulses - 1 &&
+      advice.openSessionMin >= pulsePlan.pulseTargetMin
+    ) {
+      if (comfortableNow) {
+        advice.windowAction = 'OpenComfortable';
+        advice.windowHeadline = `Pulso ${pulseIndex}/${pulsePlan.pulses} OK`;
+        advice.windowDetail = 'Confort · Puedes dejarlas';
+      } else {
+        advice.windowAction = 'CloseNow';
+        advice.windowHeadline = '¡CIERRA!';
+        advice.windowDetail = `Pulso ${pulseIndex}/${pulsePlan.pulses} (${advice.openSessionMin}m) · Cierra ahora`;
+      }
+      return;
+    }
     if (cur.tempC <= 4.0 && advice.openSessionMin >= coldShockLimit) {
       advice.windowAction = 'CloseNow';
       advice.windowHeadline = '¡CIERRA!';
@@ -1320,9 +1490,15 @@ function evaluateWindowAdvice(
       advice.windowDetail = `Calor · ${advice.openSessionMin} min · ${cur.tempC.toFixed(1)} °C`;
       return;
     }
+    const pulseRemMin =
+      isSplitMode && sessionsDone < pulsePlan.pulses - 1
+        ? Math.max(1, pulsePlan.pulseTargetMin - advice.openSessionMin)
+        : advice.remainingVentMin;
     advice.windowAction = 'KeepOpen';
     advice.windowHeadline = `${advice.ventilatedTodayMin}/${advice.effectiveVentTargetMin} min`;
-    advice.windowDetail = `Cierra en ${advice.remainingVentMin} min`;
+    advice.windowDetail = isSplitMode
+      ? `Pulso ${pulseIndex}/${pulsePlan.pulses} · Cierra en ${pulseRemMin} min`
+      : `Cierra en ${pulseRemMin} min`;
     return;
   }
 
@@ -1331,7 +1507,9 @@ function evaluateWindowAdvice(
   if (freeCoolingNow && !sleepingNow) {
     advice.windowAction = 'FreeCoolOpen';
     advice.windowHeadline = '¡ABRE!';
-    advice.windowDetail = `Refresco noche · ${cur.tempC.toFixed(1)} °C`;
+    advice.windowDetail = isEarlyMorning
+      ? `Refresco mañana · ${cur.tempC.toFixed(1)} °C`
+      : `Refresco noche · ${cur.tempC.toFixed(1)} °C`;
     return;
   }
 
@@ -1350,30 +1528,48 @@ function evaluateWindowAdvice(
 
   // Prevent open/close ping-pong when severe weather or shock limit already met
   const severeNow = rainingHard || windyUrgent;
-  const coldShockDone = cur.tempC <= 4.0 && advice.ventilatedTodayMin >= coldShockLimit;
+  const coldShockDone =
+    cur.tempC <= 4.0 &&
+    advice.ventilatedTodayMin >= coldShockLimit &&
+    (!isSplitMode || sessionsDone >= 1);
   const heatShockDone =
     cur.tempC >= settings.blindsDayHotC && advice.ventilatedTodayMin >= heatShockLimit;
+  const badAirShockDone = badAirNow && advice.ventilatedTodayMin >= badAirShockLimit;
 
+  // After completing Pulse 1 in split mode, enforce cooldown gap by relying on bestRemainingToday
+  const waitingForNextPulse = isSplitMode && sessionsDone >= 1;
   const insideTodayBest =
-    advice.bestToday.valid && now >= advice.bestToday.start - 5 * 60 && now < advice.bestToday.end;
+    !waitingForNextPulse &&
+    advice.bestToday.valid &&
+    now >= advice.bestToday.start - 5 * 60 &&
+    now < advice.bestToday.end;
   const insideRemaining =
     advice.bestRemainingToday.valid &&
     now >= advice.bestRemainingToday.start - 5 * 60 &&
     now < advice.bestRemainingToday.end;
 
-  if ((insideTodayBest || insideRemaining) && !severeNow && !coldShockDone && !heatShockDone) {
+  if (
+    (insideTodayBest || insideRemaining) &&
+    !severeNow &&
+    !coldShockDone &&
+    !heatShockDone &&
+    !badAirShockDone
+  ) {
     const chosen = insideRemaining ? advice.bestRemainingToday : advice.bestToday;
+    const openMin = Math.max(1, currentPulseTargetMin);
     advice.windowAction = 'OpenNow';
     advice.windowHeadline = '¡ABRE!';
     const warn = shortWarningTag(chosen);
+    const pulsePrefix = isSplitMode ? `Pulso ${pulseIndex}/${pulsePlan.pulses} · ` : '';
     advice.windowDetail = warn
-      ? `Ventila ${advice.remainingVentMin}m · ${chosen.meanTempC.toFixed(1)}° (${warn})`
-      : `Ventila ${advice.remainingVentMin} min · ${chosen.meanTempC.toFixed(1)} °C`;
+      ? `${pulsePrefix}Ventila ${openMin}m · ${chosen.meanTempC.toFixed(1)}° (${warn})`
+      : `${pulsePrefix}Ventila ${openMin} min · ${chosen.meanTempC.toFixed(1)} °C`;
     return;
   }
 
   const hasLaterRemaining =
     advice.bestRemainingToday.valid && advice.bestRemainingToday.start > now + 5 * 60;
+  const hasLaterCleanAir = hasLaterRemaining && !advice.bestRemainingToday.airWarning;
 
   if (severeNow && !hasLaterRemaining) {
     advice.windowAction = 'WaitToday';
@@ -1384,12 +1580,17 @@ function evaluateWindowAdvice(
     return;
   }
 
-  if ((coldShockDone || heatShockDone) && !hasLaterRemaining) {
+  if (
+    ((coldShockDone || heatShockDone) && !hasLaterRemaining) ||
+    (badAirShockDone && !hasLaterCleanAir)
+  ) {
     advice.windowAction = 'DoneToday';
     advice.windowHeadline = `Listo ${advice.ventilatedTodayMin}m`;
-    advice.windowDetail = heatShockDone
-      ? `Calor extremo (${cur.tempC.toFixed(0)}°) · Suficiente`
-      : `Frío extremo (${cur.tempC.toFixed(0)}°) · Suficiente`;
+    advice.windowDetail = badAirShockDone
+      ? `Aire malo (AQI ${cur.europeanAqi}) · Suficiente`
+      : heatShockDone
+        ? `Calor extremo (${cur.tempC.toFixed(0)}°) · Suficiente`
+        : `Frío extremo (${cur.tempC.toFixed(0)}°) · Suficiente`;
     return;
   }
 
@@ -1401,12 +1602,28 @@ function evaluateWindowAdvice(
     const warn = shortWarningTag(advice.bestRemainingToday);
     if (warn) {
       advice.windowDetail = `${advice.bestRemainingToday.meanTempC.toFixed(1)} °C · Aviso ${warn}`;
+    } else if (waitingForNextPulse) {
+      advice.windowDetail = `Pulso ${pulseIndex}/${pulsePlan.pulses} · ${advice.bestRemainingToday.meanTempC.toFixed(1)} °C`;
     } else if (advice.ventilatedTodayMin > 0) {
       advice.windowDetail = `Faltan ${advice.remainingVentMin} min · ${advice.bestRemainingToday.meanTempC.toFixed(1)} °C`;
     } else if (advice.comfortableMarginToday) {
       advice.windowDetail = `${advice.bestRemainingToday.meanTempC.toFixed(1)} °C · Buen margen`;
     } else {
       advice.windowDetail = `Previsto ${advice.bestRemainingToday.meanTempC.toFixed(1)} °C`;
+    }
+    return;
+  }
+
+  // If Pulse 1 was already done and no slot remains >= 4h later today, consider today complete
+  if (waitingForNextPulse && advice.ventilatedTodayMin >= pulsePlan.pulseTargetMin) {
+    advice.windowAction = 'DoneToday';
+    advice.windowHeadline = `Listo ${advice.ventilatedTodayMin}m`;
+    if (advice.bestTomorrow.valid) {
+      const s = formatHm(advice.bestTomorrow.start, settings.tzIana);
+      const e = formatHm(advice.bestTomorrow.end, settings.tzIana);
+      advice.windowDetail = `Mañana ${s}-${e} (${advice.bestTomorrow.meanTempC.toFixed(0)}°)`;
+    } else {
+      advice.windowDetail = 'Ventilación de hoy cubierta';
     }
     return;
   }
@@ -1434,6 +1651,12 @@ function findNextBlindsTransition(
   let simClosed = currentClosed;
   let simMask = currentMask;
   const horizon = now + 24 * 3600;
+  let pendingTransition: {
+    ts: number;
+    close: boolean;
+    mask: number;
+  } | null = null;
+
   for (const s of forecast.slots) {
     if (s.timestamp <= now) continue;
     if (s.timestamp > horizon) break;
@@ -1455,25 +1678,50 @@ function findNextBlindsTransition(
       },
       settings,
     );
-    if (d.recommendedMask !== currentMask || d.close !== currentClosed) {
-      advice.hasNextBlindsChange = true;
-      advice.nextBlindsChangeAt = s.timestamp;
-      advice.nextBlindsClosed = d.close;
-      const hm = formatHm(s.timestamp, settings.tzIana);
-      const newlyClosed = d.recommendedMask & ~currentMask;
-      const newlyOpened = currentMask & ~d.recommendedMask;
-      if (newlyClosed !== 0 && newlyOpened === 0) {
-        advice.blindsNextChange = `Cerrar a las ${hm}`;
-      } else if (newlyOpened !== 0 && newlyClosed === 0) {
-        advice.blindsNextChange = `Abrir a las ${hm}`;
-      } else {
-        advice.blindsNextChange = `Ajustar a las ${hm}`;
+    const changed = d.recommendedMask !== currentMask || d.close !== currentClosed;
+    if (changed) {
+      if (pendingTransition) {
+        // Confirmed across 2 consecutive 15-min slots (>= 30 min dwell): report first transition slot
+        advice.hasNextBlindsChange = true;
+        advice.nextBlindsChangeAt = pendingTransition.ts;
+        advice.nextBlindsClosed = pendingTransition.close;
+        const hm = formatHm(pendingTransition.ts, settings.tzIana);
+        const newlyClosed = pendingTransition.mask & ~currentMask;
+        const newlyOpened = currentMask & ~pendingTransition.mask;
+        if (newlyClosed !== 0 && newlyOpened === 0) {
+          advice.blindsNextChange = `Cerrar a las ${hm}`;
+        } else if (newlyOpened !== 0 && newlyClosed === 0) {
+          advice.blindsNextChange = `Abrir a las ${hm}`;
+        } else {
+          advice.blindsNextChange = `Ajustar a las ${hm}`;
+        }
+        return;
       }
-      return;
+      pendingTransition = { ts: s.timestamp, close: d.close, mask: d.recommendedMask };
+    } else {
+      pendingTransition = null;
     }
     simClosed = d.close;
     simMask = d.recommendedMask;
   }
+
+  if (pendingTransition) {
+    advice.hasNextBlindsChange = true;
+    advice.nextBlindsChangeAt = pendingTransition.ts;
+    advice.nextBlindsClosed = pendingTransition.close;
+    const hm = formatHm(pendingTransition.ts, settings.tzIana);
+    const newlyClosed = pendingTransition.mask & ~currentMask;
+    const newlyOpened = currentMask & ~pendingTransition.mask;
+    if (newlyClosed !== 0 && newlyOpened === 0) {
+      advice.blindsNextChange = `Cerrar a las ${hm}`;
+    } else if (newlyOpened !== 0 && newlyClosed === 0) {
+      advice.blindsNextChange = `Abrir a las ${hm}`;
+    } else {
+      advice.blindsNextChange = `Ajustar a las ${hm}`;
+    }
+    return;
+  }
+
   advice.blindsNextChange = 'Sin cambios 24h';
 }
 
@@ -1525,10 +1773,31 @@ export function evaluateClimateAdvice(
   const todayThermal = computeThermalContext(todayKey, forecast, cur.tempC);
   const tomorrowThermal = computeThermalContext(tomorrowKey, forecast, todayThermal.todayMaxC);
 
-  advice.targetTempC = dynamicTargetTemp(todayThermal.todayMaxC, settings);
+  const todayComfortC = effectiveIndoorComfortC(
+    settings.comfortTargetC,
+    settings.summerComfortTargetC,
+    settings.hvacMode,
+    todayThermal.runningMeanC,
+    todayThermal.todayMaxC,
+  );
+  const tomorrowComfortC = effectiveIndoorComfortC(
+    settings.comfortTargetC,
+    settings.summerComfortTargetC,
+    settings.hvacMode,
+    tomorrowThermal.runningMeanC,
+    tomorrowThermal.todayMaxC,
+  );
+
+  advice.targetTempC = dynamicTargetTemp(todayThermal.effectiveWarmthC, settings, todayComfortC);
 
   // First pass: base target (cold adjustment) to inspect best available slot today
-  const baseTargetMin = dynamicVentTargetMin(todayThermal.todayMaxC, settings);
+  const baseTargetMin = dynamicVentTargetMin(
+    todayThermal.effectiveWarmthC,
+    settings,
+    undefined,
+    undefined,
+    todayComfortC,
+  );
   const baseSlots = Math.max(1, Math.min(4, Math.ceil(baseTargetMin / 15)));
 
   const initialBestToday = findBestWindow(
@@ -1541,16 +1810,37 @@ export function evaluateClimateAdvice(
     todayEndMin,
     todayThermal,
     settings,
+    todayComfortC,
   );
 
-  // Second pass: adjust duration downward in heatwaves if even the best slot today is hot
-  advice.effectiveVentTargetMin = dynamicVentTargetMin(
-    todayThermal.todayMaxC,
+  // Second pass: adjust duration by real slot temperature & wind, then build single or split-pulse plan
+  const refinedSingleMin = dynamicVentTargetMin(
+    todayThermal.effectiveWarmthC,
     settings,
     initialBestToday.valid ? initialBestToday.meanTempC : undefined,
+    initialBestToday.valid ? initialBestToday.maxWindKmh : undefined,
+    todayComfortC,
+  );
+  const todayHeatRef = Math.min(todayComfortC, settings.summerComfortTargetC);
+  const isHeatShockToday =
+    initialBestToday.valid && initialBestToday.meanTempC >= todayHeatRef + 4.0;
+  const isColdShockToday =
+    !isHeatShockToday &&
+    (todayThermal.effectiveWarmthC <= 13.0 ||
+      (initialBestToday.valid && initialBestToday.meanTempC <= 10.0));
+  const todayPulsePlan = computeVentPulsePlan(
+    refinedSingleMin,
+    todayEndMin - todayStartMin,
+    isHeatShockToday,
+    isColdShockToday,
+    settings.ventSplitEnabled,
   );
 
+  advice.effectiveVentTargetMin = todayPulsePlan.dailyTargetMin;
+
   const baseSec = state.ventilatedDayKey === todayKey ? state.ventilatedTodaySec : 0;
+  const sessionsDone = state.ventilatedDayKey === todayKey ? (state.ventSessionsToday ?? 0) : 0;
+  const lastClosedAt = state.ventilatedDayKey === todayKey ? (state.lastVentClosedAt ?? 0) : 0;
   let sessionSec = 0;
   if (state.windowsOpen && state.windowsChangedAt > 0 && now > state.windowsChangedAt) {
     sessionSec = Math.min(now - state.windowsChangedAt, 12 * 3600);
@@ -1562,37 +1852,46 @@ export function evaluateClimateAdvice(
   advice.openSessionMin = Math.floor(sessionSec / 60);
   advice.remainingVentMin = totalSec >= targetSec ? 0 : Math.ceil((targetSec - totalSec) / 60);
 
-  const fullSlots = Math.max(1, Math.min(4, Math.ceil(advice.effectiveVentTargetMin / 15)));
+  const pulseSlots = Math.max(1, Math.min(4, Math.ceil(todayPulsePlan.pulseTargetMin / 15)));
+  const remPulseMin =
+    todayPulsePlan.pulses > 1 && sessionsDone < todayPulsePlan.pulses - 1
+      ? Math.min(todayPulsePlan.pulseTargetMin, advice.remainingVentMin)
+      : advice.remainingVentMin;
   const remSlots =
-    advice.remainingVentMin > 0
-      ? Math.max(1, Math.min(4, Math.ceil(advice.remainingVentMin / 15)))
-      : fullSlots;
+    remPulseMin > 0 ? Math.max(1, Math.min(4, Math.ceil(remPulseMin / 15))) : pulseSlots;
 
   advice.bestToday =
-    fullSlots === baseSlots
+    pulseSlots === baseSlots
       ? initialBestToday
       : findBestWindow(
           forecast,
           todayKey,
           0,
-          fullSlots,
+          pulseSlots,
           advice.targetTempC,
           todayStartMin,
           todayEndMin,
           todayThermal,
           settings,
+          todayComfortC,
         );
+
+  const remainingMinStart =
+    todayPulsePlan.pulses > 1 && sessionsDone >= 1 && lastClosedAt > 0
+      ? Math.max(now - 14 * 60, lastClosedAt + MIN_PULSE_GAP_SEC)
+      : now - 14 * 60;
 
   advice.bestRemainingToday = findBestWindow(
     forecast,
     todayKey,
-    now - 14 * 60,
+    remainingMinStart,
     remSlots,
     advice.targetTempC,
     todayStartMin,
     todayEndMin,
     todayThermal,
     settings,
+    todayComfortC,
   );
 
   const { startMin: tomStartMin, endMin: tomEndMin } = scheduleForTimestamp(
@@ -1600,8 +1899,18 @@ export function evaluateClimateAdvice(
     state,
     settings,
   );
-  const tomorrowTargetC = dynamicTargetTemp(tomorrowThermal.todayMaxC, settings);
-  const tomBaseTargetMin = dynamicVentTargetMin(tomorrowThermal.todayMaxC, settings);
+  const tomorrowTargetC = dynamicTargetTemp(
+    tomorrowThermal.effectiveWarmthC,
+    settings,
+    tomorrowComfortC,
+  );
+  const tomBaseTargetMin = dynamicVentTargetMin(
+    tomorrowThermal.effectiveWarmthC,
+    settings,
+    undefined,
+    undefined,
+    tomorrowComfortC,
+  );
   const tomBaseSlots = Math.max(1, Math.min(4, Math.ceil(tomBaseTargetMin / 15)));
   const tomInitialBest = findBestWindow(
     forecast,
@@ -1613,13 +1922,29 @@ export function evaluateClimateAdvice(
     tomEndMin,
     tomorrowThermal,
     settings,
+    tomorrowComfortC,
   );
-  const tomEffectiveMin = dynamicVentTargetMin(
-    tomorrowThermal.todayMaxC,
+  const tomRefinedMin = dynamicVentTargetMin(
+    tomorrowThermal.effectiveWarmthC,
     settings,
     tomInitialBest.valid ? tomInitialBest.meanTempC : undefined,
+    tomInitialBest.valid ? tomInitialBest.maxWindKmh : undefined,
+    tomorrowComfortC,
   );
-  const tomFinalSlots = Math.max(1, Math.min(4, Math.ceil(tomEffectiveMin / 15)));
+  const tomHeatRef = Math.min(tomorrowComfortC, settings.summerComfortTargetC);
+  const tomHeatShock = tomInitialBest.valid && tomInitialBest.meanTempC >= tomHeatRef + 4.0;
+  const tomColdShock =
+    !tomHeatShock &&
+    (tomorrowThermal.effectiveWarmthC <= 13.0 ||
+      (tomInitialBest.valid && tomInitialBest.meanTempC <= 10.0));
+  const tomPlan = computeVentPulsePlan(
+    tomRefinedMin,
+    tomEndMin - tomStartMin,
+    tomHeatShock,
+    tomColdShock,
+    settings.ventSplitEnabled,
+  );
+  const tomFinalSlots = Math.max(1, Math.min(4, Math.ceil(tomPlan.pulseTargetMin / 15)));
   advice.bestTomorrow =
     tomFinalSlots === tomBaseSlots
       ? tomInitialBest
@@ -1633,6 +1958,7 @@ export function evaluateClimateAdvice(
           tomEndMin,
           tomorrowThermal,
           settings,
+          tomorrowComfortC,
         );
 
   advice.comfortableMarginToday = hasComfortableMargin(
@@ -1641,12 +1967,23 @@ export function evaluateClimateAdvice(
     todayStartMin,
     todayEndMin,
     settings,
+    todayComfortC,
   );
 
-  evaluateWindowAdvice(cur, todayThermal, state, settings, now, advice);
+  evaluateWindowAdvice(
+    cur,
+    todayThermal,
+    state,
+    settings,
+    now,
+    advice,
+    todayComfortC,
+    todayPulsePlan,
+    sessionsDone,
+  );
 
   const lastMask = resolveLastBlindsClosedMask(state, settings.facadeMask);
-  const blindsNow = evaluateBlinds(
+  let blindsNow = evaluateBlinds(
     {
       timestamp: now,
       tempC: cur.tempC,
@@ -1662,6 +1999,24 @@ export function evaluateClimateAdvice(
     },
     settings,
   );
+
+  // Real-time window-blinds coordination: keep cold-retaining blinds open during active ventilation
+  if (state.windowsOpen && blindsNow.kind === 'cold') {
+    blindsNow = {
+      close: false,
+      recommendedMask: 0,
+      reason: 'Ventilando',
+      kind: 'none',
+      hotClosedWeight: 0,
+      coldClosedWeight: 0,
+      facades: blindsNow.facades.map((f) => ({
+        ...f,
+        close: false,
+        kind: 'none',
+        reason: 'Ventilando',
+      })),
+    };
+  }
   const actualMask = resolveBlindsClosedMask(state, settings.facadeMask);
   const recMask =
     settings.facadeMask !== 0

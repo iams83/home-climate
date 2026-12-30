@@ -107,10 +107,10 @@ function parseForecastJson(raw: unknown, tzIana: string, nowSec: number): Weathe
   };
 
   if (!min15 || !Array.isArray(min15.time) || !Array.isArray(min15.temperature_2m)) return undefined;
-  const totalSlots = Math.min(min15.time.length, 600);
+  const totalSlots = Math.min(min15.time.length, 1000);
   if (totalSlots < 8) return undefined;
 
-  // Keep slots from 26h before nowSec (covers full today + tomorrow even with past_days=3)
+  // Keep slots from 26h before nowSec (covers full today + tomorrow even with past_days=7)
   // while keeping all slots when the response already contains <= 200 entries.
   const keepFromTs = totalSlots > 200 ? nowSec - 26 * 3600 : 0;
 
@@ -173,7 +173,7 @@ function parseForecastJson(raw: unknown, tzIana: string, nowSec: number): Weathe
     Array.isArray(daily.temperature_2m_max) &&
     Array.isArray(daily.temperature_2m_min)
   ) {
-    const dCount = Math.min(daily.time.length, 7);
+    const dCount = Math.min(daily.time.length, 10);
     for (let i = 0; i < dCount; i++) {
       const t = daily.time[i];
       const hi = daily.temperature_2m_max[i];
@@ -279,7 +279,7 @@ export class WeatherService {
       '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation,is_day' +
       '&minutely_15=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code,shortwave_radiation,direct_normal_irradiance,diffuse_radiation' +
       '&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset' +
-      `&past_days=3&forecast_days=2&temperature_unit=celsius&wind_speed_unit=kmh&timeformat=unixtime&timezone=${tzEncoded}`;
+      `&past_days=7&forecast_days=2&temperature_unit=celsius&wind_speed_unit=kmh&timeformat=unixtime&timezone=${tzEncoded}`;
 
     const rawForecast = await this.fetchJson(forecastUrl);
     const nowSec = Math.floor(this.nowMs() / 1000);

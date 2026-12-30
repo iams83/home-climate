@@ -11,6 +11,7 @@ import {
   formatFacadeMaskEs,
   geocodeResponseSchema,
   normalizeFacadeCounts,
+  normalizeFacadeShading,
   normalizeProfileId,
   renderViewSchema,
   resolveTzPosix,
@@ -338,16 +339,20 @@ class HomeClimateApp extends LitElement {
         tzPosix: target.tzPosix,
         facadeMask: target.facadeMask,
         facadeCounts: normalizeFacadeCounts(target.facadeMask, target.facadeCounts),
+        facadeShading: normalizeFacadeShading(target.facadeShading),
         daylightPriority: target.daylightPriority,
         insulation: target.insulation,
+        hvacMode: target.hvacMode,
         ventStartMin: target.ventStartMin,
         ventEndMin: target.ventEndMin,
         weekendVentStartMin: target.weekendVentStartMin,
         weekendVentEndMin: target.weekendVentEndMin,
         ventTargetMin: target.ventTargetMin,
+        ventSplitEnabled: target.ventSplitEnabled,
         freeCoolingEnabled: target.freeCoolingEnabled,
         freeCoolingMaxC: target.freeCoolingMaxC,
         comfortTargetC: target.comfortTargetC,
+        summerComfortTargetC: target.summerComfortTargetC,
         blindsNightColdC: target.blindsNightColdC,
         blindsDayColdC: target.blindsDayColdC,
         blindsDayHotC: target.blindsDayHotC,
@@ -436,6 +441,13 @@ class HomeClimateApp extends LitElement {
     });
   }
 
+  private cycleFacadeShading(bitIndex: number) {
+    if (!this.draft) return;
+    const shading = normalizeFacadeShading(this.draft.facadeShading);
+    shading[bitIndex] = ((shading[bitIndex] ?? 1) + 1) % 3;
+    this.updateDraft({ facadeShading: shading });
+  }
+
   private exportConfigJson() {
     if (!this.view || !this.profileId) return;
     const blob = new Blob([JSON.stringify(this.view.settings, null, 2) + '\n'], {
@@ -469,10 +481,18 @@ class HomeClimateApp extends LitElement {
         parsed.facadeCounts.every((x) => typeof x === 'number')
           ? { facadeCounts: parsed.facadeCounts as number[] }
           : {}),
+        ...(Array.isArray(parsed.facadeShading) &&
+        parsed.facadeShading.length === 8 &&
+        parsed.facadeShading.every((x) => typeof x === 'number')
+          ? { facadeShading: parsed.facadeShading as number[] }
+          : {}),
         ...(typeof parsed.daylightPriority === 'number'
           ? { daylightPriority: parsed.daylightPriority }
           : {}),
         ...(typeof parsed.insulation === 'number' ? { insulation: parsed.insulation } : {}),
+        ...(parsed.hvacMode === 'free' || parsed.hvacMode === 'ac'
+          ? { hvacMode: parsed.hvacMode }
+          : {}),
         ...(typeof parsed.ventStartMin === 'number' ? { ventStartMin: parsed.ventStartMin } : {}),
         ...(typeof parsed.ventEndMin === 'number' ? { ventEndMin: parsed.ventEndMin } : {}),
         ...(typeof parsed.weekendVentStartMin === 'number'
@@ -484,6 +504,9 @@ class HomeClimateApp extends LitElement {
         ...(typeof parsed.ventTargetMin === 'number'
           ? { ventTargetMin: parsed.ventTargetMin }
           : {}),
+        ...(typeof parsed.ventSplitEnabled === 'boolean'
+          ? { ventSplitEnabled: parsed.ventSplitEnabled }
+          : {}),
         ...(typeof parsed.freeCoolingEnabled === 'boolean'
           ? { freeCoolingEnabled: parsed.freeCoolingEnabled }
           : {}),
@@ -492,6 +515,9 @@ class HomeClimateApp extends LitElement {
           : {}),
         ...(typeof parsed.comfortTargetC === 'number'
           ? { comfortTargetC: parsed.comfortTargetC }
+          : {}),
+        ...(typeof parsed.summerComfortTargetC === 'number'
+          ? { summerComfortTargetC: parsed.summerComfortTargetC }
           : {}),
         ...(typeof parsed.blindsNightColdC === 'number'
           ? { blindsNightColdC: parsed.blindsNightColdC }
@@ -1176,10 +1202,13 @@ class HomeClimateApp extends LitElement {
                   </div>
                   ${(() => {
                     const counts = normalizeFacadeCounts(d.facadeMask, d.facadeCounts);
+                    const shading = normalizeFacadeShading(d.facadeShading);
+                    const shadeLabels = ['Despejada', 'Normal', 'Sombreada'] as const;
                     const active = FACADE_NAMES_ES.map((name, idx) => ({
                       name,
                       idx,
                       count: counts[idx] ?? 0,
+                      shade: shading[idx] ?? 1,
                     })).filter((item) => (d.facadeMask & (1 << item.idx)) !== 0 && item.count > 0);
                     if (!active.length) return nothing;
                     return html`<div class="facade-counts-row">
@@ -1204,6 +1233,14 @@ class HomeClimateApp extends LitElement {
                             @click=${() => this.adjustFacadeCount(item.idx, 1)}
                           >
                             +
+                          </button>
+                          <button
+                            class="facade-shade-btn"
+                            type="button"
+                            title="Sombra / voladizo en ${item.name} (pulsa para cambiar)"
+                            @click=${() => this.cycleFacadeShading(item.idx)}
+                          >
+                            ${shadeLabels[item.shade] ?? 'Normal'}
                           </button>
                         </div>`,
                       )}
@@ -1240,6 +1277,25 @@ class HomeClimateApp extends LitElement {
                     <option value="0" ?selected=${d.insulation === 0}>Sencillo</option>
                     <option value="1" ?selected=${d.insulation === 1}>Doble</option>
                     <option value="2" ?selected=${d.insulation === 2}>Alto</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="hvac-select">Climatización verano</label>
+                  <select
+                    id="hvac-select"
+                    .value=${d.hvacMode}
+                    @change=${(e: Event) => {
+                      const v = (e.target as HTMLSelectElement).value;
+                      this.updateDraft({ hvacMode: v === 'ac' ? 'ac' : 'free' });
+                    }}
+                  >
+                    <option value="free" ?selected=${d.hvacMode === 'free'}>
+                      Sin A/C (confort adaptativo)
+                    </option>
+                    <option value="ac" ?selected=${d.hvacMode === 'ac'}>
+                      Con aire acondicionado
+                    </option>
                   </select>
                 </div>
               </div>
@@ -1323,6 +1379,20 @@ class HomeClimateApp extends LitElement {
                     />
                   </div>
                   <div class="field">
+                    <label>Estrategia de ventilación</label>
+                    <label class="check-row">
+                      <input
+                        type="checkbox"
+                        .checked=${d.ventSplitEnabled}
+                        @change=${(e: Event) =>
+                          this.updateDraft({
+                            ventSplitEnabled: (e.target as HTMLInputElement).checked,
+                          })}
+                      />
+                      Dividir en 2 pulsos (mañana y tarde)
+                    </label>
+                  </div>
+                  <div class="field">
                     <label for="fc-max">Refresco nocturno verano (&lt;= °C)</label>
                     <div class="field-inline">
                       <input
@@ -1354,7 +1424,7 @@ class HomeClimateApp extends LitElement {
               ? html`
                   <div class="form-grid">
                     <div class="field">
-                      <label for="t-comf">Confort casa (18-24 °C)</label>
+                      <label for="t-comf">Confort invierno (18-24 °C)</label>
                       <input
                         id="t-comf"
                         type="number"
@@ -1365,6 +1435,21 @@ class HomeClimateApp extends LitElement {
                           this.updateDraft({
                             comfortTargetC:
                               Number.parseInt((e.target as HTMLInputElement).value, 10) || 21,
+                          })}
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="t-scomf">Confort verano (20-28 °C)</label>
+                      <input
+                        id="t-scomf"
+                        type="number"
+                        min="20"
+                        max="28"
+                        .value=${String(d.summerComfortTargetC)}
+                        @input=${(e: Event) =>
+                          this.updateDraft({
+                            summerComfortTargetC:
+                              Number.parseInt((e.target as HTMLInputElement).value, 10) || 24,
                           })}
                       />
                     </div>
