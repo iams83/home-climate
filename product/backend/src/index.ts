@@ -308,7 +308,7 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
         path: '/profiles/{profile}/indoor',
         access: 'public',
         description:
-          'Actualiza telemetría interior desde un sensor externo (temperatura, humedad y CO2 opcional)',
+          'Actualiza telemetría interior desde un sensor externo o entrada manual (temperatura, humedad y CO2 opcional)',
         input: indoorReadingInputSchema,
         output: renderViewSchema,
       },
@@ -334,6 +334,35 @@ export function createHomeClimateBackend(overrides: HomeClimateBackendOverrides 
                 indoor,
               },
             };
+          },
+          now,
+        );
+        return renderAndSync(saved, false);
+      },
+    );
+
+    context.routes.register(
+      {
+        method: 'delete',
+        path: '/profiles/{profile}/indoor',
+        access: 'public',
+        description:
+          'Borra la lectura interior guardada para volver inmediatamente a modo previsión (lazo abierto)',
+        output: renderViewSchema,
+      },
+      async ({ params }) => {
+        const id = requireProfileId(params.profile);
+        const loaded = await store.load(id);
+        if (!loaded.exists || !loaded.state.indoor) {
+          return renderAndSync(loaded, false);
+        }
+        const now = nowSec();
+        const saved = await store.saveState(
+          id,
+          ({ state }) => {
+            const nextState = { ...state };
+            delete nextState.indoor;
+            return { state: nextState };
           },
           now,
         );

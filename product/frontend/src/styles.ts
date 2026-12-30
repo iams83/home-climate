@@ -317,6 +317,66 @@ export const appStyles = css`
     border-color: rgba(245, 158, 11, 0.5);
   }
 
+  .indoor-edit-btn {
+    margin-top: 0.45rem;
+  }
+
+  .indoor-cta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.65rem 0.9rem;
+    margin-bottom: 0.9rem;
+    background: var(--card);
+    border: 1px dashed var(--border);
+    border-radius: 12px;
+  }
+
+  .indoor-cta-copy {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+
+  .indoor-cta-copy .ui-icon {
+    color: var(--cyan);
+    flex-shrink: 0;
+  }
+
+  .indoor-form-card {
+    border-color: var(--cyan);
+  }
+
+  .indoor-form-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.8rem;
+  }
+
+  .indoor-form-hint {
+    font-size: 0.82rem;
+    color: var(--muted);
+    margin-top: 0.15rem;
+  }
+
+  .indoor-form-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem;
+    margin-top: 0.9rem;
+  }
+
+  .indoor-clear-btn {
+    margin-left: auto;
+  }
+
   .panel-kicker {
     font-size: 0.72rem;
     font-weight: 700;
@@ -1079,6 +1139,12 @@ export const appStyles = css`
       flex-wrap: wrap;
       gap: 0.5rem 1rem;
       align-items: center;
+    }
+    .indoor-edit-btn {
+      margin-top: 0;
+    }
+    .indoor-clear-btn {
+      margin-left: 0;
     }
     .grid-two,
     .form-grid {

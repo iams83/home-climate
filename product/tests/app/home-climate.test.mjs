@@ -1288,4 +1288,32 @@ test('home-climate (sensor interior): endpoint /indoor, antigüedad y lazo cerra
   });
   assert.equal(earlyClose.windows.action, 'CloseNow');
   assert.match(earlyClose.windows.detail, /CO₂ OK \(620 ppm\)/);
+
+  // 4) Manual entry (temp + humidity without CO2, source='manual') and DELETE /indoor resets to open-loop
+  const manualSaved = await hWin.call('post', '/profiles/{profile}/indoor', {
+    params: { profile: 'invierno-sensor' },
+    input: { tempC: 21.4, humidityPct: 72.6, source: 'manual' },
+  });
+  assert.equal(manualSaved.indoor.available, true);
+  assert.equal(manualSaved.indoor.fresh, true);
+  assert.equal(manualSaved.indoor.tempC, 21.4);
+  assert.equal(manualSaved.indoor.humidityPct, 73);
+  assert.equal(manualSaved.indoor.co2Ppm, null);
+  assert.equal(manualSaved.indoor.source, 'manual');
+
+  const cleared = await hWin.call('delete', '/profiles/{profile}/indoor', {
+    params: { profile: 'invierno-sensor' },
+  });
+  assert.equal(cleared.indoor.available, false);
+  assert.equal(cleared.indoor.fresh, false);
+  assert.equal(cleared.indoor.tempC, null);
+  assert.equal(cleared.indoor.humidityPct, null);
+  assert.equal(cleared.state.indoor, undefined);
+
+  // DELETE /indoor on non-existent profile stays read-only and returns open-loop view
+  const nonExistentCleared = await hWin.call('delete', '/profiles/{profile}/indoor', {
+    params: { profile: 'no-creado' },
+  });
+  assert.equal(nonExistentCleared.profile.exists, false);
+  assert.equal(nonExistentCleared.indoor.available, false);
 });

@@ -31,6 +31,7 @@ import {
   renderGearIcon,
   renderIndoorIcon,
   renderRefreshIcon,
+  renderThermometerIcon,
   renderWarningIcon,
   renderWeatherIcon,
   renderWindowIcon,
@@ -134,6 +135,9 @@ class HomeClimateApp extends LitElement {
     cityQuery: { state: true },
     cityResults: { state: true },
     searchingCity: { state: true },
+    indoorFormOpen: { state: true },
+    manualTempInput: { state: true },
+    manualHumidityInput: { state: true },
   };
 
   declare context: ProductFrontendContext;
@@ -152,6 +156,9 @@ class HomeClimateApp extends LitElement {
   declare cityQuery: string;
   declare cityResults: GeocodeItem[];
   declare searchingCity: boolean;
+  declare indoorFormOpen: boolean;
+  declare manualTempInput: string;
+  declare manualHumidityInput: string;
 
   private pollTimer?: ReturnType<typeof setInterval>;
   private onPopState = () => this.syncFromLocation();
@@ -178,6 +185,9 @@ class HomeClimateApp extends LitElement {
     this.cityQuery = '';
     this.cityResults = [];
     this.searchingCity = false;
+    this.indoorFormOpen = false;
+    this.manualTempInput = '';
+    this.manualHumidityInput = '';
   }
 
   override connectedCallback() {
@@ -236,6 +246,9 @@ class HomeClimateApp extends LitElement {
     this.notice = undefined;
     this.cityResults = [];
     this.dirtyDraft = false;
+    this.indoorFormOpen = false;
+    this.manualTempInput = '';
+    this.manualHumidityInput = '';
     if (parsed.profile) {
       const changed = parsed.profile !== this.profileId;
       this.profileId = parsed.profile;
@@ -318,6 +331,106 @@ class HomeClimateApp extends LitElement {
       } else if (action === 'refresh_weather') {
         this.notice = { kind: 'ok', text: 'Previsión actualizada.' };
       }
+    } catch (error) {
+      this.notice = { kind: 'err', text: this.describeError(error) };
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private openManualIndoorForm() {
+    if (this.screen !== 'dashboard') this.screen = 'dashboard';
+    const storedIndoor = this.view?.state.indoor;
+    const viewIndoor = this.view?.indoor;
+    const prefillTemp = storedIndoor?.tempC ?? viewIndoor?.tempC;
+    const prefillHum = storedIndoor?.humidityPct ?? viewIndoor?.humidityPct;
+    this.manualTempInput =
+      typeof prefillTemp === 'number' && Number.isFinite(prefillTemp) ? String(prefillTemp) : '';
+    this.manualHumidityInput =
+      typeof prefillHum === 'number' && Number.isFinite(prefillHum) ? String(prefillHum) : '';
+    this.indoorFormOpen = true;
+    void this.updateComplete.then(() => {
+      const el = this.renderRoot.querySelector('#manual-indoor-temp') as HTMLInputElement | null;
+      el?.focus();
+      el?.select();
+    });
+  }
+
+  private toggleManualIndoorForm() {
+    if (this.screen === 'dashboard' && this.indoorFormOpen) {
+      this.indoorFormOpen = false;
+    } else {
+      this.openManualIndoorForm();
+    }
+  }
+
+  private async submitManualIndoor(event: Event) {
+    event.preventDefault();
+    if (!this.profileId || this.busy) return;
+    const tempC = Number.parseFloat(this.manualTempInput.replace(',', '.'));
+    const humidityPct = Number.parseFloat(this.manualHumidityInput.replace(',', '.'));
+    if (!Number.isFinite(tempC) || tempC < -20 || tempC > 60) {
+      this.notice = {
+        kind: 'err',
+        text: 'Introduce una temperatura interior válida (-20 a 60 °C).',
+      };
+      return;
+    }
+    if (!Number.isFinite(humidityPct) || humidityPct < 0 || humidityPct > 100) {
+      this.notice = {
+        kind: 'err',
+        text: 'Introduce una humedad relativa válida (0 a 100 %).',
+      };
+      return;
+    }
+    this.busy = true;
+    this.notice = undefined;
+    try {
+      const data = await this.context.client.request<RenderView>(
+        `product/profiles/${encodeURIComponent(this.profileId)}/indoor`,
+        {
+          method: 'POST',
+          body: {
+            tempC,
+            humidityPct,
+            source: 'manual',
+          },
+          schema: renderViewSchema,
+        },
+      );
+      this.applyView(data);
+      this.indoorFormOpen = false;
+      this.notice = {
+        kind: 'ok',
+        text: `Lectura interior guardada (${(Math.round(tempC * 10) / 10).toFixed(1)} °C · ${Math.round(humidityPct)}% HR, activa durante 45 min).`,
+      };
+    } catch (error) {
+      this.notice = { kind: 'err', text: this.describeError(error) };
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async clearManualIndoor() {
+    if (!this.profileId || this.busy) return;
+    this.busy = true;
+    this.notice = undefined;
+    try {
+      const data = await this.context.client.request<RenderView>(
+        `product/profiles/${encodeURIComponent(this.profileId)}/indoor`,
+        {
+          method: 'DELETE',
+          schema: renderViewSchema,
+        },
+      );
+      this.applyView(data);
+      this.indoorFormOpen = false;
+      this.manualTempInput = '';
+      this.manualHumidityInput = '';
+      this.notice = {
+        kind: 'info',
+        text: 'Lectura interior borrada. Los cálculos vuelven al modo previsión.',
+      };
     } catch (error) {
       this.notice = { kind: 'err', text: this.describeError(error) };
     } finally {
@@ -669,6 +782,15 @@ class HomeClimateApp extends LitElement {
             /user/${view.profile.id}
           </button>
           <button
+            class="icon-btn ${this.screen === 'dashboard' && this.indoorFormOpen ? 'active' : ''}"
+            type="button"
+            title="Introducir temperatura y humedad interior"
+            aria-label="Introducir temperatura y humedad interior"
+            @click=${() => this.toggleManualIndoorForm()}
+          >
+            ${renderThermometerIcon()}
+          </button>
+          <button
             class="icon-btn ${this.screen === 'server' ? 'active' : ''}"
             type="button"
             title="Servidor"
@@ -806,13 +928,133 @@ class HomeClimateApp extends LitElement {
                     CO₂ ${ind.co2Ppm} ppm (${ind.co2Label})
                   </span>`
                 : html`<div class="current-meta">Sin sensor CO₂</div>`}
+              <button
+                class="btn btn-sm indoor-edit-btn"
+                type="button"
+                ?disabled=${this.busy}
+                @click=${() => this.openManualIndoorForm()}
+              >
+                ${this.indoorFormOpen ? 'Editando...' : 'Actualizar'}
+              </button>
             </div>
           </section>
         `
       : nothing;
 
+    const canMutate = view.profile.exists || view.profileLimit.canCreate;
+    const manualIndoorPanel = this.indoorFormOpen
+      ? html`
+          <section
+            class="card indoor-form-card"
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === 'Escape') this.indoorFormOpen = false;
+            }}
+          >
+            <div class="indoor-form-head">
+              <div>
+                <div class="panel-kicker">Lectura interior manual</div>
+                <div class="indoor-form-hint">
+                  Introduce la temperatura y humedad de tu termómetro/higrómetro. Se usa en los
+                  cálculos de ventanas y persianas durante 45 min.
+                </div>
+              </div>
+              <button
+                class="btn btn-sm"
+                type="button"
+                aria-label="Cerrar formulario de lectura interior"
+                @click=${() => (this.indoorFormOpen = false)}
+              >
+                ✕
+              </button>
+            </div>
+            <form @submit=${this.submitManualIndoor}>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="manual-indoor-temp">Temperatura interior (°C)</label>
+                  <input
+                    id="manual-indoor-temp"
+                    type="number"
+                    inputmode="decimal"
+                    step="0.1"
+                    min="-20"
+                    max="60"
+                    placeholder="ej. 21.5"
+                    required
+                    .value=${this.manualTempInput}
+                    @input=${(e: Event) => {
+                      this.manualTempInput = (e.target as HTMLInputElement).value;
+                    }}
+                  />
+                </div>
+                <div class="field">
+                  <label for="manual-indoor-hum">Humedad relativa (%)</label>
+                  <input
+                    id="manual-indoor-hum"
+                    type="number"
+                    inputmode="decimal"
+                    step="0.1"
+                    min="0"
+                    max="100"
+                    placeholder="ej. 50"
+                    required
+                    .value=${this.manualHumidityInput}
+                    @input=${(e: Event) => {
+                      this.manualHumidityInput = (e.target as HTMLInputElement).value;
+                    }}
+                  />
+                </div>
+              </div>
+              <div class="indoor-form-actions">
+                <button class="btn btn-ok" type="submit" ?disabled=${this.busy || !canMutate}>
+                  Guardar lectura
+                </button>
+                <button
+                  class="btn"
+                  type="button"
+                  ?disabled=${this.busy}
+                  @click=${() => (this.indoorFormOpen = false)}
+                >
+                  Cancelar
+                </button>
+                ${ind.available
+                  ? html`<button
+                      class="btn btn-alert indoor-clear-btn"
+                      type="button"
+                      ?disabled=${this.busy}
+                      @click=${() => this.clearManualIndoor()}
+                    >
+                      Borrar lectura
+                    </button>`
+                  : nothing}
+              </div>
+            </form>
+          </section>
+        `
+      : !ind.available
+        ? html`
+            <div class="indoor-cta-bar">
+              <div class="indoor-cta-copy">
+                ${renderThermometerIcon()}
+                <span>
+                  Sin sensor interior conectado. Puedes introducir temperatura y humedad a mano
+                  puntualmente.
+                </span>
+              </div>
+              <button
+                class="btn btn-sm btn-info"
+                type="button"
+                ?disabled=${this.busy || !canMutate}
+                @click=${() => this.openManualIndoorForm()}
+              >
+                Introducir Tª / HR
+              </button>
+            </div>
+          `
+        : nothing;
+
     return html`
       ${ind.available ? html`<div class="current-split">${exteriorCard}${indoorCard}</div>` : exteriorCard}
+      ${manualIndoorPanel}
 
       <div class="grid-two">
         <article class="action-card tone-${win.tone}">

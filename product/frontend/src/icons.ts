@@ -179,3 +179,10 @@ export function renderCloudIcon() {
   </svg>`;
 }
 
+export function renderThermometerIcon() {
+  return svg`<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z" />
+    <circle cx="11.5" cy="17.5" r="1.5" fill="currentColor" stroke="none" />
+  </svg>`;
+}
+

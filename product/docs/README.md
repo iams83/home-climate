@@ -21,9 +21,15 @@ Aplicación web y servicio JSON centralizado basado en `web-template` que trasla
   - `GET /profiles/{profile}/config` — lectura de `config.json`.
   - `PUT /profiles/{profile}/config` — creación/actualización de configuración fija.
   - `POST /profiles/{profile}/actions` — acciones (`toggle_windows`, `toggle_blinds`, `toggle_blinds_facade`, `sync_blinds`, `wake_early`, `clear_early_wake`, `reset_today_vent`, `reset_defaults`, `refresh_weather`).
-  - `POST /profiles/{profile}/indoor` — telemetría interior desde dispositivo externo (`tempC`, `humidityPct`, `co2Ppm` opcional, `source` opcional), usada en lazo cerrado mientras tenga ≤ 45 min de antigüedad.
+  - `POST /profiles/{profile}/indoor` — telemetría interior desde dispositivo externo o entrada manual en la web (`tempC`, `humidityPct`, `co2Ppm` opcional, `source` opcional), usada en lazo cerrado mientras tenga ≤ 45 min de antigüedad.
+  - `DELETE /profiles/{profile}/indoor` — borra la lectura interior guardada para volver inmediatamente al modo previsión (lazo abierto).
   - `GET /cities` — ciudades predefinidas y zonas horarias comunes.
   - `GET /geocode?q=...` — búsqueda de ciudades vía Open-Meteo Geocoding.
+
+## Documentación adicional
+
+- [Lógica de cálculo climático](logica-climatica.md) — funcionamiento detallado del motor de recomendaciones de ventanas y persianas (lazo abierto y lazo cerrado), sin código.
+- [Plan de sensor interior ESP32](plan-sensor-esp32.md) — diseño por fases de un nodo ESP32 con temperatura, humedad y $\text{CO}_2$, con apartado específico para la placa Waveshare `ESP32-S3-ePaper-1.54`.
 
 ## Despliegue
 
