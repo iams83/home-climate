@@ -27,7 +27,6 @@ export function routeRegistry(prefix: string, routes: ExtensionRoute[]): RouteRe
           (!Number.isSafeInteger(spec.maxBodySize) ||
             spec.maxBodySize < 1 ||
             spec.maxBodySize > 32 * 1024 * 1024)) ||
-        (spec.access === 'public' && spec.method !== 'get') ||
         !spec.output ||
         !spec.description ||
         !/^\/(?:[a-zA-Z0-9_-]+|\{[a-zA-Z][a-zA-Z0-9_]*\})(?:\/(?:[a-zA-Z0-9_-]+|\{[a-zA-Z][a-zA-Z0-9_]*\}))*$/.test(

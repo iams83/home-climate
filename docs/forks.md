@@ -84,7 +84,7 @@ export const createProductBackend: ProductBackend = ({ routes, documents }) => {
 };
 ```
 
-Las rutas son relativas a `/product`. `access` es obligatorio: `session`, `apiKey`, `sessionOrApiKey` o `public` (solo GET). Las aplicaciones exigen declarar `apiKeyScopes`; la plantilla valida la credencial y el producto autoriza sus recursos. En escrituras de sesión se aplica Origin/CSRF. `input` declara el esquema JSON y `output` el de la respuesta 200; se validan y documentan en OpenAPI. No registres un router raíz ni sustituyas esos controles.
+Las rutas son relativas a `/product`. `access` es obligatorio: `session`, `apiKey`, `sessionOrApiKey` o `public`. Las escrituras con `access: 'public'` no requieren sesión ni CSRF, pero validan el `Origin` permitido cuando la petición incluye cabecera `Origin` de navegador. Las aplicaciones exigen declarar `apiKeyScopes`; la plantilla valida la credencial y el producto autoriza sus recursos. En escrituras de sesión se aplica Origin/CSRF. `input` declara el esquema JSON y `output` el de la respuesta 200; se validan y documentan en OpenAPI. No registres un router raíz ni sustituyas esos controles.
 
 El cuerpo JSON tiene un límite predeterminado de 64 KiB. Las rutas que reciben
 cargas mayores pueden declarar `maxBodySize` en bytes, hasta 32 MiB; el límite

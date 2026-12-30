@@ -124,6 +124,17 @@ test('recursos opcionales: arranque, producto público, health y sesión sin usa
       );
       routes.register(
         {
+          method: 'post',
+          path: '/public-write',
+          access: 'public',
+          description: 'Escritura pública',
+          input: z.object({ value: z.string().min(1) }),
+          output: z.object({ saved: z.string() }),
+        },
+        ({ input }) => ({ saved: input.value }),
+      );
+      routes.register(
+        {
           method: 'get',
           path: '/disabled',
           access: 'public',
@@ -148,6 +159,33 @@ test('recursos opcionales: arranque, producto público, health y sesión sin usa
   assert.deepEqual(await session.json(), { authenticated: false });
   assert.equal((await application.app.request('/demo/api/hello')).status, 200);
   assert.equal((await application.app.request('/demo/api/product/public')).status, 200);
+  const publicNative = await application.app.request('/demo/api/product/public-write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value: 'guition' }),
+  });
+  assert.equal(publicNative.status, 200);
+  assert.deepEqual(await publicNative.json(), { saved: 'guition' });
+  const publicSameOrigin = await application.app.request('/demo/api/product/public-write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: config.app.origin },
+    body: JSON.stringify({ value: 'browser' }),
+  });
+  assert.equal(publicSameOrigin.status, 200);
+  assert.deepEqual(await publicSameOrigin.json(), { saved: 'browser' });
+  const publicForeignOrigin = await application.app.request('/demo/api/product/public-write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://evil.invalid' },
+    body: JSON.stringify({ value: 'blocked' }),
+  });
+  assert.equal(publicForeignOrigin.status, 403);
+  assert.deepEqual(await publicForeignOrigin.json(), { error: { code: 'ORIGIN_REJECTED' } });
+  const publicBadInput = await application.app.request('/demo/api/product/public-write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value: '' }),
+  });
+  assert.equal(publicBadInput.status, 400);
   const disabled = await application.app.request('/demo/api/product/disabled');
   assert.equal(disabled.status, 503);
   assert.deepEqual(await disabled.json(), { error: { code: 'DATABASE_DISABLED' } });

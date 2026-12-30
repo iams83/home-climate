@@ -156,7 +156,7 @@ test('producto: las rutas privadas cargan sesión; escrituras conservan CSRF y d
 test('producto: cierre idempotente, limpieza al fallar y rechazo de registro inseguro', async (t) => {
   const config = configFor(await configurationFixture(t));
   for (const invalid of [
-    { method: 'post', path: '/public', access: 'public' },
+    { method: 'post', path: '/bad-access', access: 'anonymous' },
     { method: 'get', path: '/../auth', access: 'session' },
     { method: 'get', path: '/implicit' },
   ])

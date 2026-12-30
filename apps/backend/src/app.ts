@@ -200,6 +200,15 @@ export function createApp(
       return;
     }
     if (route?.spec.access === 'apiKey') throw new HttpError(401, 'API_KEY_REQUIRED');
+    if (route?.spec.access === 'public') {
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
+        const origin = c.req.header('Origin');
+        if (origin !== undefined && !isAllowedBrowserOrigin(config, origin))
+          throw new HttpError(403, 'ORIGIN_REJECTED');
+      }
+      await next();
+      return;
+    }
     const usesSession =
       [`${api}/auth/session`, callbackPath, `${api}/auth/logout`].includes(c.req.path) ||
       route?.spec.access === 'session' ||
