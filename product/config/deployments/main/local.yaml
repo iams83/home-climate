@@ -1,2 +1,4 @@
 app:
   publicUrl: http://localhost:3000
+runtime:
+  lanHost: 192.168.0.17
